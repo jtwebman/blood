@@ -249,6 +249,7 @@ priv fn spill_lenders(m: BirModule, mut memo: AbiMemo, f: BirFunction, inst: Bir
 priv fn array_store_source(m: BirModule, f: BirFunction, inst: BirInst, program: Option<NativeProgram>) -> Option<u64> {
     let .StorePlace { place, src } = inst.op else { return .None }
     if !slot_whole_access_ok(f, false, place, src) { return .None }
+    if program is .Some(sites) && sites.staged_slot(place.root) is .Some { return .None }
     if inst.ownership is .Some(row) {
         let .Fill { access: .Root { at }, src: value } = row else { return .None }
         if at.root != place.root || at.projections.len() != 0 || operand_reg(value) != src { return .None }
@@ -423,8 +424,9 @@ priv fn native_homes(m: BirModule, mut memo: AbiMemo, f: BirFunction, indirect: 
     let shared: Vec<(u64, u64)> = []
     let order: Vec<(u64, u64)> = []
     for i in 0..lives.len() {
-        let dead = f.counted is .Some && lives[i].first is .None &&
+        let unused = f.counted is .Some && lives[i].first is .None &&
             (i < n || (f.slots[i - n].kind is .Local | .Temp && !f.slots[i - n].guarded))
+        let dead = unused || (i < n && program is .Some(sites) && sites.staged_reg(i.to_u32()))
         let .Some(cell) = native_prepare_home(m, mut memo, f, indirect, n, i, dead, mut out)? else { continue }
         match lives[i].first {
             .None => {
@@ -607,7 +609,8 @@ priv fn native_homes_bump(m: BirModule, mut memo: AbiMemo, f: BirFunction, indir
         }
     }
     for i in 0..total {
-        let .Some(cell) = native_prepare_home(m, mut memo, f, indirect, n, i, !touched[i], mut out)? else { continue }
+        let dead = !touched[i] || (i < n && program is .Some(sites) && sites.staged_reg(i.to_u32()))
+        let .Some(cell) = native_prepare_home(m, mut memo, f, indirect, n, i, dead, mut out)? else { continue }
         cell.depth = cell.below(out.used)?
         out.used = cell.depth
         out.cells.push(cell)
@@ -615,13 +618,19 @@ priv fn native_homes_bump(m: BirModule, mut memo: AbiMemo, f: BirFunction, indir
     out
 }
 
-priv fn native_indirect_slots(f: BirFunction, sig: NativeSig) -> Vec<bool> fails { NativeGap } {
+priv fn native_indirect_slots(f: BirFunction, sig: NativeSig, program: Option<NativeProgram>) -> Vec<bool> fails { NativeGap } {
     if sig.args.len() != f.params.len() { fail NativeGap.Call(.ArgCountMismatch) }
     let indirect = Vec.filled(f.slots.len(), false)
     for i in 0..f.params.len() {
         let slot = f.params[i].slot.to_u64()
         if slot >= f.slots.len() { fail NativeGap.Local(f.params[i].slot) }
         indirect[slot] = sig.args[i].indirect
+    }
+    if program is .Some(sites) {
+        for s in sites.staged {
+            if s.slot.to_u64() >= f.slots.len() { fail NativeGap.Local(s.slot) }
+            indirect[s.slot.to_u64()] = true
+        }
     }
     indirect
 }
@@ -631,7 +640,7 @@ fn NativeCode.build_frame_with_callee(mut c: NativeCode, m: BirModule, f: BirFun
     if (callee_gp & (0xffffu16 ^ gp_allowed)) != 0u16 || (callee_fp & (0xffffu16 ^ fp_allowed)) != 0u16 {
         fail NativeGap.Frame(.InvalidFrame)
     }
-    let indirect = native_indirect_slots(f, sig)?
+    let indirect = native_indirect_slots(f, sig, sites)?
     let homes = if colored { native_homes(m, mut c.memo, f, indirect, sites)? } else { native_homes_bump(m, mut c.memo, f, indirect, sites)? }
     let frame = NativeFrame { bytes: homes.used, homes, indirect }
     for slot in f.slots {

@@ -308,31 +308,25 @@ priv fn dev_lower_program_deps(mut uin: compiler.UnitInput, move sites: compiler
     let has_baked_arr = uin.function.counted is .Some(_) && for cr in uin.consts {
         if cr.backing is .BakedArray { .. } { break true }
     } else { false }
-    if has_baked_arr || on is .Aarch64MacOs {
-        let memo = compiler.abi_memo(m)
-        if has_baked_arr {
-            let has_rec_arr = for cr in uin.consts {
-                if cr.backing is .BakedArray { .. } && compiler.type_has_rec_cell_in(m, memo, cr.ty) {
-                    break true
-                }
-            } else { false }
-            if has_rec_arr {
-                let memo_sc = compiler.unit_emit_memo_for(m, on, compiler.build_emit_syms(uin))
-                let (staged, _) = try {
-                    compiler.plan_staged_consts(uin.function, m, mut memo_sc)?
-                } catch { compiler.BodyGap { reason } => fail DevGap { reason: "staged const plan: $reason" } }
-                for sc in staged {
-                    let su = sc.slot.to_u64()
-                    if su < uin.function.slots.len() && compiler.type_has_rec_cell_in(m, memo_sc.abi, uin.function.slots[su].ty) {
-                        fail DevGap { reason: "staged const array with recursive cells routes to LLVM for heap-budget parity" }
-                    }
-                }
+    if has_baked_arr {
+        let memo = compiler.unit_emit_memo_for(m, on, compiler.build_emit_syms(uin))
+        let (staged, _) = try {
+            compiler.plan_staged_consts(uin.function, m, mut memo)?
+        } catch { compiler.BodyGap { reason } => fail DevGap { reason: "staged const plan: $reason" } }
+        for sc in staged {
+            let su = sc.slot.to_u64()
+            if su >= uin.function.slots.len() { continue }
+            let ty = uin.function.slots[su].ty
+            if compiler.type_has_rec_cell_in(m, memo.abi, ty) {
+                fail DevGap { reason: "staged const array with recursive cells routes to LLVM for heap-budget parity" }
             }
+            if m.types[ty.to_u64()] is .Array { .. } { sites.staged.push(sc) }
         }
-        // x64 plans both sides of every crossing in the lowerer itself.
-        if on is .Aarch64MacOs {
-            if dev_unit_abi_gap(m, mut memo, uin) is .Some(why) { fail DevGap { reason: why } }
-        }
+    }
+    // x64 plans both sides of every crossing in the lowerer itself.
+    if on is .Aarch64MacOs {
+        let memo = compiler.abi_memo(m)
+        if dev_unit_abi_gap(m, mut memo, uin) is .Some(why) { fail DevGap { reason: why } }
     }
     try {
         rows = compiler.dev_type_glue(uin, m, mut sites.glue, mut sites.inline_strings, mut sites.thunks, mut sites.disposers, mut sites.packets, mut seen)?

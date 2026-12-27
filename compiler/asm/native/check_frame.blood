@@ -736,6 +736,13 @@ priv fn check_stack_slots(
         pin_lives[n + si].pin = true
         must_exist[n + si] = true
     }
+    if program is .Some(p) {
+        for s in p.staged {
+            let si = s.slot.to_u64()
+            if si >= f.slots.len() || s.reg.to_u64() >= n { return .Some(.LocalOutOfRange) }
+            exp_indirect[si] = true
+        }
+    }
     for si in 0..f.slots.len() {
         if frame.indirect[si] != exp_indirect[si] { return .Some(.CountMismatch) }
     }
@@ -752,6 +759,10 @@ priv fn check_stack_slots(
     let span_of = Vec.filled(total, FrameSpan { lo: 0u64, hi: 0u64, id: 0u64, pinned: false })
     for i in 0..total {
         let c = frame.homes.cells[i]
+        if i < n && program is .Some(p) && p.staged_reg(i.to_u32()) {
+            if c.size != 0u64 || c.depth != 0u64 { return .Some(.InvalidCell) }
+            continue
+        }
         let ty = if i < n { f.reg_types[i] } else { f.slots[i - n].ty }
         let exp = if i >= n && frame.indirect[i - n] { TypeLayout { size: 8u64, align: 8u64 } }
             else { type_layout(m, mut memo, ty) ?? return .Some(.MissingLayout) }
