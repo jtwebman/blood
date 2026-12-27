@@ -34,6 +34,19 @@ pub struct NativeProgram {
     pub spin_loop_hint: bool = false
     pub spin_hint_def: Option<u32> = .None
     pub check_mode: TestCheckMode = .Assert
+    /// Slots that only read a baked array (`plan_staged_consts`). Each holds the constant's address
+    /// instead of a copy; its register has no storage.
+    staged: Vec<StagedConst> = []
+}
+
+fn NativeProgram.staged_slot(p: NativeProgram, slot: u32) -> Option<u32> {
+    for s in p.staged { if s.slot == slot { return .Some(s.def) } }
+    .None
+}
+
+fn NativeProgram.staged_reg(p: NativeProgram, reg: u32) -> bool {
+    for s in p.staged { if s.reg == reg { return true } }
+    false
 }
 
 /// Dereferencing a string view changes its logical type to str, but the
@@ -436,7 +449,7 @@ priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: Llv
             for s in f.slots { if owns_buf(m, s.ty, mut c.memo) { fail NativeGap.Ownership(.MissingSolvedSlotGlue) } }
         }
         let sig = c.fn_sig(m, f)?
-        let indirect = native_indirect_slots(f, sig)?
+        let indirect = native_indirect_slots(f, sig, program)?
         let scalar_glue = match program {
             .Some(sites) => has_scalar_glue(m, f, sites)
             .None => false
