@@ -2478,6 +2478,22 @@ pub fn std.slice.all<T: ?Discard>(s: [T], pred: |T| -> bool) -> bool {
     }
 }
 
+/// Whether any item equals `x`.
+@inline
+pub fn std.slice.contains<T: std.Eq + ?Discard>(s: [T], x: T) -> bool {
+    let n: u64 = s.len;
+    let blocks: u64 = n / 16;
+    for blk: u64 in 0..blocks {
+        let base: u64 = blk * 16;
+        let chunk: [T] = s[base..base + 16];
+        let hit: u8 = 0;
+        for k: u64 in 0..16 { hit = hit | (if std.Eq.eq(chunk[k], x) { 1u8 } else { 0u8 }) };
+        if hit != 0 { return true }
+    };
+    for i: u64 in blocks * 16..n { if std.Eq.eq(s[i], x) { return true } };
+    false
+}
+
 /// The index of the item `cmp` calls equal in `xs`, which is sorted by `cmp`, or `NotFound`:
 /// `[0u64, 10, 20].binary_search_by({ x => x.cmp(20) })?` is 2. A sorted `Vec<T>`
 /// searches through `v.view_of().binary_search_by(..)`, and `Vec.binary_search` is the same
