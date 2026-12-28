@@ -713,17 +713,47 @@ priv fn fail_row_text(env: Env, row: Vec<blood.SlotPath>, at: blood.Site) -> str
     out
 }
 
+/// The first result of `value`, as written, that is a leading-dot variant or call: itself, or in a
+/// branch, an arm or the end of a block.
+priv fn fail_first_dot(env: Env, value: std.meta.Expr) -> Option<std.meta.Expr> {
+    let work: Vec<std.meta.Expr> = [value]
+    let left = env.d.exprs.len()
+    loop {
+        let e = work.pop() ?? break .None
+        if left == 0 || e.id >= env.d.exprs.len() { break .None }
+        left -= 1
+        match env.d.exprs[e.id] {
+            std.meta.ExprNode.Block { has_tail, tail, .. } => if has_tail { work.push(tail) }
+            std.meta.ExprNode.Let { body, .. } | std.meta.ExprNode.Destructure { body, .. }
+            | std.meta.ExprNode.Defer { body, .. } | std.meta.ExprNode.Errdefer { body, .. }
+            | std.meta.ExprNode.Region { body } | std.meta.ExprNode.ProvideItems { body, .. }
+            | std.meta.ExprNode.Move { value: body } => work.push(body)
+            std.meta.ExprNode.If { then_branch, else_branch, .. } => { work.push(else_branch); work.push(then_branch) }
+            std.meta.ExprNode.Match { arms, .. } => for i in 0..arms.len() { work.push(arms[arms.len() - 1 - i].body) }
+            std.meta.ExprNode.Try { body, arms, .. } => {
+                for i in 0..arms.len() { work.push(arms[arms.len() - 1 - i].body) }
+                work.push(body)
+            }
+            std.meta.ExprNode.EnumInit { variant, .. } => if open_implicit(env.open, e.id.to_u32()) && variant != "" { break .Some(e) }
+            std.meta.ExprNode.Call { has_member: true, member, .. } => if has_open_dot(env.open, e.id.to_u32()) && member != "" { break .Some(e) }
+            _ => ()
+        }
+    }
+}
+
 /// The expected type of `fail .Variant`: the one type in the enclosing function's declared
 /// `fails` row that declares the variant. A written `fail E.V` needs no hint; only a
 /// leading-dot construction reaches here with an open owner. A unit record or struct payload
 /// stays an `EnumInit` under `Open.ImplicitVariant`; a tuple payload `fail .Bad(42)` is the
 /// receiverless dot call `Call { has_member: true }` under `Open.DotCall`. Ambiguity and absence
 /// are refused with the row's own type names, never resolved by silently picking one.
+/// `fail if b { .X } else { e }` raises one type, so its first such result decides for all.
 priv fn fail_variant_hint(env: Env, mut s: State, value: std.meta.Expr, at: blood.Site) -> Option<blood.TyId> fails { blood.Rejected, blood.Unsupported } {
-    if value.id >= env.d.exprs.len() { return .None }
-    match env.d.exprs[value.id] {
-        std.meta.ExprNode.EnumInit { variant, .. } => if open_implicit(env.open, value.id.to_u32()) && variant != "" { fail_variant_hint_for(env, mut s, variant, at)? } else { .None }
-        std.meta.ExprNode.Call { has_member: true, member, .. } => if has_open_dot(env.open, value.id.to_u32()) && member != "" { fail_variant_hint_for(env, mut s, member, at)? } else { .None }
+    let dot = fail_first_dot(env, value) ?? return .None
+    let at = if dot.id == value.id { at } else { site(dot) }
+    match env.d.exprs[dot.id] {
+        std.meta.ExprNode.EnumInit { variant, .. } => fail_variant_hint_for(env, mut s, variant, at)?
+        std.meta.ExprNode.Call { member, .. } => fail_variant_hint_for(env, mut s, member, at)?
         _ => .None
     }
 }
