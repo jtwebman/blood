@@ -373,7 +373,7 @@ pub struct OwnPathTree {
 }
 
 @derive(Eq, Copy)
-pub struct ViewVisit { id: u32, seen_elem: bool }
+pub struct ViewVisit { id: u32, seen_elem: bool, at: u32 = 0 }
 
 /// One tracked leaf in `0..P-1`: either an owning leaf or an affine descriptor (`view`/`[T]`/`Closure`).
 @derive(Copy)
@@ -453,6 +453,25 @@ priv fn own_build_op_touches(g: blood.cfg.Cfg) -> (Vec<u32>, Vec<blood.cfg.Touch
     off.push(sink.touches.len().to_u32())
     (off, sink.touches, defs)
 }
+
+/// Where a type that contains itself repeats, its view slots stop, and a path that goes on is the
+/// same position in the earlier occurrence: `d.kids[0].kids[0].text` of
+/// `Node { text: view str, kids: Vec<Node> }` has its loans on `d.kids[].text`. One entry per path.
+priv struct RepeatFolds {
+    /// Set where a walk stopped: the path it goes on at.
+    priv to: Vec<Option<RepeatStart>>
+    /// The path whose slot stands for this one; itself unless it crosses a repeat.
+    priv same: Vec<OwnPathId>
+    /// The path whose slots hold all that a value here does: `same`, or a place above it when a
+    /// repeat under `same` goes on there.
+    priv home: Vec<OwnPathId>
+    /// Whether the type of the path's root repeats.
+    priv folds: Vec<bool>
+}
+
+/// `known` is off where the walk couldn't read the type, and any slot of the root may be meant.
+@derive(Copy)
+priv struct RepeatStart { priv at: OwnPathId, priv known: bool }
 
 /// Pass 0 output for one body: type properties, `OwnPathTree` with Euler intervals, tracked
 /// leaves (`P`), pruned holder view slots (`V`), cross-block temp flags, and static loan bound.
@@ -559,6 +578,9 @@ pub struct BodyDomains {
     /// marks extra/late descendant slots, without making `flow_opaque_loan` conflate disjoint
     /// top-level fields of a recursive struct.
     priv unslotted_cut_roots: Vec<OwnPathId> = []
+    /// How the paths of the roots in `unslotted_cut_roots` fold where their type repeats. Empty in
+    /// a body without such a root.
+    priv repeats: RepeatFolds = RepeatFolds { to: [], same: [], home: [], folds: [] }
     body_has_str_param: bool
     blocks_count: u32
     ops_count: u32
