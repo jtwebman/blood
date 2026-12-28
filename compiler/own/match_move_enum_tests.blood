@@ -1015,7 +1015,8 @@ fn peek(g: Got) -> u64 { match g { .Ok(s) => s.len, .Err(_) => 0 } }
         assert compile_probe_closed("$start keep(move s)$end", ".f")?.verdict == "view_escapes"
         let alias_src = "$start { let t = move s; keep(move t) }$end"
         assert compile_probe_closed(alias_src, ".f")?.verdict == "view_escapes"
-        let p = compile_probe_closed("$start { let t = move s; t.len }$end", ".f")?
+        assert compile_probe_closed("$start { let t = move s; t.len }$end", ".f")?.verdict == "view_escapes"
+        let p = compile_probe_closed("$start { let t = s; t.len }$end", ".f")?
         assert p.verdict == "accepted"
         let checked = check_body_full(move p.cfg, p.env, p.callees, .None)?
         let borrowed: u64 = 0
