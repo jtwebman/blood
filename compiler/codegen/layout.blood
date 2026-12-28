@@ -2497,6 +2497,15 @@ pub fn view_is_pair(m: BirModule, elem: u32) -> bool {
     }
 }
 
+/// Whether `BirOp.LoadConstDef` lends (`ty`) the constant (`from`) itself instead of loading it: a
+/// slice of an array, a `view str` of a `str`, or a `view T` that is one address.
+pub fn const_is_lent(m: BirModule, ty: u32, from: u32) -> bool {
+    if const_slice_elem(m, ty, from) is Option.Some { return true }
+    if ty.to_u64() >= m.types.len() || from.to_u64() >= m.types.len() { return false }
+    let BirTypeNode.View { elem } = m.types[ty.to_u64()] else { return false }
+    (m.types[elem.to_u64()] is BirTypeNode.Str || !view_is_pair(m, elem)) && same_bir_ty(m, elem, from)
+}
+
 /// The element type when `BirOp.LoadConstDef` makes a slice (`ty`) of a constant array (`from`).
 pub fn const_slice_elem(m: BirModule, ty: u32, from: u32) -> Option<u32> {
     if ty.to_u64() >= m.types.len() || from.to_u64() >= m.types.len() { return Option.None }

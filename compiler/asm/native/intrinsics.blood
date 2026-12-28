@@ -293,14 +293,19 @@ fn NativeCode.global(mut c: NativeCode, b: NativeBody, def: u32) fails { NativeG
 fn NativeCode.constant(mut c: NativeCode, b: NativeBody, dst: u32, def: u32) fails { NativeGap } {
     if native_ensure_consts(mut c, b.m) {
         let text: Option<str> = match c.consts { .Some(index) => static_const_text_in(b.m, index, def), .None => .None }
-        if text is .Some(t) { c.string(b, dst, t); return }
+        if text is .Some(t) {
+            if b.m.types[b.ty(dst).to_u64()] is .Str { c.string(b, dst, t) } else { c.cstring(.Acc, t); c.imm(.A3, t.len); c.pair(.Fp, b.reg(dst)) }
+            return
+        }
         let lit: Option<BirLiteral> = match c.consts { .Some(index) => baked_const_literal_in(b.m, index, def, b.ty(dst)), .None => .None }
         if lit is .Some(v) { c.literal(b, dst, v)?; return }
         let row: Option<u64> = match c.consts { .Some(index) => const_row(index, def), .None => .None }
-        if row is .Some(r) && const_slice_elem(b.m, b.ty(dst), b.m.consts[r].ty) is .Some(_) {
+        if row is .Some(r) && const_is_lent(b.m, b.ty(dst), b.m.consts[r].ty) {
             c.global(b, def)?
-            c.sequence_at(b, b.m.consts[r].ty)?
-            c.pair(.Fp, b.reg(dst))
+            if const_slice_elem(b.m, b.ty(dst), b.m.consts[r].ty) is .Some(_) || b.m.types[b.m.consts[r].ty.to_u64()] is .Str {
+                c.sequence_at(b, b.m.consts[r].ty)?
+                c.pair(.Fp, b.reg(dst))
+            } else { c.st(.Fp, b.reg(dst), .Ptr) }
             return
         }
     }

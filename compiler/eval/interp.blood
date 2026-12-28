@@ -895,6 +895,7 @@ priv fn eval_clone_const_cells(m: compiler.BirModule, mut bc: ByteCode, mut h: H
     let .Cell(id) = v else { return v }
     if !eval_fn_has_counted(m, f.func) { return .Cell(id) }
     let .Some(ty) = eval_reg_type_of(m, f.func, dst) else { return .Cell(id) }
+    if k < m.consts.len() && compiler.const_is_lent(m, ty, m.consts[k].ty) { return .Cell(id) }
     let mask = bc_ty_clone_mask(mut bc, m, ty)
     let want_cell = h.has_enum_cell && (mask & BC_CLONE_CELL) != 0u8
     let want_box = (mask & BC_CLONE_BOX) != 0u8

@@ -3297,3 +3297,21 @@ test "own: a constant array is lent where it lies, and never written" {
     let copy = "fn bad() -> [u64] from {} { let own = FEW; own[0u64..1u64] }"
     std.test.assert_eq_str(copy, ps_verdict("$d\n$copy", ".bad")?, "view_escapes")
 }
+
+test "own: a constant is lent where it lies, and never written" {
+    let d = "struct Known { id: u64 }\nstruct Vecs { all: Vec<Known>, few: [u64; 2] }\nstruct Keep { xs: [u64], v: view Vec<Known> }\nconst FEW: [u64; 4] = [3, 5, 7, 9]\nconst SOME: Vec<Known> = [Known { id: 7u64 }]\nconst BOTH: Vecs = Vecs { all: [], few: [1u64, 2u64] }\nconst NAME: str = \"name\"\nfn list(b: Vecs) -> view Vec<Known> from b { b.all }\nfn few(b: Vecs) -> [u64] from b { b.few }\nfn keep(xs: [u64], v: Vec<Known>) -> Keep from { xs, v } { Keep { xs, v } }\nfn put(mut k: Keep) { k.xs = FEW; k.v = SOME }\nfn all() -> view Vec<Known> from {} { SOME }\nfn show() -> [u64] from {} { FEW }\nfn eat(move v: Vec<Known>) -> u64 { 0u64 }"
+    for ok in ["fn ok() -> [u64] from {} { FEW[1u64..2u64] }", "fn ok() -> [u64] from {} { few(BOTH) }", "fn ok() -> view Vec<Known> from {} { list(BOTH) }",
+        "fn ok() -> view Vecs from {} { BOTH }", "fn ok() -> view str from {} { NAME }", "fn ok(xs: [u64]) -> Keep from { xs } { keep(xs, SOME) }",
+        "fn ok() -> Keep from {} { keep(FEW, SOME) }", "fn ok(mut k: Keep) { put(mut k) }", "fn ok() -> view Vec<Known> from {} { let same = SOME; same }", "fn ok() -> [Known] from {} { SOME }", "fn ok() -> u64 { let own: Vec<Known> = SOME.clone(); own[0u64].id = 3u64; eat(move own) }"] {
+        std.test.assert_eq_str(ok, ps_verdict("$d\n$ok", ".ok")?, "accepted")
+    }
+    let write = "cannot_mutate_immutable_borrow"
+    for bad in ["let s = show(); s[0u64] = 1u64", "let k = keep(FEW, SOME); k.xs[0u64] = 1u64", "let b = few(BOTH); b[0u64] = 1u64"] {
+        std.test.assert_eq_str(bad, ps_verdict("$d\nfn bad() { $bad }", ".bad")?, write)
+    }
+    std.test.assert_eq_str("through what was stored", ps_verdict("$d\nfn bad(mut k: Keep) { put(mut k); k.xs[0u64] = 1u64 }", ".bad")?, write)
+    for bad in ["fn bad() -> [u64] from {} { let own = FEW; own[0u64..1u64] }", "fn bad() -> view Vec<Known> from {} { let own: Vec<Known> = SOME.clone(); own }",
+        "fn bad() -> Keep from {} { let own: Vec<Known> = SOME.clone(); keep(FEW, own) }", "fn bad() -> view Vec<Known> from {} { let own: Vecs = BOTH.clone(); list(own) }"] {
+        std.test.assert_eq_str(bad, ps_verdict("$d\n$bad", ".bad")?, "view_escapes")
+    }
+}
