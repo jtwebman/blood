@@ -1135,8 +1135,9 @@ test "flow_escape_source tracks Arg.Temp escape sources and keeps static/live so
     assert ft_esc_verdict("fn f(mut dst: view Pair, w: WrapPair) { stash_wrap_field(mut dst, w) }")? == "accepted"
     assert ft_esc_verdict("fn f() -> view str { let dst: view str = \"i\"; stash(mut dst, \"hello\"); dst }")? == "accepted"
     assert ft_esc_verdict("fn f() -> view str { let dst: view str = \"i\"; stash(mut dst, STATIC_STR); dst }")? == "accepted"
-    // Non-text constants load into the frame, so a view of one may not outlive the call.
-    assert ft_esc_verdict("fn f(mut dst: view Pair) { stash_pair(mut dst, STATIC_PAIR) }")? == "view_escapes"
+    // A constant is lent where it lies; a copy of one is the frame's own.
+    assert ft_esc_verdict("fn f(mut dst: view Pair) { stash_pair(mut dst, STATIC_PAIR) }")? == "accepted"
+    assert ft_esc_verdict("fn f(mut dst: view Pair) { let own: Pair = STATIC_PAIR; stash_pair(mut dst, own) }")? == "view_escapes"
 }
 
 priv const FT_CONST_DEFS: str = """
@@ -1186,30 +1187,30 @@ fn id_s(s: str) -> view str { s }
 fn rec_slice(v: std.Vec<Rec>) -> [Rec] { std.buf_slice<Rec>(v.items, 0u64, 1u64) }
 """
 
-test "non-text constants borrow frame storage while static text and slice referents stay static" {
+test "a constant lent whole is static, and what is read out of one borrows frame storage" {
     let cases: Vec<(str, str)> = [
-        ("fn f() -> [u64] { whole(TABLE) }", "view_escapes"),
-        ("fn f() -> [u64] { let s = whole(TABLE); s }", "view_escapes"),
-        ("fn f(c: bool, other: [u64]) -> [u64] { if c { whole(TABLE) } else { other } }", "view_escapes"),
-        ("fn f() -> SliceBox { SliceBox { s: whole(TABLE) } }", "view_escapes"),
-        ("fn f(mut dst: [u64]) { dst = whole(TABLE) }", "view_escapes"),
-        ("fn f() -> [u64] { TABLE[0..2] }", "view_escapes"),
-        ("fn f() -> [u64] { TABLE[..] }", "view_escapes"),
-        ("fn f() -> [u64] { whole_g<u64>(TABLE) }", "view_escapes"),
-        ("fn f() -> [Kind] { all_kinds(KINDS) }", "view_escapes"),
-        ("fn f() -> [Small] { all_small(SMALLS) }", "view_escapes"),
-        ("fn f() -> [u64] { inner(ONE) }", "view_escapes"),
-        ("fn f() -> view Pair { id_pair(STATIC_PAIR) }", "view_escapes"),
-        ("fn f() -> view Pair { STATIC_PAIR }", "view_escapes"),
-        ("fn f() -> view u64 { tup_first(TUP) }", "view_escapes"),
+        ("fn f() -> [u64] { whole(TABLE) }", "accepted"),
+        ("fn f() -> [u64] { let s = whole(TABLE); s }", "accepted"),
+        ("fn f(c: bool, other: [u64]) -> [u64] { if c { whole(TABLE) } else { other } }", "accepted"),
+        ("fn f() -> SliceBox { SliceBox { s: whole(TABLE) } }", "accepted"),
+        ("fn f(mut dst: [u64]) { dst = whole(TABLE) }", "accepted"),
+        ("fn f() -> [u64] { TABLE[0..2] }", "accepted"),
+        ("fn f() -> [u64] { TABLE[..] }", "accepted"),
+        ("fn f() -> [u64] { whole_g<u64>(TABLE) }", "accepted"),
+        ("fn f() -> [Kind] { all_kinds(KINDS) }", "accepted"),
+        ("fn f() -> [Small] { all_small(SMALLS) }", "accepted"),
+        ("fn f() -> [u64] { inner(ONE) }", "accepted"),
+        ("fn f() -> view Pair { id_pair(STATIC_PAIR) }", "accepted"),
+        ("fn f() -> view Pair { STATIC_PAIR }", "accepted"),
+        ("fn f() -> view u64 { tup_first(TUP) }", "accepted"),
         ("fn f() -> view u64 { NUM }", "view_escapes"),
-        ("fn f() -> [view str] { as_vs_slice(STATIC_VS) }", "view_escapes"),
+        ("fn f() -> [view str] { as_vs_slice(STATIC_VS) }", "accepted"),
         ("fn f() -> view (view str) { id_vs(STATIC_VS[0]) }", "view_escapes"),
-        ("fn f() -> view StrHolder { borrow_sh(STATIC_H) }", "view_escapes"),
+        ("fn f() -> view StrHolder { borrow_sh(STATIC_H) }", "accepted"),
         ("fn f(i: u64) -> view Pair { id_pair(PAIRS[i]) }", "view_escapes"),
         ("fn f() -> [Rec] { std.buf_slice<Rec>(RECS.items, 0u64, 1u64) }", "view_escapes"),
         ("fn f() -> [Rec] { let r = RECS; std.buf_slice<Rec>(r.items, 0u64, 1u64) }", "view_escapes"),
-        ("fn f() -> [Rec] { rec_slice(RECS) }", "view_escapes"),
+        ("fn f() -> [Rec] { rec_slice(RECS) }", "accepted"),
         ("fn f() -> [u64] { std.buf_slice<u64>(XS.items, 0u64, 1u64) }", "view_escapes"),
         ("fn f() -> u64 { let s = whole(TABLE); s[0] }", "accepted"),
         ("fn f() -> u64 { let p = id_pair(STATIC_PAIR); p.a }", "accepted"),
@@ -1235,7 +1236,9 @@ test "non-text constants borrow frame storage while static text and slice refere
         ("fn f() -> [u64] { std.buf_slice<u64>(MIXED.v.items, 0u64, 1u64) }", "view_escapes"),
         ("fn f() -> view str { id_s(MIXED.s) }", "view_escapes"),
         ("fn f() -> view str { let s = MIXED.s; id_s(s) }", "view_escapes"),
-        ("fn f() -> view Rec { REC }", "view_escapes"),
+        ("fn f() -> view Rec { REC }", "accepted"),
+        ("fn f() -> [u64] { let own = TABLE; whole(own) }", "view_escapes"),
+        ("fn f() -> view Pair { let own: Pair = STATIC_PAIR; id_pair(own) }", "view_escapes"),
     ]
     let bad = ""
     for (src, want) in cases {
