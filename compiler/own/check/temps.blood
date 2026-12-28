@@ -99,11 +99,11 @@ priv struct FnRecReach {
 }
 /// Memo for `check_key_reaches_fn_or_rec_in`: finalized nominal frame results (indexed by
 /// `TypeMemo` frame id) and finalized structural (`Tuple`/`Array`) results keyed by packed
-/// resolved `(home, ty)` `ArgKey`. Both byte tables share one encoding: `0` = absent,
+/// resolved `(home, ty)` `ArgKey`. Both tables share one encoding: `0` = absent,
 /// `1` = uncapped hit, `2 + height` = uncapped negative with exact subtree height.
 priv struct FnRecMemo {
-    priv frames: Vec<u8>
-    priv nodes: Map<u64, u8>
+    priv frames: Vec<u16>
+    priv nodes: Map<u64, u16>
 }
 priv fn fn_rec_memo_new() -> FnRecMemo {
     FnRecMemo { frames: [], nodes: Map.new() }
@@ -115,38 +115,38 @@ priv fn fn_rec_node_key(k: ArgKey) -> Option<u64> {
     .Some((k.home.to_u64() << 32u64) | ti)
 }
 @inline
-priv fn fn_rec_decode(v: u8, depth: u32) -> Option<FnRecReach> {
-    if v == 0u8 { return .None }
-    if v == 1u8 { return .Some(FnRecReach { reach: CHECK_REACH_YES, height: 0u32, saw_cycle: false }) }
-    let h = (v - 2u8).to_u32()
+priv fn fn_rec_decode(v: u16, depth: u32) -> Option<FnRecReach> {
+    if v == 0u16 { return .None }
+    if v == 1u16 { return .Some(FnRecReach { reach: CHECK_REACH_YES, height: 0u32, saw_cycle: false }) }
+    let h = (v - 2u16).to_u32()
     if depth >= MAX_TYPE_DEPTH || h >= MAX_TYPE_DEPTH - depth {
         .Some(FnRecReach { reach: check_reach_cap(true), height: 0u32, saw_cycle: false })
     } else {
         .Some(FnRecReach { reach: CHECK_REACH_NO, height: h, saw_cycle: false })
     }
 }
-/// A cached negative byte `2 + height` is stored only when the entire traversed subtree is strictly
+/// A cached negative `2 + height` is stored only when the entire traversed subtree is strictly
 /// acyclic and uncapped, matching the unmemoized walk regardless of active stack, entry order, or
 /// `Refined`-peeled `Tuple`/`Array` wrappers.
 @inline
-priv fn fn_rec_encode(res: FnRecReach) -> u8 {
-    if res.reach.capped { return 0u8 }
-    if res.reach.hit { return 1u8 }
-    if !res.saw_cycle && res.reach.min_cycle == std.u64.MAX && res.height <= 253u32 { 2u8 + res.height.to_u8() } else { 0u8 }
+priv fn fn_rec_encode(res: FnRecReach) -> u16 {
+    if res.reach.capped { return 0u16 }
+    if res.reach.hit { return 1u16 }
+    if !res.saw_cycle && res.reach.min_cycle == std.u64.MAX && res.height < MAX_TYPE_DEPTH { 2u16 + res.height.to_u16() } else { 0u16 }
 }
 @inline
-priv fn fn_rec_node_get(nodes: Map<u64, u8>, k: ArgKey, depth: u32) -> Option<FnRecReach> {
+priv fn fn_rec_node_get(nodes: Map<u64, u16>, k: ArgKey, depth: u32) -> Option<FnRecReach> {
     if nodes.len() == 0u64 { return .None }
     let .Some(key) = fn_rec_node_key(k) else { return .None }
     match nodes.get_cloned(key) {
-        .Some(v) if v != 0u8 => fn_rec_decode(v, depth)
+        .Some(v) if v != 0u16 => fn_rec_decode(v, depth)
         _ => .None
     }
 }
 @inline
-priv fn fn_rec_node_finish(mut nodes: Map<u64, u8>, k: ArgKey, res: FnRecReach) -> FnRecReach {
+priv fn fn_rec_node_finish(mut nodes: Map<u64, u16>, k: ArgKey, res: FnRecReach) -> FnRecReach {
     let code = fn_rec_encode(res)
-    if code != 0u8 {
+    if code != 0u16 {
         if fn_rec_node_key(k) is .Some(key) {
             nodes.insert(key, code)
         }
@@ -154,7 +154,7 @@ priv fn fn_rec_node_finish(mut nodes: Map<u64, u8>, k: ArgKey, res: FnRecReach) 
     res
 }
 @inline
-priv fn fn_rec_frame_enter(stack: Vec<(u32, u32)>, frames: Vec<u8>, id: u32, enum_depth: u32, depth: u32) -> Option<FnRecReach> {
+priv fn fn_rec_frame_enter(stack: Vec<(u32, u32)>, frames: Vec<u16>, id: u32, enum_depth: u32, depth: u32) -> Option<FnRecReach> {
     for si in 0..stack.len() {
         if stack[si].0 == id {
             let guarded = enum_depth > stack[si].1
@@ -174,10 +174,10 @@ priv fn fn_rec_frame_enter(stack: Vec<(u32, u32)>, frames: Vec<u8>, id: u32, enu
     }
 }
 @inline
-priv fn fn_rec_frame_finish(mut frames: Vec<u8>, idx: u64, saved: u64, res: FnRecReach) -> FnRecReach {
+priv fn fn_rec_frame_finish(mut frames: Vec<u16>, idx: u64, saved: u64, res: FnRecReach) -> FnRecReach {
     let code = fn_rec_encode(res)
-    if code != 0u8 {
-        compiler.grow_to(mut frames, idx + 1, 0u8)
+    if code != 0u16 {
+        compiler.grow_to(mut frames, idx + 1, 0u16)
         frames[idx] = code
     }
     if !res.reach.hit && !res.reach.capped && res.reach.min_cycle >= saved {
