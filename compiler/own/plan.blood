@@ -12,6 +12,12 @@ priv fn plan_call_changes(g: blood.cfg.Cfg, facts: blood.Facts, mut env: blood.c
         oe.changed[row.arg.to_u64()] = Option.Some(row.changes.clone())
         env.set_op(row.op, oe)
     }
+    for row in facts.transient_args {
+        if blood.Ordinal.index(row.op) >= g.ops.rows.len() || !(g.op_view(row.op) is blood.cfg.Op.Call) { continue }
+        let oe = env.op_at(row.op)
+        oe.transient.push(row.arg)
+        env.set_op(row.op, oe)
+    }
 }
 
 /// A demanded sibling need not have a syntactic place. Allocate deterministic trailing

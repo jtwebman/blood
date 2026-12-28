@@ -203,3 +203,88 @@ test "a slice of a local may not be lent to what keeps it, or may keep it" {
         assert "$got: $body" == "view_escapes: $body"
     }
 }
+
+/// Callees that change a value which borrows text, and those that hand out text stored in one.
+priv const CHANGE_CALLEES: str = """
+struct Bad { why: str }
+enum Loop { Deep, Syntax { why: str } }
+struct Scan { text: [u8], at: u64 }
+struct Notes { text: [u8], last: std.Vec<Bad> }
+fn step(mut s: Scan) fails { Loop } { if s.at > 9 { fail Loop.Deep } }
+fn word(mut s: Scan) -> str { s.at = 1; mk() }
+fn note(mut n: Notes, why: str) -> Bad { if std.Vec.len(n.last) > 0 { std.buf_pop<Bad>(mut n.last.items) } else { Bad { why: why.clone() } } }
+fn stash(mut v: std.Vec<str>, s: str) needs { Log } { std.Vec.push(mut v, Log.put(s)) }
+fn last(mut v: std.Vec<str>) -> str { std.buf_pop<str>(mut v.items) }
+fn asked(mut s: Scan, g: str -> str, t: str) -> str { s.at = 1; g(t) }
+fn scan(t: str) -> u64 fails { Loop } { let s = Scan { text: t, at: 0 }; step(mut s)?; 1 }
+fn first(t: str) -> str { let s = Scan { text: t, at: 0 }; word(mut s) }
+fn noted(t: str) -> Bad { let n = Notes { text: t, last: std.Vec.new<Bad>() }; note(mut n, "x") }
+fn relay(t: str) -> str needs { Log } { let v = std.Vec.new<str>(); stash(mut v, t); last(mut v) }
+fn told(t: str, g: str -> str) -> str { let s = Scan { text: "a", at: 0 }; asked(mut s, g, t) }
+"""
+
+priv fn change_probe(body: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    keep_probe("${CHANGE_CALLEES}${body}")?
+}
+
+test "what a callee makes while it changes a value isn't borrowed from what the value borrows" {
+    for body in [
+        "fn f(s: str) -> u64 fails { Loop } { scan(s[..1])? }",
+        "fn f() -> u64 fails { Loop } { let l = mk(); scan(l[..1])? }",
+        "fn f() -> str { let l = mk(); first(l[..1]) }",
+        "fn f() -> Bad { let l = mk(); noted(l[..1]) }",
+    ] {
+        let got = change_probe(body)?
+        std.test.assert_eq("${body}", got, "accepted")
+    }
+}
+
+test "text that was stored in a value is still the caller's when a callee moves it out" {
+    for body in [
+        "fn f() -> str needs { Log } { let l = mk(); relay(l[..2]) }",
+        "fn f(g: str -> str) -> str { let l = mk(); told(l[..2], g) }",
+    ] {
+        let got = change_probe(body)?
+        std.test.assert_eq("${body}", got, "view_escapes")
+    }
+}
+
+/// Callees that are handed a closure which caught text.
+priv const CAUGHT_CALLEES: str = """
+fn made(fill: || -> str) -> str { fill() }
+fn run(fill: || -> ()) { fill() }
+fn count(fill: || -> u64) -> str { if fill() > 3 { mk() } else { "" } }
+fn shown(fill: || -> view str) -> view str { fill() }
+fn sized(s: str) -> str { count(|| -> u64 { s.len }) }
+fn bytes(s: str) -> str { let b: [u8] = s; count(|| -> u64 { if b[0] == 97 { b.len } else { 0 } }) }
+fn total(s: str) -> str { let n = 0; run(|| -> () { n = s.len }); if n > 3 { mk() } else { "" } }
+fn put(s: str) -> str needs { Log } { made(|| -> str { Log.put(s) }) }
+fn stashed(s: str) -> str needs { Log } { let v = std.Vec.new<str>(); run(|| -> () { std.Vec.push(mut v, Log.put(s)) }); std.buf_pop<str>(mut v.items) }
+fn popped(s: str) -> str needs { Log } { let v = std.Vec.new<str>(); std.Vec.push(mut v, Log.put(s)); made(|| -> str { std.buf_pop<str>(mut v.items) }) }
+fn asks(s: str, g: str -> str) -> str { made(|| -> str { g(s) }) }
+fn view_of(s: str) -> view str from { s } { shown(|| -> view str { s }) }
+"""
+
+test "a slice may be lent to what only lets a closure look at it" {
+    for body in [
+        "fn f() -> str { let l = mk(); sized(l[..2]) }",
+        "fn f() -> str { let l = mk(); bytes(l[..2]) }",
+        "fn f() -> str { let l = mk(); total(l[..2]) }",
+    ] {
+        let got = keep_probe("${CAUGHT_CALLEES}${body}")?
+        std.test.assert_eq("${body}", got, "accepted")
+    }
+}
+
+test "a slice of a local may not be lent to what lets a closure hand it out" {
+    for body in [
+        "fn f() -> str needs { Log } { let l = mk(); put(l[..2]) }",
+        "fn f() -> str needs { Log } { let l = mk(); stashed(l[..2]) }",
+        "fn f() -> str needs { Log } { let l = mk(); popped(l[..2]) }",
+        "fn f(g: str -> str) -> str { let l = mk(); asks(l[..2], g) }",
+        "fn f() -> view str { let l = mk(); view_of(l[..2]) }",
+    ] {
+        let got = keep_probe("${CAUGHT_CALLEES}${body}")?
+        std.test.assert_eq("${body}", got, "view_escapes")
+    }
+}

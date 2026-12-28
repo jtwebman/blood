@@ -175,12 +175,11 @@ priv fn build_callee_oracle_tables(g: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tb
         }
     }
     if has_closure_op {
-        let want_keeps: Vec<bool> = []
+        let want_keeps: Vec<bool> = [ci < closure_sites.len() && closure_sites[ci] is .One(sop) && sg_closure_caught_text(g, domains, sop) for ci in 0..cl_tbl.closures.rows.len()]
         if esc_calls.len() > 0 && cl_tbl.closures.rows.len() > 0 {
             let temp_defs = own_temp_defs(g, .Unique)
             let memo = type_memo_new()
             let cache = origin_memo_new()
-            want_keeps = Vec.filled(cl_tbl.closures.rows.len(), false)
             for coi32 in esc_calls {
                 let coi = coi32.to_u64()
                 let .Call { args, .. } = g.ops.rows[coi] else { continue }
@@ -220,9 +219,9 @@ priv fn build_callee_oracle_tables(g: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tb
                     let ClosureFlowFacts { changes, keeps } = move facts
                     if want is .Changes | .Both { closure_changes[ci] = .Some(move changes) }
                     match move keeps {
-                        .Some(k) => {
+                        .Some((k, copies)) => {
                             if closure_keeps.len() == 0 { closure_keeps = Vec.filled(cl_tbl.closures.rows.len(), .None) }
-                            closure_keeps[ci] = .Some(ClosureKeeps { site: site_op, keeps: move k })
+                            closure_keeps[ci] = .Some(ClosureKeeps { site: site_op, keeps: move k, copies: move copies })
                         }
                         .None => ()
                     }
@@ -241,6 +240,15 @@ priv fn build_callee_oracle_tables(g: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tb
     let (keep_slots, keep_env) = sg_oracle_keep_flags(g, env, slot_sigs, has_closures, has_closure_op)
     let oracle = CalleeOracle { op_args, call_captures, slot_sigs: [], self_sig: .None, group_sigs: [], op_sig_idx, summaries, op_joins_task, closure_changes, closure_keeps, target_os_mask }
     (oracle, keep_slots, keep_env)
+}
+
+/// Whether what the closure made at `site` caught may lead to text or to bytes of a parameter.
+priv fn sg_closure_caught_text(g: blood.cfg.Cfg, domains: BodyDomains, site: blood.cfg.OpId) -> bool {
+    let .Closure { captures, .. } = g.op_view(site) else { return false }
+    captures.any({ s =>
+        let own = domains.type_own[blood.Ordinal.index(g.place(g.use_site(s).place).ty)]
+        own.has_str || own.has_param || own.holds_ref
+    })
 }
 
 /// `build_callee_oracle_tables` plus the post-`seed_oracle` domains; callers that already hold
