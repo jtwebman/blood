@@ -379,6 +379,8 @@ priv fn flow_inherited_words(d: BodyDomains, sc: OriginScratch, path: OwnPathId)
     let at = Option<OwnPathId>.Some(path)
     while at is Option.Some(value) {
         if flow_path_any(d, sc, value, false) { return flow_path_words(d, sc, value, false) }
+        let same = flow_same(d, value)
+        if same != value && flow_path_any(d, sc, same, false) { return flow_path_words(d, sc, same, false) }
         at = d.tree.paths[blood.Ordinal.index(value)].up
     }
     Vec.filled(sc.word_stride.to_u64(), 0u64)
