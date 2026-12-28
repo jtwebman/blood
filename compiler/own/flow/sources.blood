@@ -356,7 +356,7 @@ priv fn flow_ret_step_is_view(dh: blood.Hash, types: blood.Types, env: blood.Sig
 }
 /// Whether the function at `slot` is a pure, non-intrinsic function whose formal parameters cannot
 /// reach any `fn` or closure (at any nesting depth, failing closed on `Infer`, unknown nominals, or
-/// the 128-node cap) and whose declared generic bound count matches `evidence_len`. Paired with
+/// `TYPE_WALK_LIMIT`) and whose declared generic bound count matches `evidence_len`. Paired with
 /// `sg_marker_evidence`, it cannot run caller code that inspects or cuts its own type parameters.
 priv fn flow_fn_is_parametric(
     g: blood.cfg.Cfg, env: blood.Sigs, slot: u16, evidence_len: u64,
@@ -371,13 +371,12 @@ priv fn flow_fn_is_parametric(
     if evidence_len != bounds { return false }
     let memo = type_memo_new()
     let home = intern_sig_self_frame(env, mut memo, row, ret)
-    let seen: Vec<ArgKey> = []
+    let seen: Set<ArgKey> = Set.new()
     let work: Vec<ArgKey> = [ArgKey { home, ty: p.ty } for p in params]
     while work.try_pop() is .Some(raw) {
         let .Some(k) = check_unwrap_key(g, env, mut memo, raw) else { return false }
-        if seen.contains(k) { continue }
-        if seen.len() >= 128u64 { return false }
-        seen.push(k)
+        if !seen.insert(k) { continue }
+        if seen.len() > TYPE_WALK_LIMIT { return false }
         let node = try { tm_node(g.header.hash, g.types, env, 0, memo, k.home, k.ty)? }
             catch { blood.Unsupported => return false }
         match node {
