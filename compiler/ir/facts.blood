@@ -258,6 +258,9 @@ pub struct Facts {
     /// Call arguments the callee keeps only as a borrow in its result (`FactsSig.lent_only`, no
     /// escape row): a no-copy view may be lent to one where the call's result is only viewed.
     lent_args: Vec<blood.cfg.ArgAt> = []
+    /// Direct-call args that the callee copies nothing of and that neither its result nor a failure
+    /// borrows from. Text that was stored in a `mut` one may still leave.
+    unlent_args: Vec<blood.cfg.ArgAt> = []
     complete: bool = false
 }
 

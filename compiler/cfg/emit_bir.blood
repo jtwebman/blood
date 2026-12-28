@@ -61,6 +61,8 @@ pub struct OpEmit {
     changed: Vec<Option<Vec<Vec<blood.PathStep>>>> = []
     /// A call's arguments that its callee keeps nothing of, by index.
     transient: Vec<u32> = []
+    /// Those whose own place its result and failures don't borrow.
+    unlent: Vec<u32> = []
 }
 
 /// Per-block producer decisions replacing 4 block-keyed sidecar maps on WriteEnv.
