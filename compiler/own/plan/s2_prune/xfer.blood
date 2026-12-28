@@ -375,7 +375,7 @@ priv fn s2_args_alias_temp(g: blood.cfg.Cfg, args: Vec<blood.cfg.Arg>, d32: u32)
 
 priv fn s2_xfer_make(
     g: blood.cfg.Cfg, env: blood.cfg.WriteEnv, p: blood.cfg.Plan,
-    tb: Vec<bool>, vn: Vec<bool>,
+    tb: Vec<bool>, nums: Vec<bool>,
     dst: blood.cfg.TempId, shape: blood.cfg.Shape, parts: Vec<blood.cfg.TempId>,
     mut rloans: S2LoanTab,
 ) {
@@ -388,7 +388,7 @@ priv fn s2_xfer_make(
         let single = dty < env.module.types.len()
             && env.module.types[dty] is compiler.BirTypeNode.Array { len: 1u32, .. }
         let carries = parts.len() > 0 && (dst_bor || if single {
-            s2_temp_carries(g, env, p, tb, vn, parts[0])
+            s2_temp_carries(g, env, p, tb, nums, parts[0])
         } else {
             blood.prove.own_ty_borrows(tb, s2_temp_bir_ty(g, env, p, parts[0]))
         })
@@ -399,12 +399,12 @@ priv fn s2_xfer_make(
     }
     let du = d32.to_u64()
     if du < rloans.in_act.len() && rloans.in_act[du] {
-        let keep_self = parts.any(|pt| blood.Ordinal.index(pt).to_u32() == d32 && (dst_bor || s2_temp_carries(g, env, p, tb, vn, pt)))
+        let keep_self = parts.any(|pt| blood.Ordinal.index(pt).to_u32() == d32 && (dst_bor || s2_temp_carries(g, env, p, tb, nums, pt)))
         if keep_self { s2_tab_forget_slice(mut rloans, d32) } else { s2_tab_clear_row(mut rloans, d32) }
     }
     for pt in parts {
         let p32 = blood.Ordinal.index(pt).to_u32()
-        if p32 != d32 && (dst_bor || s2_temp_carries(g, env, p, tb, vn, pt)) { s2_tab_copy_self(mut rloans, d32, p32) }
+        if p32 != d32 && (dst_bor || s2_temp_carries(g, env, p, tb, nums, pt)) { s2_tab_copy_self(mut rloans, d32, p32) }
     }
 }
 
@@ -497,16 +497,16 @@ priv fn s2_xfer_intrinsic(
             true
         } else { s2_assign_temp_arg0(args, d32, mut rloans) }
         IntrinsicXfer.CopyTempArg0IfBorrowDst => dst_bor && s2_assign_temp_arg0(args, d32, mut rloans)
-        IntrinsicXfer.CopyTempArg0IfCarryDst => args.len() > 0 && s2_temp_carries(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.vn, dst)
+        IntrinsicXfer.CopyTempArg0IfCarryDst => args.len() > 0 && s2_temp_carries(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.nums, dst)
             && s2_assign_temp_arg0(args, d32, mut rloans)
         // An unstaged `buf_get` into a view lowers to `LendPlace`, and into a borrowed temp
         // to a `LoadPlace` `Read` (`write_buf_str_intrinsic`): both borrow the element's cell,
         // so the buffer's slot lends for as long as `dst` lives.
-        IntrinsicXfer.BufGet => args.len() > 0 && s2_temp_carries(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.vn, dst)
+        IntrinsicXfer.BufGet => args.len() > 0 && s2_temp_carries(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.nums, dst)
             && s2_assign_arg0(ctx.g, ctx.env, ctx.slot_to_bit, args[0],
                 s2_temp_borrowed(ctx.p, dst) || (dty.to_u64() < ctx.env.module.types.len() && ctx.env.module.types[dty.to_u64()] is compiler.BirTypeNode.View),
                 true, d32, mut rloans, sloans)
-        IntrinsicXfer.BufPop => args.len() > 0 && s2_temp_carries(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.vn, dst)
+        IntrinsicXfer.BufPop => args.len() > 0 && s2_temp_carries(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.nums, dst)
             && s2_assign_arg0(ctx.g, ctx.env, ctx.slot_to_bit, args[0], false, true, d32, mut rloans, sloans)
         IntrinsicXfer.CopyBorrowArg1 => if args.len() > 1 && args[1] is blood.cfg.Arg.Temp { temp }
             && (s2_temp_borrowed(ctx.p, dst) || blood.prove.own_ty_borrows(ctx.tb, s2_temp_bir_ty(ctx.g, ctx.env, ctx.p, temp))) {
@@ -644,7 +644,7 @@ priv fn s2_xfer_op(ctx: S2XferCtx, oi: blood.cfg.OpId, mut rloans: S2LoanTab, mu
         blood.cfg.Op.Read { dst, site } => {
             let d32 = blood.Ordinal.index(dst).to_u32()
             let pl = ctx.g.place_view(ctx.g.use_site(site).place)
-            let carries = s2_temp_carries(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.vn, dst)
+            let carries = s2_temp_carries(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.nums, dst)
             let def_temp: Option<u32> = if pl.root is blood.cfg.Root.Temp { temp } && blood.cfg.cfg_defines(ctx.env, temp) { .Some(blood.Ordinal.index(temp).to_u32()) } else { .None }
             if def_temp is .Some(t32) && t32 == d32 {
                 if pl.steps.len() != 0 {
@@ -667,7 +667,7 @@ priv fn s2_xfer_op(ctx: S2XferCtx, oi: blood.cfg.OpId, mut rloans: S2LoanTab, mu
             let pl = ctx.g.place_view(ctx.g.use_site(site).place)
             let borrows_cell = !(pl.root is blood.cfg.Root.Temp { temp } && blood.cfg.cfg_defines(ctx.env, temp))
                 && s2_temp_borrowed(ctx.p, breg)
-            let carries = s2_temp_carries(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.vn, breg)
+            let carries = s2_temp_carries(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.nums, breg)
             let slice = s2_nested_slice(ctx, s2_temp_bir_ty(ctx.g, ctx.env, ctx.p, breg))
             s2_xfer_read_site(ctx.g, ctx.env, ctx.slot_to_bit, site, borrows_cell, carries, r32,
                 mut rloans, sloans, if slice { ctx.copy_sources } else { .None })
@@ -688,7 +688,7 @@ priv fn s2_xfer_op(ctx: S2XferCtx, oi: blood.cfg.OpId, mut rloans: S2LoanTab, mu
                 } else { s2_tab_copy_from(mut sloans, s32, rloans, blood.Ordinal.index(src).to_u32()) }
             }
         }
-        blood.cfg.Op.Make { dst, shape, parts } => s2_xfer_make(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.vn, dst, shape, parts, mut rloans)
+        blood.cfg.Op.Make { dst, shape, parts } => s2_xfer_make(ctx.g, ctx.env, ctx.p, ctx.tb, ctx.nums, dst, shape, parts, mut rloans)
         blood.cfg.Op.Closure { dst, captures } => {
             let d32 = blood.Ordinal.index(dst).to_u32()
             s2_tab_clear_row(mut rloans, d32)
