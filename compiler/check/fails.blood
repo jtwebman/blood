@@ -541,16 +541,23 @@ pub fn catch_one(
                 if tail is CatchTail.Exhaustive { fail reject(at, blood.Code.NonExhaustiveMatch, non_exhaustive_catch_args(env, group.error)) }
                 passed = true
                 raise_path(env, mut s, group.error, at)?
-                // What no arm matches goes on as it came.
+                // What no arm matches goes on as it came. Only a flat, unguarded root-tag switch
+                // can keep its owned switch temp on the default arm (reaching this leaf once); any
+                // nested test or guard re-reads the root, so forward from `group.root` directly.
+                let flat_tag = catch_flat_tag_rows(group.rows)
                 let pb = s.b.new_block()
+                let pass_from = if flat_tag { new_view_local(mut s, group.t) } else { group.root }
                 s.b.at = Option.None
                 s.b.enter(pb)?
-                let value = v_local_use(mut s, group.root, move [], group.t, r.expr)
+                let value = v_local_use(mut s, pass_from, move [], group.t, r.expr)
                 if v_value(env, mut s, value)? is .Some(temp) {
                     v_at(mut s, r.expr.id.to_u32())
                     s.b.route(env.sigs, group.error, temp, blood.cfg.Trace.PassOn)?
                 }
-                group.rows.push(DecisionRow { tests: [], leaf: PatLeaf { to: pb } })
+                let pass_leaf = if flat_tag {
+                    PatLeaf { to: pb, binds: [PatBindAt { path: [], local: pass_from }] }
+                } else { PatLeaf { to: pb } }
+                group.rows.push(DecisionRow { tests: [], leaf: pass_leaf })
             }
             let .Some(entry) = group.entry else { continue }
             s.b.at = Option.None
@@ -584,6 +591,17 @@ pub fn catch_one(
     v_join_ends(env, mut s, ends, join, r.expr)?
 }
 
+/// Whether every row in a non-empty catch group is a single unguarded tag test on the error root.
+priv fn catch_flat_tag_rows(rows: Vec<DecisionRow>) -> bool {
+    if rows.len() == 0 { return false }
+    for r in rows {
+        if r.guard is .Some || r.tests.len() != 1 { return false }
+        let t = r.tests[0]
+        if !(t.op is .Tag && t.place.local is .None && t.place.path.len() == 0) { return false }
+    }
+    true
+}
+
 pub fn reads_caught(s: State, n: u32) -> bool {
     let VShape.Use { place, .. } = s.vals[n.to_u64()].shape else { return false }
     match s.vals[place.to_u64()].shape {
@@ -604,17 +622,47 @@ priv fn fail_row_text(env: Env, row: Vec<blood.SlotPath>, at: blood.Site) -> str
     out
 }
 
+/// The first result of `value`, as written, that is a leading-dot variant or call: itself, or in a
+/// branch, an arm or the end of a block.
+priv fn fail_first_dot(env: Env, value: std.meta.Expr) -> Option<std.meta.Expr> {
+    let work: Vec<std.meta.Expr> = [value]
+    let left = env.d.exprs.len()
+    loop {
+        let e = work.pop() ?? break .None
+        if left == 0 || e.id >= env.d.exprs.len() { break .None }
+        left -= 1
+        match env.d.exprs[e.id] {
+            std.meta.ExprNode.Block { has_tail, tail, .. } => if has_tail { work.push(tail) }
+            std.meta.ExprNode.Let { body, .. } | std.meta.ExprNode.Destructure { body, .. }
+            | std.meta.ExprNode.Defer { body, .. } | std.meta.ExprNode.Errdefer { body, .. }
+            | std.meta.ExprNode.Region { body } | std.meta.ExprNode.ProvideItems { body, .. }
+            | std.meta.ExprNode.Move { value: body } => work.push(body)
+            std.meta.ExprNode.If { then_branch, else_branch, .. } => { work.push(else_branch); work.push(then_branch) }
+            std.meta.ExprNode.Match { arms, .. } => for i in 0..arms.len() { work.push(arms[arms.len() - 1 - i].body) }
+            std.meta.ExprNode.Try { body, arms, .. } => {
+                for i in 0..arms.len() { work.push(arms[arms.len() - 1 - i].body) }
+                work.push(body)
+            }
+            std.meta.ExprNode.EnumInit { variant, .. } => if open_implicit(env.open, e.id.to_u32()) && variant != "" { break .Some(e) }
+            std.meta.ExprNode.Call { has_member: true, member, .. } => if has_open_dot(env.open, e.id.to_u32()) && member != "" { break .Some(e) }
+            _ => ()
+        }
+    }
+}
+
 /// The expected type of `fail .Variant`: the one type in the enclosing function's declared
 /// `fails` row that declares the variant. A written `fail E.V` needs no hint; only a
 /// leading-dot construction reaches here with an open owner. A unit record or struct payload
 /// stays an `EnumInit` under `Open.ImplicitVariant`; a tuple payload `fail .Bad(42)` is the
 /// receiverless dot call `Call { has_member: true }` under `Open.DotCall`. Ambiguity and absence
 /// are refused with the row's own type names, never resolved by silently picking one.
+/// `fail if b { .X } else { e }` raises one type, so its first such result decides for all.
 priv fn fail_variant_hint(env: Env, mut s: State, value: std.meta.Expr, at: blood.Site) -> Option<blood.TyId> fails { blood.Rejected, blood.Unsupported } {
-    if value.id >= env.d.exprs.len() { return .None }
-    match env.d.exprs[value.id] {
-        std.meta.ExprNode.EnumInit { variant, .. } => if open_implicit(env.open, value.id.to_u32()) && variant != "" { fail_variant_hint_for(env, mut s, variant, at)? } else { .None }
-        std.meta.ExprNode.Call { has_member: true, member, .. } => if has_open_dot(env.open, value.id.to_u32()) && member != "" { fail_variant_hint_for(env, mut s, member, at)? } else { .None }
+    let dot = fail_first_dot(env, value) ?? return .None
+    let at = if dot.id == value.id { at } else { site(dot) }
+    match env.d.exprs[dot.id] {
+        std.meta.ExprNode.EnumInit { variant, .. } => fail_variant_hint_for(env, mut s, variant, at)?
+        std.meta.ExprNode.Call { member, .. } => fail_variant_hint_for(env, mut s, member, at)?
         _ => .None
     }
 }
