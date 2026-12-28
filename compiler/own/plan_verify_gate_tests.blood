@@ -4642,3 +4642,42 @@ fn wipe(mut b: Binder) { b.spent = 0u64; std.buf_truncate<Item>(mut b.out, 0u64)
     }
     std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
 }
+
+test "own plan gate: a cell reached through a call's result or a view field is lent beside any later argument (#3566)" {
+    let decls = """
+namespace std.sync;
+@interior_mut
+struct Atom { v: u64 }
+struct Store { n: Atom, name: str }
+struct Db { store: Store, m: u64 }
+struct C { db: view Db, list: buf<u64>, paid: u64 }
+fn same(s: Store) -> view Store { s }
+fn add(a: Atom, n: u64) -> u64 { a.v + n }
+fn between(k: u64, a: Atom, n: u64) -> u64 { a.v + n + k }
+fn give(s: Store, n: u64) -> u64 { s.n.v + n }
+fn take(mut n: u64) -> u64 { let was = n; n = 0; was }
+fn fill(s: Store, mut list: buf<u64>) -> u64 { std.buf_truncate<u64>(mut list, 0u64); s.n.v }
+"""
+    let wrong: Vec<str> = []
+    for body in [
+        "fn probe(s: Store) -> u64 { add(same(s).n, 2u64) }",
+        "fn probe(s: Store) -> u64 { between(1u64, same(s).n, 2u64) }",
+        "fn probe(c: C) -> u64 { give(c.db.store, c.paid) }",
+        "fn probe(mut c: C) -> u64 { fill(c.db.store, mut c.list) }",
+        "fn probe(mut c: C) -> u64 { add(c.db.store.n, take(mut c.paid)) }",
+        "fn probe(mut c: C, b: bool) -> u64 { if b { let _ = add(c.db.store.n, take(mut c.paid)) }; add(c.db.store.n, take(mut c.paid)) }",
+        "fn probe(mut c: C) -> u64 { let t = 0u64; for i in 0..3 { t += add(c.db.store.n, take(mut c.paid) + i) }; t }",
+    ] {
+        let said: str = try { gate_ok("${GATE_STD}${decls}", body, ".probe")?; "" } catch {
+            blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+            compiler.InvalidBir { rule, .. } => "invalid ${compiler.rule_code(rule)}"
+            blood.Unsupported { .. } => "unsupported"
+            _ => ?
+        }
+        if said != "" { wrong.push("$said: $body") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+    // A cell itself still can't be copied out of what a call returns.
+    let copied = compile_probe_closed("${GATE_STD}${decls}fn probe(s: Store) -> Atom { same(s).n }", ".probe")?
+    assert copied.verdict != "accepted"
+}
