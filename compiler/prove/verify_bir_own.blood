@@ -2028,6 +2028,26 @@ priv fn own_writes_apart(m: compiler.BirModule, f: compiler.BirFunction, mut om:
     }
     true
 }
+/// By slot, whether a value that owns storage is copied out of it and neither owned nor lent: such
+/// a copy, and what is read through it, reaches the slot's own storage with no loan of its place.
+priv fn own_copied_out(m: compiler.BirModule, f: compiler.BirFunction, mut om: OwnMemo) -> Vec<bool> {
+    let copied = Vec.filled(f.slots.len(), false)
+    for block in f.blocks {
+        for inst in block.insts {
+            if inst.ownership is .Some { continue }
+            match inst.op {
+                .LoadPlace { dst, place } | .BufGet { dst, source: .Place { place }, .. } => {
+                    let root = place.root.to_u64()
+                    if root < copied.len() && !copied[root] {
+                        copied[root] = dst.to_u64() >= f.reg_types.len() || compiler.owns_buf(m, f.reg_types[dst.to_u64()], mut om.abi)
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+    copied
+}
 /// The type of the field `step` names in a `ty`.
 priv fn own_mut_step_ty(m: compiler.BirModule, memo: compiler.AbiMemo, ty: u32, step: compiler.BirMutStep) -> Option<u32> {
     if ty.to_u64() >= m.types.len() { return .None }
@@ -3148,6 +3168,7 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
             }
         }
     }
+    let copied_out: Vec<bool> = []
     loop {
         let ch = false
         for bi: u64 in 0..nb {
@@ -3168,6 +3189,10 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                             let interior = u.kind is OwnPlaceKind.Interior
                             let plain = own_plain_write(m, f, mut om, u.place)
                             let apart = !plain && own_param_lends(f, tb, u.place.root.to_u64()) && own_writes_apart(m, f, mut om, u)
+                            if apart {
+                                if copied_out.len() == 0 { copied_out = own_copied_out(m, f, mut om) }
+                                apart = !copied_out[u.place.root.to_u64()]
+                            }
                             if own_check_kill_table(m, f, arena, rloans, lay.r_owner, u, interior, false, plain, apart)
                                 || own_check_kill_table(m, f, arena, sloans, lay.s_owner, u, interior, true, plain, apart) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
                             // A marker is no slot's own entry, so no self-loan is exempt (as for `rloans`):
