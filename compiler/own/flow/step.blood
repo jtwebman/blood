@@ -1299,6 +1299,22 @@ priv fn flow_step_op_loans(ctx: FlowStepCtx, mut cur: StateCursor, oi: u64, id: 
     }
 }
 
+/// What a closure stores in its captures is there from the moment it's made: nobody says when it
+/// runs, or how often.
+priv fn flow_closure_stores(
+    g: blood.cfg.Cfg, d: BodyDomains, oracle: CalleeOracle, loans: LoanTable, mut cur: StateCursor,
+    id: blood.cfg.OpId, closure: blood.ClosureId, captures: Vec<blood.cfg.UseId>,
+) {
+    let .Some(lid) = flow_copied_read_only(loans, id) else { return }
+    let bits = flow_single(lid, cur.origins.word_stride.to_u64())
+    for at in oracle_closure_statics(oracle, closure) {
+        if at.input.to_u64() >= captures.len() { continue }
+        let base = flow_path(g, d, g.use_site(captures[at.input.to_u64()]).place)
+        let into = flow_extend(d, base, at.steps) ?? base
+        flow_store_backing_at(g, d, loans, mut cur, into, bits, false, .EscapeDeposit)
+    }
+}
+
 priv fn flow_step(g: blood.cfg.Cfg, d: BodyDomains, m: ModeResult, oracle: CalleeOracle, loans: LoanTable, mut cur: StateCursor, id: blood.cfg.OpId) {
     let oi = blood.Ordinal.index(id)
     let ctx = FlowStepCtx { g, d, m, loans }
@@ -1320,7 +1336,11 @@ priv fn flow_step(g: blood.cfg.Cfg, d: BodyDomains, m: ModeResult, oracle: Calle
         }
     }
     match g.ops.rows[oi] {
-        blood.cfg.Op.Fill | blood.cfg.Op.Bind | blood.cfg.Op.Make | blood.cfg.Op.Closure => flow_step_value_op(ctx, mut cur, oi)
+        blood.cfg.Op.Fill | blood.cfg.Op.Bind | blood.cfg.Op.Make => flow_step_value_op(ctx, mut cur, oi)
+        blood.cfg.Op.Closure { closure, captures, .. } => {
+            flow_closure_stores(g, d, oracle, loans, mut cur, id, closure, captures)
+            flow_step_value_op(ctx, mut cur, oi)
+        }
         blood.cfg.Op.Call { dst, args, .. } => {
             flow_task_joined(d, loans, mut cur, oi)
             flow_call(g, d, m, loans, oracle, mut cur, id, dst, oracle_call_args(oracle, oi, args))

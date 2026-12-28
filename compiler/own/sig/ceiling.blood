@@ -98,6 +98,11 @@ pub fn impl_op_unlisted_escape(op: blood.SigOp, sig: blood.FactsSig) -> Option<u
             // a trait op's rows are built from param paths alone (`sg_trait_op`), so a caller
             // reads "this op borrows nothing" while its `mut` formal holds arena storage. Refused.
             if src is blood.OriginSource.ScopedService { return Option.Some { value: row.into_param } }
+            // Nor can a row say that the formal now holds a literal's or a constant's slice, which
+            // the caller must not write through. One that lends the formal something says that much.
+            if src is blood.OriginSource.CopiedReadOnly && !op.from.any({ f => f.root is .Param(index) && index == row.into_param }) {
+                return .Some(row.into_param)
+            }
             let Option.Some { value: input } = src.input() else { continue }
             let named = for f in op.from {
                 if f.root is blood.SigEscaping.Param { index } && index == row.into_param && f.origins.any(|o| o.param == input) { break true }

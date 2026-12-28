@@ -93,10 +93,12 @@ priv enum ClosureWant { Changes, Keeps, Both }
 priv struct ClosureFlowFacts {
     priv changes: Vec<Vec<blood.ParamPath>>
     priv keeps: Option<(Vec<bool>, Vec<bool>)>
+    priv statics: Vec<blood.ParamPath>
 }
 
-/// A closure's projected `param_changes` rows for its captures and, when that's wanted, whether a
-/// borrow of each capture can leave it, and whether its text can.
+/// A closure's projected `param_changes` rows for its captures, with where it may leave a literal's
+/// or a constant's slice in them, and, when that's wanted, whether a borrow of each capture can
+/// leave it, and whether its text can.
 priv fn closure_flow_facts(cl_tbl: blood.cfg.Cfg, cl: blood.cfg.CfgClosure, owner: blood.cfg.Cfg, self_row: Option<u32>, env: blood.Sigs, slot_sigs: Vec<Option<blood.FactsSig>>, self_sig: Option<blood.FactsSig>, group_sigs: Vec<Option<blood.FactsSig>>, cap_formal: Vec<bool>, mut seen: Vec<u8>, target_os_mask: u8, want: ClosureWant) -> ClosureFlowFacts fails { blood.Unsupported } {
     let body = check_closure_input(cl_tbl, cl)?
     let own_tbl = body.closures.rows.len() != 0 && !body.closures.rows.any({ c => c.body.blocks.rows.len() == 0 })
@@ -110,11 +112,12 @@ priv fn closure_flow_facts(cl_tbl: blood.cfg.Cfg, cl: blood.cfg.CfgClosure, owne
     }
     let m = build_mode_with(body, env, d, co)?
     let f = solve_flow(body, env, d, m, co)?
-    let keeps: Option<(Vec<bool>, Vec<bool>)> = if want is .Keeps | .Both {
-        try {
-            let sig = summarize_body(body, env, d, m, f, co, [])?
-            .Some((closure_keeps_of(sig, cl.captures.len()), [!sig.lent_only.contains(k.to_u32()) for k: u64 in 0..cl.captures.len()]))
-        } catch { blood.Unsupported => .None }
+    let want_statics = !(want is .Keeps) && f.loans.metas.any({ meta => flow_static_bound(meta) && !(meta.role is .Entry) })
+    let sig: Option<blood.FactsSig> = if want is .Keeps | .Both || want_statics {
+        try { .Some(summarize_body(body, env, d, m, f, co, [])?) } catch { blood.Unsupported => .None }
+    } else { .None }
+    let keeps: Option<(Vec<bool>, Vec<bool>)> = if !(want is .Changes) && sig is .Some(s) {
+        .Some((closure_keeps_of(s, cl.captures.len()), [!s.lent_only.contains(k.to_u32()) for k: u64 in 0..cl.captures.len()]))
     } else { .None }
     let changes: Vec<Vec<blood.ParamPath>> = []
     if want is .Changes | .Both {
@@ -122,7 +125,20 @@ priv fn closure_flow_facts(cl_tbl: blood.cfg.Cfg, cl: blood.cfg.CfgClosure, owne
             changes.push(if i < f.param_changes.len() { std.mem.replace(mut f.param_changes[i], []) } else { [] })
         }
     }
-    ClosureFlowFacts { changes, keeps }
+    let statics: Vec<blood.ParamPath> = []
+    if want_statics {
+        match sig {
+            .Some(s) => for row in s.escapes {
+                if row.into_param.to_u64() < cl.captures.len() && row.sources.contains(.CopiedReadOnly) {
+                    statics.push(blood.ParamPath { input: row.into_param, steps: row.into_steps.clone() })
+                }
+            }
+            .None => for i in 0..changes.len() {
+                for path in changes[i] { statics.push(blood.ParamPath { input: i.to_u32(), steps: path.steps.clone() }) }
+            }
+        }
+    }
+    ClosureFlowFacts { changes, keeps, statics }
 }
 
 /// Whether `arg` is closure-typed (`TyNode.Closure`, including closure-typed formals), given this

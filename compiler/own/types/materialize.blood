@@ -254,6 +254,11 @@ pub fn BodyDomains.seed_oracle(mut d: BodyDomains, g: blood.cfg.Cfg, env: blood.
     let extra: Vec<OwnPathId> = []
     for oi in 0..g.ops.rows.len() {
         if g.ops.rows[oi] is blood.cfg.Op.Closure { closure, captures, .. } {
+            for at in oracle_closure_statics(oracle, closure) {
+                if at.input.to_u64() >= captures.len() { continue }
+                let base = arg_base_own_path(g, mut d.tree, blood.cfg.Arg.Site { site: captures[at.input.to_u64()] })
+                let _ = own_path_extend(mut d.tree, base, at.steps)
+            }
             for k in 0..captures.len() {
                 let rows = oracle_closure_changes(oracle, closure, k)
                 if rows.len() == 0 { continue }

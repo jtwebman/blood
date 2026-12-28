@@ -483,6 +483,24 @@ priv fn check_closure_op(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId
             check_call_authority(ctx.g, ctx.env, ctx.domains, ctx.mode, ctx.flow, cur, id, .Site(site), path, mut memo, mut out)
         }
     }
+    // Run again, it writes through what it left there itself the first time.
+    if oracle_closure_statics(ctx.oracle, closure).len() == 0 { return }
+    let again = cur.clone()
+    flow_closure_stores(ctx.g, ctx.domains, ctx.oracle, ctx.flow.loans, mut again, id, closure, captures)
+    for k in 0..captures.len() {
+        let site = captures[k]
+        if ctx.g.use_site(site).how != blood.cfg.Use.Mut { continue }
+        let base = flow_path(ctx.g, ctx.domains, ctx.g.use_site(site).place)
+        let wp: Vec<OwnPathId> = []
+        for cp in oracle_closure_changes(ctx.oracle, closure, k) {
+            let at = flow_extend(ctx.domains, base, cp.steps) ?? base
+            if !wp.contains(at) { wp.push(at) }
+        }
+        let write = ResolveAccess.Write { g: ctx.g, env: ctx.env }
+        for path in check_resolved_paths_in(ctx.domains, ctx.flow.loans, again, wp, write, mut memo) {
+            check_call_authority(ctx.g, ctx.env, ctx.domains, ctx.mode, ctx.flow, again, id, .Site(site), path, mut memo, mut out)
+        }
+    }
 }
 
 /// Runs post-RPO body checks: linear temps, loop sources, linear owner/whole drops, nested

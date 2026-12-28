@@ -1265,6 +1265,9 @@ priv fn flow_loans(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, m: ModeRes
         // (`flow_arena_call`) mints nothing when none is in reach, as it always has.
         let arena_required = flow_seed_op_direct_loans(ctx, defs, oi, id, op, mut loans, mut arena_kinds)
         let had_slot_arg = flow_seed_call_slot_args(ctx, oi, id, op, mut loans, mut type_borrow_checked)?
+        if op is .Closure { closure, .. } && oracle_closure_statics(oracle, closure).len() > 0 {
+            let _ = flow_mint(mut loans, .None, [], .View, id, .AfterOp { op: id }, .Static, .Copy)
+        }
         let si = oracle_sig_idx(oracle, oi)
         if si != std.u32.MAX {
             let sig = oracle.summaries[si.to_u64()]

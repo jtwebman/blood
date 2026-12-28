@@ -282,6 +282,9 @@ pub struct CalleeOracle {
     /// caught what may lead to text): the unique `Op.Closure` site in this body, and what becomes of
     /// each capture.
     priv closure_keeps: Vec<Option<ClosureKeeps>> = []
+    /// Per closure like `closure_changes`: each place in a capture (`input`) that the closure may
+    /// leave a slice of a literal or a constant in, so whoever made it can't write through that.
+    priv closure_statics: Vec<Vec<blood.ParamPath>> = []
     /// Active OS bitmask (`blood.TARGET_OS_WORDS`, `255` = all OSes) for `@target`-filtering `host_reach`.
     target_os_mask: u8 = 255u8
     /// Empty backing vector returned as a borrowed slice by `oracle_op_args` for non-arg ops.
@@ -497,6 +500,10 @@ priv fn oracle_closure_changes(o: CalleeOracle, closure: blood.ClosureId, captur
         }
     }
     []
+}
+priv fn oracle_closure_statics(o: CalleeOracle, closure: blood.ClosureId) -> Vec<blood.ParamPath> {
+    let ci = blood.Ordinal.index(closure)
+    if ci < o.closure_statics.len() { o.closure_statics[ci].clone() } else { [] }
 }
 /// Whether result loan `li` borrows its lender's own slot, not what the lender refers to: a
 /// `Lend` (`&place`), a call's argument that lends its slot, or a seeded `Storage` loan whose

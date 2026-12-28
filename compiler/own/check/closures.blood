@@ -71,7 +71,9 @@ priv fn check_made_rules(ctx: CheckBodyCtx, at: MadeSite, body: blood.cfg.Cfg, b
             && check_closure_on_same_frame(at.maker, ctx.domains, at.made, row.into_param, row.into_steps)
         let cover: FrameCover = if covered { .SameTask } else { .Other }
         let moved_handle = row.sources.any({ s => !(s.input() is .Some(input) && input == row.into_param) }) && moved_handle_target(ctx.env, body, cap_n, row)
-        if moved_handle || row.sources.any({ s => check_formal_leak(body, sig, cap_n, row.into_param, cover, s) || check_formal_shift(cap_n, row, s) }) {
+        // Whoever calls it can't be told that the formal now holds a literal's or a constant's slice.
+        let static_kept = row.into_param.to_u64() >= cap_n && row.sources.contains(.CopiedReadOnly)
+        if static_kept || moved_handle || row.sources.any({ s => check_formal_leak(body, sig, cap_n, row.into_param, cover, s) || check_formal_shift(cap_n, row, s) }) {
             break Option.Some(row.into_param)
         }
     } else { Option<u32>.None }
