@@ -3268,3 +3268,20 @@ fn ps_addr_str(mut s: str) -> u64 = @intrinsic("atomic_addr");
     assert ps_verdict("${defs}fn ok_str_mut(mut s: str) -> u64 { ps_addr_str(mut s) }", ".ok_str_mut")? == "accepted"
     assert ps_verdict("${defs}fn ok_str_local() -> u64 { let s: str = \"hi\"; let _ = ps_addr_str(mut s); 0u64 }", ".ok_str_local")? == "accepted"
 }
+
+test "own: a literal stored through a `mut` parameter is read-only for the caller" {
+    let d = "struct Bytes { xs: [u8] }\nfn put(mut h: Bytes) { h.xs = b\"abc\" }\nfn relay(mut h: Bytes) { put(mut h) }\nfn swap(mut s: [u8]) { s = b\"abc\" }\nfn first(mut a: [[u8]]) { a[0u64] = b\"abc\" }\nfn empty(mut h: Bytes) { h.xs = b\"\" }\nfn touch(mut h: Bytes) { h.xs[0u64] = 5u8 }\nstruct Named { t: view str, n: u64 }\nfn name(mut x: Named) { x.t = \"abc\"; x.n = 2u64 }"
+    let refused = "cannot_mutate_immutable_borrow"
+    assert ps_verdict("$d\nfn bad(mut h: Bytes) { put(mut h); h.xs[0u64] = 1u8 }", ".bad")? == refused
+    assert ps_verdict("$d\nfn bad(mut h: Bytes) { relay(mut h); h.xs[0u64] = 1u8 }", ".bad")? == refused
+    assert ps_verdict("$d\nfn bad(mut h: Bytes) { put(mut h); touch(mut h) }", ".bad")? == refused
+    assert ps_verdict("$d\nfn bad(mut h: Bytes, c: bool) { if c { put(mut h) }; h.xs[0u64] = 1u8 }", ".bad")? == refused
+    assert ps_verdict("$d\nfn bad(mut s: [u8]) { swap(mut s); s[0u64] = 1u8 }", ".bad")? == refused
+    assert ps_verdict("$d\nfn bad(mut a: [[u8]]) { first(mut a); a[0u64][0u64] = 1u8 }", ".bad")? == refused
+    assert ps_verdict("$d\nfn bad(mut h: Bytes, n: u64) { if n == 0u64 { h.xs = b\"abc\" } else { bad(mut h, n - 1u64); h.xs[0u64] = 1u8 } }", ".bad")? == refused
+
+    assert ps_verdict("$d\nfn ok(mut h: Bytes) -> u8 { put(mut h); h.xs[0u64] }", ".ok")? == "accepted"
+    assert ps_verdict("$d\nfn ok(mut h: Bytes) { empty(mut h); h.xs[0u64] = 1u8 }", ".ok")? == "accepted"
+    assert ps_verdict("$d\nfn ok(mut h: Bytes) { touch(mut h); h.xs[0u64] = 1u8 }", ".ok")? == "accepted"
+    assert ps_verdict("$d\nfn ok(mut x: Named) { name(mut x); x.n = 3u64; x.t = \"d\" }", ".ok")? == "accepted"
+}
