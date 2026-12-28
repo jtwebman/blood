@@ -77,6 +77,8 @@ pub struct OwnMemo {
     counted_var_kids: Map<u64, i64> = Map.new()
     counted_var_types_len: u64 = 0u64
     has_entry: bool = true
+    /// `(slot type << 32) | written type` -> `own_types_apart`.
+    apart: Map<u64, bool> = Map.new()
 }
 
 pub fn own_memo(m: compiler.BirModule) -> OwnMemo {
@@ -1917,6 +1919,105 @@ priv fn own_plain_write(m: compiler.BirModule, f: compiler.BirFunction, mut om: 
     }
     own_ty_view_only(m, mut om, ty)
 }
+/// Whether nothing a value of type `root` views can lie in what a value of type `written` keeps:
+/// no type that `root` reaches through a view is among those `written` holds. `[access]` refuses a
+/// caller that passes a value viewing what the callee changes (`x.v = x.texts[0]`); this holds
+/// without relying on that. Memory is only ever viewed as the type it holds, but for text,
+/// which is bytes. A callable holds what its type doesn't say, a `linear` handle may own a value
+/// its fields don't show (`Shared<T>` keeps an address), and what holds `root` itself may be what
+/// `written` is a part of: none of those is ever apart.
+priv fn own_types_apart(m: compiler.BirModule, mut om: OwnMemo, root: u32, written: u32) -> bool {
+    let key = (root.to_u64() << 32) | written.to_u64()
+    if om.apart.lookup(key) is .Some(known) { return known }
+    let apart = own_types_apart_scan(m, om.abi, om.linear_types, root, written)
+    om.apart.insert(key, apart)
+    apart
+}
+/// What tells memory holding an `n` from memory holding something else: which struct or enum it is,
+/// or a scalar's width. `None` for a sequence, a reference or a callable.
+priv fn own_memory_kind(n: compiler.BirTypeNode) -> Option<u64> {
+    match n {
+        .Struct(def) => .Some((def.to_u64() << 2) | 1u64)
+        .Enum(def) => .Some((def.to_u64() << 2) | 2u64)
+        .Scalar(scalar) | .Simd { lane: scalar, .. } => .Some(compiler.scalar_row(scalar).bits << 2)
+        .Str => .Some(8u64 << 2)
+        .Bool => .Some(1u64 << 2)
+        _ => .None
+    }
+}
+priv fn own_types_apart_scan(m: compiler.BirModule, memo: compiler.AbiMemo, lin: Vec<u8>, root: u32, written: u32) -> bool {
+    let nt = m.types.len()
+    if root.to_u64() >= nt || written.to_u64() >= nt || own_linear_kind(lin, written) != 0u8 { return false }
+    let kept = Set.new<u64>()
+    let seen = Vec.filled(nt, false)
+    let work: Vec<u32> = [written]
+    while work.try_pop() is .Some(t) {
+        let i = t.to_u64()
+        if i >= nt { return false }
+        if seen[i] || m.types[i] is .View { continue }
+        seen[i] = true
+        if m.types[i] is .Slice | .Mut { return false }
+        if own_memory_kind(m.types[i]) is .Some(kind) { let _ = kept.insert(kind) }
+        if own_type_children(m, memo, t, false, mut work) { return false }
+    }
+    seen = Vec.filled(nt, false)
+    work = [root]
+    let first = true
+    while work.try_pop() is .Some(t) {
+        let i = t.to_u64()
+        if i >= nt || (!first && compiler.same_bir_ty(m, t, root)) { return false }
+        first = false
+        if seen[i] { continue }
+        seen[i] = true
+        if m.types[i] is .View(elem) | .Slice(elem) | .Mut(elem) {
+            if elem.to_u64() >= nt { return false }
+            let Option.Some(kind) = own_memory_kind(m.types[elem.to_u64()]) else { return false }
+            if kept.contains(kind) { return false }
+        }
+        if own_type_children(m, memo, t, true, mut work) { return false }
+    }
+    true
+}
+/// Whether `u` writes only cells apart from everything its root parameter views
+/// (`own_types_apart`), so it cannot end that parameter's entry loan. Behind a reference or in a
+/// slice's elements it writes what is not the parameter's own, and is never apart.
+priv fn own_writes_apart(m: compiler.BirModule, f: compiler.BirFunction, mut om: OwnMemo, u: OwnPlaceUse) -> bool {
+    if u.place.root.to_u64() >= f.slots.len() { return false }
+    let root = f.slots[u.place.root.to_u64()].ty
+    let ty = root
+    for p in u.place.projections {
+        if ty.to_u64() >= m.types.len() || p is .Deref || p is .UnionField { return false }
+        if p is .Index && !(m.types[ty.to_u64()] is .Array | .Buf) { return false }
+        ty = compiler.proj_ty(p)
+    }
+    if u.mut_idx == std.u32.MAX { return own_types_apart(m, mut om, root, ty) }
+    for path in f.call_muts[u.mut_idx.to_u64()].args[u.arg_idx.to_u64()] {
+        let at = ty
+        for step in path { at = own_mut_step_ty(m, om.abi, at, step) ?? break }
+        if !own_types_apart(m, mut om, root, at) { return false }
+    }
+    true
+}
+/// The type of the field `step` names in a `ty`.
+priv fn own_mut_step_ty(m: compiler.BirModule, memo: compiler.AbiMemo, ty: u32, step: compiler.BirMutStep) -> Option<u32> {
+    if ty.to_u64() >= m.types.len() { return .None }
+    match (m.types[ty.to_u64()], step) {
+        (.Struct(def), .Field(i)) => {
+            let row = compiler.memo_struct_row(memo, def) ?? return .None
+            let fields = m.structs[row.to_u64()].fields
+            if i < fields.len() { .Some(fields[i].ty) } else { .None }
+        }
+        (.Tuple(items), .Field(i)) => if i < items.len() { .Some(items[i]) } else { .None }
+        (.Enum(def), .Variant { variant_idx, field_idx }) => {
+            let row = compiler.memo_enum_row(memo, def) ?? return .None
+            let variants = m.enums[row.to_u64()].variants
+            if variant_idx.to_u64() >= variants.len() { return .None }
+            let fields = variants[variant_idx.to_u64()].fields
+            if field_idx < fields.len() { .Some(fields[field_idx].ty) } else { .None }
+        }
+        _ => .None
+    }
+}
 /// Whether `lender` reaches past its root slot's own cells: through a `Deref`, or into a slice's
 /// elements, which a `[T]` cell only points at (an array's are inline, a buf's are freed with it).
 /// The lenders of that storage ride in `slot_loans`. An unknown type counts as the slot's own.
@@ -2544,8 +2645,9 @@ priv fn own_call_inout_loans(m: compiler.BirModule, f: compiler.BirFunction, mem
     }
 }
 /// `plain`: `u` overwrites only scalars and shared views in the cells it names (`own_plain_write`),
-/// so it cannot end a parameter's entry loan on what those views point at.
-priv fn own_check_kill_word(m: compiler.BirModule, f: compiler.BirFunction, arena: LoanArena, u: OwnPlaceUse, h: u32, wi: u64, raw_mask: u64, interior: bool, is_slot: bool, plain: bool) -> bool {
+/// so it cannot end a parameter's entry loan on what those views point at. `apart`: nor can it,
+/// as no value the parameter views can be in those cells (`own_writes_apart`).
+priv fn own_check_kill_word(m: compiler.BirModule, f: compiler.BirFunction, arena: LoanArena, u: OwnPlaceUse, h: u32, wi: u64, raw_mask: u64, interior: bool, is_slot: bool, plain: bool, apart: bool) -> bool {
     let mask = if interior { raw_mask & (if wi < arena.excl_mask.len() { arena.excl_mask[wi] } else { 0u64 }) } else { raw_mask }
     while mask != 0 {
         let tz = mask.trailing_zeros(); mask = mask & (mask - 1)
@@ -2555,6 +2657,7 @@ priv fn own_check_kill_word(m: compiler.BirModule, f: compiler.BirFunction, aren
         let self_cap = own_runs_own_capture(m, f, u, h, is_slot) && self_cap_kind
         let is_self_slot = is_slot && sp.lender.root == h && sp.lender.projections.len() == 0
         if !is_self_slot && !(sp.kind is .Referent { .. } && plain)
+            && !(apart && sp.kind is .Referent { role: .Entry | .Forwarded } && sp.lender.projections.len() == 0)
             && own_use_kills(m, f, u, sp.lender, sp.kind is .Capture { .. }) && !self_cap
         {
             return true
@@ -2562,16 +2665,16 @@ priv fn own_check_kill_word(m: compiler.BirModule, f: compiler.BirFunction, aren
     }
     false
 }
-priv fn own_check_kill_table(m: compiler.BirModule, f: compiler.BirFunction, arena: LoanArena, lt: LoanTable, owner: Vec<u32>, u: OwnPlaceUse, interior: bool, is_slot: bool, plain: bool) -> bool {
+priv fn own_check_kill_table(m: compiler.BirModule, f: compiler.BirFunction, arena: LoanArena, lt: LoanTable, owner: Vec<u32>, u: OwnPlaceUse, interior: bool, is_slot: bool, plain: bool, apart: bool) -> bool {
     for i: u64 in 0..lt.active.len() {
         let h = lt.active.items.get(i); let hu = h.to_u64()
         let raw_h = if owner.len() > 0 { owner[hu] } else { h }
         let b0 = lt.w0.get(hu)
-        if b0 != 0 && own_check_kill_word(m, f, arena, u, raw_h, 0, b0, interior, is_slot, plain) { return true }
+        if b0 != 0 && own_check_kill_word(m, f, arena, u, raw_h, 0, b0, interior, is_slot, plain, apart) { return true }
         if lt.has_overflow {
             for oi: u64 in 0..lt.rows[hu].len() {
                 let b = lt.rows[hu][oi]
-                if b != 0 && own_check_kill_word(m, f, arena, u, raw_h, oi + 1, b, interior, is_slot, plain) { return true }
+                if b != 0 && own_check_kill_word(m, f, arena, u, raw_h, oi + 1, b, interior, is_slot, plain, apart) { return true }
             }
         }
     }
@@ -3006,12 +3109,13 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                         if u.kind is OwnPlaceKind.Mutate || u.kind is OwnPlaceKind.Write || u.kind is OwnPlaceKind.Interior {
                             let interior = u.kind is OwnPlaceKind.Interior
                             let plain = own_plain_write(m, f, mut om, u.place)
-                            if own_check_kill_table(m, f, arena, rloans, lay.r_owner, u, interior, false, plain)
-                                || own_check_kill_table(m, f, arena, sloans, lay.s_owner, u, interior, true, plain) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
+                            let apart = !plain && own_param_lends(f, tb, u.place.root.to_u64()) && own_writes_apart(m, f, mut om, u)
+                            if own_check_kill_table(m, f, arena, rloans, lay.r_owner, u, interior, false, plain, apart)
+                                || own_check_kill_table(m, f, arena, sloans, lay.s_owner, u, interior, true, plain, apart) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
                             // A marker is no slot's own entry, so no self-loan is exempt (as for `rloans`):
                             // a write to the lent root that is not plain kills its entry loan too.
                             for (_, sid) in marks {
-                                if own_check_kill_word(m, f, arena, u, std.u32.MAX, sid.to_u64() >> 6, 1u64 << (sid.to_u64() & 63), interior, false, plain) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
+                                if own_check_kill_word(m, f, arena, u, std.u32.MAX, sid.to_u64() >> 6, 1u64 << (sid.to_u64() & 63), interior, false, plain, apart) { fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.LenderKilled) }
                             }
                         }
                     }
