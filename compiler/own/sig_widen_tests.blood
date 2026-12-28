@@ -649,6 +649,28 @@ test "flow_cp_crosses_handle: forwarding moved struct preserves synthetic traili
     assert sw_check_with_sig(hsrc, wrap_h_sig, ".ok_h")? == "accepted"
 }
 
+/// A callee's `changes` cut at `steps`: that place, and whatever handles are behind it.
+priv fn sw_cut_sig(steps: Vec<blood.PathStep>) -> blood.FactsSig {
+    let sig = empty_sig(1)
+    let past = steps.clone()
+    past.push(sw_d())
+    sig.changes[0] = [blood.ParamPath { input: 0, steps: steps.clone() }, blood.ParamPath { input: 0, steps: past }]
+    sig
+}
+
+test "check_handles_writable: a truncation marker on a value that owns all it holds is writable" {
+    let src = "${STRICT_STD}${P0_STD}struct Own { xs: std.Vec<u64>, kids: std.Vec<Own> }\nstruct Mix { own: Own, sl: [u64] }\nfn stub(mut o: Own) {}\nfn stub_mix(mut m: Mix) {}\nfn own_new() -> Own { Own { xs: std.Vec.new<u64>(), kids: std.Vec.new<Own>() } }\nconst RO: [u64] = [1u64, 2u64]\nfn owned() { let r = own_new()\n stub(mut r) }\nfn beside_ro() { let r = Mix { own: own_new(), sl: RO }\n stub_mix(mut r) }\n"
+    assert sw_check_home_named(src, "stub", sw_cut_sig([]), ".owned")? == "accepted"
+    assert sw_check_home_named(src, "stub", sw_cut_sig([sw_f(1), sw_f(0), sw_e()]), ".owned")? == "accepted"
+    // An `Element` no type places, as a folded cycle leaves it: the last placed value answers.
+    assert sw_check_home_named(src, "stub", sw_cut_sig([sw_f(1), sw_f(0), sw_e(), sw_e()]), ".owned")? == "accepted"
+    // A read-only slice in the same value is still found by a marker that covers it, and only then.
+    assert sw_check_home_named(src, "stub_mix", sw_cut_sig([]), ".beside_ro")? == "cannot_mutate_immutable_borrow"
+    assert sw_check_home_named(src, "stub_mix", sw_cut_sig([sw_e()]), ".beside_ro")? == "cannot_mutate_immutable_borrow"
+    assert sw_check_home_named(src, "stub_mix", sw_cut_sig([sw_f(1)]), ".beside_ro")? == "cannot_mutate_immutable_borrow"
+    assert sw_check_home_named(src, "stub_mix", sw_cut_sig([sw_f(0)]), ".beside_ro")? == "accepted"
+}
+
 test "solve_scc_sigs: same-root convergent recursion stays exact without widening" {
     let src = "struct Node { x: i64, y: i64, kids: std.Vec<Node> }\nfn walk(mut n: Node, k: i64) { if std.Vec.len<Node>(n.kids) > 0u64 { n.kids.items[0u64].x = 1i64 }\n if k > 0i64 { walk(mut n, k - 1i64) } }\nfn use_v(v: view i64) -> i64 { v }\nfn ok_disjoint_child(mut n: Node) -> i64 { let r: view i64 = n.kids.items[0u64].y\n walk(mut n, 2i64)\n use_v(r) }\nfn bad_same_child(mut n: Node) -> i64 { let r: view i64 = n.kids.items[0u64].x\n walk(mut n, 2i64)\n use_v(r) }\n"
     let sig = sw_solve_sig(src, ".walk")?
