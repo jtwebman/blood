@@ -2497,6 +2497,17 @@ pub fn view_is_pair(m: BirModule, elem: u32) -> bool {
     }
 }
 
+/// The element type when `ty` is what `BirOp.SliceSub` makes: a `[T]`, or the `view [T]` that is
+/// the same pair.
+pub fn bir_part_elem(m: BirModule, ty: u32) -> Option<u32> {
+    if ty.to_u64() >= m.types.len() { return Option.None }
+    match m.types[ty.to_u64()] {
+        BirTypeNode.Slice { elem } => Option.Some(elem)
+        BirTypeNode.View { elem: of } => if of.to_u64() < m.types.len() && m.types[of.to_u64()] is BirTypeNode.Slice { elem } { Option.Some(elem) } else { Option.None }
+        _ => Option.None
+    }
+}
+
 /// `ty`'s layout for an emitter that already checked it has one: every function's slot, register
 /// and parameter type passes [[compiler.layout_or_gap]] before its body is emitted, so the
 /// fallback here is never read for a type a body touches. It is `{ 0, 1 }`, the bytes of the `{}`

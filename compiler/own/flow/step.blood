@@ -760,8 +760,10 @@ priv fn flow_intrinsic(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable, oracl
                     own_set(mut bits, 0, li)
                 }
             }
-            flow_path_add(d, mut cur.origins, into, bits)
-            flow_lend_held(g, d, loans, mut cur.origins, base, into, row is blood.intrinsics.IntrinsicId.Lend)
+            // A slice shown as `view [T]` is that slice behind the view, which holds nothing itself.
+            let at = if flow_shows_slice(g, row, dst) { flow_child(d, into, blood.PathStep.Deref) ?? into } else { into }
+            flow_path_add(d, mut cur.origins, at, bits)
+            flow_lend_held(g, d, loans, mut cur.origins, base, at, row is blood.intrinsics.IntrinsicId.Lend)
             if extra_bits.len() != 0 && extra_bits.any(|x| x != 0) { flow_path_add_tree(d, mut cur.origins, into, extra_bits) }
         }
     }

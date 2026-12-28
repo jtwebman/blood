@@ -504,6 +504,18 @@ priv fn coerce_str_to_view(env: Env, mut s: State, value: u32, view_ty: blood.Ty
     v_intrinsic_vals(env, mut s, "str_slice", [base, zero, len], [], view_ty, origin)?
 }
 
+/// A `[T]` as `view [T]`: the same pointer and length, lent by what the slice shows and not by the
+/// place that holds it here.
+priv fn coerce_slice_to_view(env: Env, mut s: State, value: u32, view_ty: blood.TyId, slice_ty: blood.TyId, origin: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
+    let Option.Some((local, path)) = coerce_hold_view(env, mut s, value, slice_ty)? else { return v_dead(mut s, view_ty, origin) }
+    let word = index_ty(mut s, site(origin))?
+    let zero = v_lit(mut s, 0, word, origin)?
+    let held = v_local_use(mut s, local, path.clone(), slice_ty, origin)
+    let len = v_intrinsic_vals(env, mut s, "slice_len", [held], [], word, origin)?
+    let base = v_local_use(mut s, local, move path, slice_ty, origin)
+    v_intrinsic_vals(env, mut s, "slice_sub", [base, zero, len], [], view_ty, origin)?
+}
+
 @derive(Copy)
 priv enum SliceMode { View, Mut }
 
@@ -625,6 +637,8 @@ pub fn coerce_view(env: Env, mut s: State, value: u32, expected: blood.TyId, acc
             let source = coerce_loop_element(mut s, value, actual, origin)
             if s.b.g.types.nodes[blood.Ordinal.index(elem)] is blood.TyNode.Str {
                 coerce_str_to_view(env, mut s, source, expected, actual, origin)?
+            } else if s.b.g.types.nodes[blood.Ordinal.index(elem)] is blood.TyNode.Slice {
+                coerce_slice_to_view(env, mut s, source, expected, actual, origin)?
             } else {
                 let held = if v_view_field(env, s, source) {
                     Option.Some(source)

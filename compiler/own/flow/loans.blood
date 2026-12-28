@@ -696,7 +696,7 @@ priv fn flow_seed_op_direct_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.O
     if op is blood.cfg.Op.Call {
         if flow_arena_call(ctx.g, ctx.env, ctx.d, op) { arena_kinds.push(blood.LoanKind.Mut) }
     }
-    if op is blood.cfg.Op.Intrinsic { row, args } {
+    if op is blood.cfg.Op.Intrinsic { dst, row, args } {
         if row is blood.intrinsics.IntrinsicId.SliceSplitAtMut && args.len() > 0 {
             if flow_arg_path(ctx.g, ctx.d, args[0]) is Option.Some(path) {
                 let source = flow_source(ctx.g, ctx.d, ctx.m, path)
@@ -706,7 +706,7 @@ priv fn flow_seed_op_direct_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.O
             }
         } else if args.len() > 0 && flow_borrowing_intrinsic(row) {
             if flow_arg_path(ctx.g, ctx.d, args[0]) is Option.Some(path) {
-                let kind = if row is blood.intrinsics.IntrinsicId.BufSliceMut || (row is blood.intrinsics.IntrinsicId.SliceSub && flow_cut_mut(ctx.g, loans, defs, args[0])) { blood.LoanKind.Mut } else { blood.LoanKind.View }
+                let kind = if row is blood.intrinsics.IntrinsicId.BufSliceMut || (row is blood.intrinsics.IntrinsicId.SliceSub && !flow_shows_slice(ctx.g, row, dst) && flow_cut_mut(ctx.g, loans, defs, args[0])) { blood.LoanKind.Mut } else { blood.LoanKind.View }
                 // `Lend` on `Arg.Site` emits `BirOp.LendPlace` (slot address); on `Arg.Temp` it
                 // emits a full-range text subview (`write_lend_intrinsic`), so only `Arg.Site`
                 // takes `flow_slot_source`.
@@ -721,7 +721,7 @@ priv fn flow_seed_op_direct_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.O
                 // one too, so a lenderless static view is lent beside them over the whole result
                 // (`flow_step`'s op-minted loans). `let vh: view Holder = h; let s = vh.xs` then
                 // holds `h.xs`'s `mut` loan and this one, and `put(mut s[0..1])` is refused.
-                if kind == blood.LoanKind.View && flow_lends_held(ctx.d, path, row is blood.intrinsics.IntrinsicId.Lend) {
+                if kind == blood.LoanKind.View && flow_lends_held(ctx.d, path, row is .Lend || flow_shows_slice(ctx.g, row, dst)) {
                     let _ = flow_mint(mut loans, Option<blood.cfg.PlaceId>.None, [], blood.LoanKind.View, id, blood.cfg.Point.AfterOp { op: id }, LoanSource.Static, LoanRole.Result)
                 }
             }
@@ -1052,7 +1052,7 @@ priv fn flow_seed_op_summary_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.
     }
     let args = oracle_op_args(ctx.g, ctx.oracle, oi)
     let cut_mut = match op {
-        blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.SliceSub, args: cut } => cut.len() > 0 && flow_cut_mut(ctx.g, loans, defs, cut[0])
+        blood.cfg.Op.Intrinsic { dst, row, args: cut } if row is .SliceSub => cut.len() > 0 && !flow_shows_slice(ctx.g, row, dst) && flow_cut_mut(ctx.g, loans, defs, cut[0])
         _ => false
     }
     let dst_targets: Vec<blood.TyId> = match op.defined_temp() { Option.Some(t) => [ctx.g.temp_ty(t)], Option.None => [] }

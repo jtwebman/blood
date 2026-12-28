@@ -1267,9 +1267,11 @@ test "own: a place never passes on a loan of its own storage" {
 }
 
 test "own: a borrow of a place's own slot dies with the frame that owns it" {
-    assert probe_actual(compile_probe("namespace p; fn uaf(s: [u64]) -> view [u64] { let loc: [u64] = s; loc }", ".uaf")?) == "view_escapes"
+    // A `view [T]` is the slice's own pointer and length: it doesn't look into the slot of the slice.
+    assert probe_actual(compile_probe("namespace p; fn ok(s: [u64]) -> view [u64] { let loc: [u64] = s; loc }", ".ok")?) == "accepted"
+    assert probe_actual(compile_probe("namespace p; fn uaf(b: buf<u64>) -> view [u64] { let own: [u64; 1] = [b[0]]; let loc: [u64] = own; loc }", ".uaf")?) == "view_escapes"
     assert probe_actual(compile_probe("namespace p; fn uaf(b: buf<u64>) -> view buf<u64> { let x: buf<u64> = b; x }", ".uaf")?) == "view_escapes"
-    assert probe_actual(compile_probe("namespace p; fn uaf(move s: [u64]) -> view [u64] { s }", ".uaf")?) == "view_escapes"
+    assert probe_actual(compile_probe("namespace p; fn ok(move s: [u64]) -> view [u64] { s }", ".ok")?) == "accepted"
     assert probe_actual(compile_probe("namespace p; fn uaf(x: u64) -> view u64 { x }", ".uaf")?) == "view_escapes"
     assert probe_actual(compile_probe("namespace p; fn ok(s: [u64]) -> view [u64] { s }", ".ok")?) == "accepted"
     assert probe_actual(compile_probe("namespace p; fn ok(s: view [u64]) -> view [u64] { s }", ".ok")?) == "accepted"

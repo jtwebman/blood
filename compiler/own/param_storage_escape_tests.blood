@@ -740,9 +740,18 @@ test "param storage rejects moved-parameter and static-local own-slot escapes ac
     assert ps_verdict("fn bad(move arr: [view str; 2]) -> OutVS { OutVS { v: id_vs(arr[0]) } }", ".bad")? == "view_escapes"
     assert ps_verdict("fn bad(mut out: OutVS, move arr: [view str; 2]) { out.v = id_vs(arr[0]) }", ".bad")? == "view_escapes"
 
-    assert ps_verdict("fn bad(move s: [u64]) -> view [u64] { s }", ".bad")? == "view_escapes"
-    assert ps_verdict("fn bad(move s: [u64]) -> OutSl { OutSl { v: s } }", ".bad")? == "view_escapes"
-    assert ps_verdict("fn bad(mut out: OutSl, move s: [u64]) { out.v = s }", ".bad")? == "view_escapes"
+    // A `view [T]` is the slice's own pointer and length, so it doesn't look into the parameter's slot.
+    assert ps_verdict("fn ok(move s: [u64]) -> view [u64] { s }", ".ok")? == "accepted"
+    assert ps_verdict("fn ok(move s: [u64]) -> OutSl { OutSl { v: s } }", ".ok")? == "accepted"
+    assert ps_verdict("fn ok(mut out: OutSl, move s: [u64]) { out.v = s }", ".ok")? == "accepted"
+    assert ps_verdict("fn show(move s: [u64]) -> view [u64] { s }\nfn bad() -> u64 { let b: [u64; 2] = [1u64, 2u64]; let v = show(move b[0u64..1u64]); b[0u64] = 9u64; v.len }", ".bad")? == "live_view"
+    assert ps_verdict("fn ok(s: [u64]) -> view [u64] from { s } { s[1u64..2u64] }", ".ok")? == "accepted"
+    assert ps_verdict("fn ok(mut out: OutSl, s: [u64]) { out.v = s[1u64..2u64] }", ".ok")? == "accepted"
+    assert ps_verdict("fn bad(s: [u64], t: [u64]) -> view [u64] from { s } { t[1u64..2u64] }", ".bad")? == "view_escapes"
+    assert ps_verdict("fn bad() -> view [u64] { let a: [u64; 2] = [1u64, 2u64]; a[0u64..1u64] }", ".bad")? == "view_escapes"
+    assert ps_verdict("fn bad(move b: [u64; 2]) -> view [u64] { b[0u64..1u64] }", ".bad")? == "view_escapes"
+    assert ps_verdict("fn put(mut out: OutSl, s: [u64]) { out.v = s[0u64..1u64] }\nfn bad(s: [u64]) -> u64 { let b: [u64; 2] = [1u64, 2u64]; let o = OutSl { v: s }; put(mut o, b[0u64..1u64]); b[0u64] = 9u64; o.v.len }", ".bad")? == "live_view"
+    assert ps_verdict("fn show(move s: [u64]) -> OutSl { OutSl { v: s } }\nfn bad() -> OutSl { let b: [u64; 2] = [1u64, 2u64]; show(move b[0u64..1u64]) }", ".bad")? == "view_escapes"
 
     // Matching a `CopyKind.Bits` payload out of a moved or local enum still stays frame-local.
     assert ps_verdict("fn bad(move e: MaybePair) -> view u64 fails { std.NotFound } { match e { .Empty => fail std.NotFound {}, .Full { p } => p.b } }", ".bad")? == "view_escapes"

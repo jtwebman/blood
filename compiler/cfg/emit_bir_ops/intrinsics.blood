@@ -494,7 +494,7 @@ priv fn write_buf_str_intrinsic(ctx: IntrinsicCtx, row: blood.intrinsics.Intrins
         | blood.intrinsics.IntrinsicId.StrFromChar | blood.intrinsics.IntrinsicId.StrFromUtf8Unchecked
         | blood.intrinsics.IntrinsicId.BufIntoStrUnchecked => { write_str_intrinsic(ctx, row, mut out)?; return }
         blood.intrinsics.IntrinsicId.SliceSub => {
-            let compiler.BirTypeNode.Slice { elem } = ctx.env.module.types[dt.to_u64()] else { fail WriteGap.Shape }
+            let Option.Some(elem) = compiler.bir_part_elem(ctx.env.module, dt) else { fail WriteGap.Shape }
             compiler.BirOp.SliceSub { dst, elem_ty: elem, src: write_arg(ctx.args[0])?, start: write_arg(ctx.args[1])?, end: write_arg(ctx.args[2])?, bounds: compiler.Bounds.Checked }
         }
         blood.intrinsics.IntrinsicId.SliceSplitAtMut => {

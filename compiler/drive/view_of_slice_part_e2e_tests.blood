@@ -1,0 +1,101 @@
+/// A `[T]` kept as `view [T]` is lent by what the slice shows, on every engine: parts of one
+/// returned, stored through a `mut` parameter, and passed from a list the caller's struct owns.
+namespace blood.drive
+
+priv const VIEW_OF_SLICE_PART_FIXTURE: str = """
+namespace repro
+
+priv struct Item { priv name: str, priv n: u64 }
+priv struct Items { priv list: view [Item], priv taken: u64 }
+priv struct Owner { priv items: Vec<Item>, priv names: Vec<str> }
+priv struct Reader { priv list: view [Item], priv names: Vec<str> }
+
+priv fn rest(v: [u64]) -> view [u64] from { v } { v[1..] }
+priv fn rest_of_list(v: Vec<u64>) -> view [u64] from { v } { v[1..] }
+priv fn rest_of_view(v: view [u64]) -> view [u64] from { v } { v[1..] }
+priv fn tail(v: [Item]) -> [Item] { v[1..] }
+priv fn moved(move v: [u64]) -> view [u64] { v }
+
+priv fn Items.step(mut x: Items) { let all = x.list; x.list = all[1..]; x.taken += 1 }
+priv fn Items.skip(mut x: Items) { x.list = tail(x.list) }
+
+priv fn Reader.over(list: [Item]) -> Reader from { list } { Reader { list, names: [] } }
+priv fn Owner.reader(mut o: Owner) -> Reader {
+    let r = Reader.over(o.items)
+    r.names = std.mem.take(mut o.names)
+    r
+}
+
+test "a part of a slice is kept as a view" {
+    let v: Vec<u64> = [4, 5, 6, 7]
+    assert rest(v)[0] * 10 + rest(v)[2] == 57
+    assert rest_of_list(v)[1] == 6
+    assert rest_of_view(rest(v))[0] == 6
+    assert moved(move v[2..])[1] == 7
+    let nothing = rest(v[..1])
+    assert nothing.is_empty()
+
+    let items: Vec<Item> = [Item { name: "an item with a long name, number $$i", n: i } for i in 0..4u64]
+    let x = Items { list: items[0..], taken: 0 }
+    x.step()
+    x.step()
+    x.skip()
+    assert x.taken == 2
+    assert x.list[0].n == 3
+    assert x.list[0].name == "an item with a long name, number 3"
+
+    let o = Owner { items, names: ["first"] }
+    let r = o.reader()
+    assert r.list[1].n == 1
+    assert r.names[0] == "first"
+}
+"""
+
+priv fn run_view_of_slice_part(engine: blood.runner.TestEngine) needs {
+    std.os.Libc, std.sys.Fs, std.sys.Process, std.r#test.Asserts,
+} fails {
+    std.sys.IoError, blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal, std.os.Errno,
+} {
+    if !(std.os.target() is .Linux | .MacOs) { return }
+    blood.dev_x64.enable_test_host_override()
+    let names: Vec<str> = ["BLOOD_NO_VERDICT_CACHE", "BLOOD_TEST_VM", "BLOOD_RT_SCRUB", "BLOOD_RT_NOCACHE", "BLOOD_RT_GUARD", "BLOOD_RT_GUARD_UNDERFLOW"]
+    let saved_env = bp_save_env(names)
+    defer { bp_restore_env(saved_env) }
+    bp_unsetenv("BLOOD_TEST_VM")
+    if engine is .Vm { for name in names { if name.starts_with("BLOOD_RT_") { bp_unsetenv(name) } } }
+    blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+
+    let dir = std.os.temp_dir(sse_tmp(), "b2-view-of-slice-part")?
+    defer { std.os.remove_all(dir) ?? () }
+    let saved = bp_quiet()
+    defer { bp_restore(saved) }
+
+    let root = "$dir/app"
+    b2b_put(root, "package.blood", "Package { name: \"repro\" }\n")
+    b2b_put(root, "repro.blood", VIEW_OF_SLICE_PART_FIXTURE)
+    let (std_lib, std_id, std_mounted) = drive_stage_std(root)?
+    b2b_put(root, "workspace.blood", if std_mounted { "Workspace { members: [\".\"] }\n" } else { "Workspace { members: [\".\", \"std\"] }\n" })
+
+    let disk = blood.drive_core.system_disk()
+    let req = TestRequest {
+        targets: ["repro.blood"],
+        engine: if engine is .Release { .Native } else { engine },
+        release: engine is .Release,
+    }
+    let inv = CliInvocation { format: .Compact, ..tgt_inv("$dir/db", .Test { req: req.clone() }) }
+    let receipt = k2_test_checkout(mut disk, inv, req, root, root, mut std_lib, std_id, mut tgt_profile())?
+    std.r#test.assert_msg(receipt.ok, k2_render(receipt, .Compact).text)
+    assert receipt.passed == 1 && receipt.executed == 1 && receipt.refused == 0
+}
+
+test "a part of a slice is kept as a view under the VM test engine" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { run_view_of_slice_part(.Vm)? }
+}
+
+test "a part of a slice is kept as a view under the native test engine" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { run_view_of_slice_part(.Native)? }
+}
+
+test "a part of a slice is kept as a view under the release test engine" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { run_view_of_slice_part(.Release)? }
+}

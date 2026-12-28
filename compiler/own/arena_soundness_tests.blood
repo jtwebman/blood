@@ -241,7 +241,9 @@ test "arena soundness: mut and writing-move aliasing across inline if joins stay
 test "arena soundness: direct borrow overlap, active mut loans, and split/scoped-cell joins (#2835)" {
     let d = "${ASR_JOIN_DEFS}\n${ASR_JOIN_WR}\n${ASR_JOIN_INTR}\n"
     assert asr_verdict("${d}fn bad(mut s: [u64]) -> u64 { let a = s\n let v: view u64 = a[0]\n let b = move a\n v + b.len }", ".bad")? == "live_view"
-    assert asr_verdict("${d}fn bad(mut s: [u64]) -> u64 { let p = Part { data: s }\n let v: view [u64] = p.data\n let q = move p\n v.len + q.data.len }", ".bad")? == "live_view"
+    assert asr_verdict("${d}fn bad(mut s: [u64]) -> u64 { let p = Part { data: s }\n let v: view [u64] = p.data\n let q = move p\n q.data[0] = 1\n v.len }", ".bad")? == "live_view"
+    assert asr_verdict("${d}fn bad(mut s: [u64]) -> u64 { let p = Part { data: s }\n let v: view [u64] = p.data\n p.data[0] = 1\n v.len }", ".bad")? == "live_view"
+    assert asr_verdict("${d}fn ok(mut s: [u64]) -> u64 { let p = Part { data: s }\n let v: view [u64] = p.data\n let q = move p\n v.len + q.data.len }", ".ok")? == "accepted"
     assert asr_verdict("${d}fn bad(mut s: [u64]) -> u64 { let r = SliceRow { s: \"hi\", data: s }\n let v: view str = r.s\n let q = move r\n v.len + q.data.len }", ".bad")? == "live_view"
     assert asr_verdict("${d}fn bad(mut s: [u64]) -> u64 { let a = s\n let m: [u64] = keep_mut(mut s[0..1])\n let b = move a\n m[0] = 1\n b.len }", ".bad")? == "live_view"
     assert asr_verdict("${d}fn bad(flag: bool, mut s: [u64], mut t: [u64]) -> u64 { let m: [u64] = keep_mut(mut s[0..1])\n let y = if flag { s } else { t }\n m[0] = 1\n y.len }", ".bad")? == "live_view"
