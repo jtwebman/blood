@@ -809,12 +809,13 @@ priv fn verify_op_types(m: compiler.BirModule, f: compiler.BirFunction, inst: co
         }
         compiler.BirOp.DropSlot { slot } => req_rule(slot.to_u64() < f.slots.len(), compiler.VerifyRule.PlaceRoot)?
         // A baked constant arrives with the type its own record states; the destination must be that
-        // type or the emitter stores the words in the wrong register shape. A slice of a constant
-        // array is the array's own address and length, so nothing in it may change.
+        // type or the emitter stores the words in the wrong register shape. A constant can also be
+        // lent where it lies, so nothing in it may change.
         compiler.BirOp.LoadConstDef { dst, def_hash } => match compiler.const_at(m, def_hash) {
-            Option.Some { value: cd } => match compiler.const_slice_elem(m, regs[dst.to_u64()], cd.ty) {
-                Option.Some(elem) => req_rule(!compiler.interior_mut(m, mut abi, elem), compiler.VerifyRule.LoadType)?
-                Option.None => req_rule(compiler.same_bir_ty(m, regs[dst.to_u64()], cd.ty), compiler.VerifyRule.LoadType)?
+            Option.Some { value: cd } => {
+                let ok = if compiler.const_is_lent(m, regs[dst.to_u64()], cd.ty) { !compiler.interior_mut(m, mut abi, cd.ty) }
+                    else { compiler.same_bir_ty(m, regs[dst.to_u64()], cd.ty) }
+                req_rule(ok, compiler.VerifyRule.LoadType)?
             }
             Option.None => ()
         }

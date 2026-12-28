@@ -660,6 +660,14 @@ pub fn ir_id2(pfx: str, a: u64, b: u64) -> str {
     s
 }
 
+/// `text` as a `view str`: its address and length.
+pub fn push_text_view(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, text: str) fails { BodyGap } {
+    let at = string_row(c.strings, text) ?? fail BodyGap { reason: "missing literal" }
+    let n = fresh_tmp(mut fe)
+    emit_ir2(mut out, fe, "  %tvw_~n = insertvalue { ptr, i64 } poison, ptr ~0, 0\n  ~1 = insertvalue { ptr, i64 } %tvw_~n, i64 ", n, c.strings.syms[at], reg_ssa(fe, dst))
+    out.push_u64(text.len); out.push(", 1"); push_inst_end(mut out, fe)
+}
+
 pub fn push_str_literal(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, text: str) fails { BodyGap } {
     let sym: str = match string_row(c.strings, text) {
         Option.Some(at) => c.strings.syms[at].clone()

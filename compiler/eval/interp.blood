@@ -681,6 +681,7 @@ priv fn eval_inst_call(m: compiler.BirModule, index: Vec<Option<u32>>, bb: u64, 
 priv fn eval_clone_const_cells(m: compiler.BirModule, mut bc: ByteCode, mut h: Heap, move v: Val, dst: u32, k: u64, mut clk: EvalClock, f: EvalFrame) -> Val fails { Trap, Gap } {
     if !h.has_enum_cell || !(v is Val.Cell) || !eval_fn_has_counted(m, f.func) { return v }
     let .Some(ty) = eval_reg_type_of(m, f.func, dst) else { return v }
+    if k < m.consts.len() && compiler.const_is_lent(m, ty, m.consts[k].ty) { return v }
     if (bc_ty_clone_mask(mut bc, m, ty) & BC_CLONE_CELL) == 0u8 { return v }
     if eval_is_staged_const_array(m, mut bc, f.func, dst, ty, k, mut clk) { return v }
     eval_clone_owned_val_with_str(m, mut h, move v, ty, true, false, mut clk, f)?

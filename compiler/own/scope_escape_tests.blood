@@ -1444,7 +1444,7 @@ fn t_str_lent_block_ok(s: str) -> u64 { let dst: view str = ""; for i in 0u64..2
         ("t_pair_ok_local", "accepted"),
         ("t_pair_ok_reset", "accepted"),
         ("t_pair_ok_place", "accepted"),
-        ("t_pair_const_cond", "view_escapes"),
+        ("t_pair_const_cond", "accepted"),
         ("t_str_ok_const", "accepted"),
         ("t_pair_ok_nonloop", "accepted"),
         ("t_arr_ok", "accepted"),

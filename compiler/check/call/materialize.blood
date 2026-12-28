@@ -809,7 +809,8 @@ priv fn call_arg_checked_at(env: Env, mut s: State, r: Request, t: Target, mut i
             _ => pre
         }
     } else { pre }
-    v_carg_at(m, post, access)
+    let read = if access is .View && p.binder is .View { coerce_const_place(env, mut s, post, e)? } else { post }
+    v_carg_at(m, read, access)
 }
 
 /// Start a function call's inference; defer pre-binding a bare `Param` return against a `view V`
