@@ -61,6 +61,7 @@ priv const RT_FREE_SYM: compiler.SymbolHash = compiler.symbol_hash(compiler.publ
 priv const SLICE_EQ_U8_SYM: compiler.SymbolHash = compiler.symbol_hash(compiler.public_symbol("std.rt.slice_eq_u8"))
 priv const STR_WITH_CAPACITY_SYM: compiler.SymbolHash = compiler.symbol_hash(compiler.public_symbol("std.rt.str_with_capacity"))
 priv const STR_RESERVE_SYM: compiler.SymbolHash = compiler.symbol_hash(compiler.public_symbol("std.rt.str_reserve"))
+priv const STR_CLEAR_SYM: compiler.SymbolHash = compiler.symbol_hash(compiler.public_symbol("std.rt.str_clear"))
 
 /// Maps a callee symbol hash to the `FiberOp` the scheduler intercepts, if any.
 priv fn fiber_op_for_sym(sym: compiler.SymbolHash) -> Option<FiberOp> {
@@ -115,6 +116,7 @@ pub fn fibers_new(m: compiler.BirModule) -> Fibers {
             if sym == SLICE_EQ_U8_SYM { fib.cstr_ops.slice_eq_u8 = .Some(i.to_u32()) }
             if vm_string_allocator(sym, m.functions[i].function, m.types) {
                 if sym == STR_RESERVE_SYM { fib.cstr_ops.str_reserve = .Some(i.to_u32()) }
+                else if sym == STR_CLEAR_SYM { fib.cstr_ops.str_clear = .Some(i.to_u32()) }
                 else { fib.cstr_ops.str_with_capacity = .Some(i.to_u32()) }
             }
             if fiber_op_for_sym(sym) is .Some(op) {
