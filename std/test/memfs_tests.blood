@@ -543,6 +543,29 @@ priv fn memfs_lock_code(mut m: MemFsBox, fd: i32, how: std.os.FlockMode) -> i32 
     }
 }
 
+test "MemFs pruning looks at open descriptors only, and an unlinked file lives until its last one closes" {
+    let m: MemFsBox = MemFsBox { tree: std.sim.mem_tree(), fds: Vec.new() };
+    std.sim.mem_tree_write(mut m.tree, "/kept", [1u8])?;
+    let first: i32 = memfs_open_fd(mut m, "/kept", std.sys.OpenHow.Read)?;
+    let second: i32 = memfs_open_fd(mut m, "/kept", std.sys.OpenHow.Read)?;
+    for _ in 0..100 {
+        let fd: i32 = memfs_open_fd(mut m, "/kept", std.sys.OpenHow.Read)?;
+        m.fds.set(memfs_slot(fd), Option.None) ?? ();
+        memfs_box_prune(mut m);
+        assert m.open_slots.len() == 2;
+    }
+    assert m.fds.len() == 102;
+    std.sim.mem_tree_remove(mut m.tree, "/kept")?;
+    memfs_box_prune(mut m);
+    assert m.files_by_id.len() == 1;
+    m.fds.set(memfs_slot(first), Option.None) ?? ();
+    memfs_box_prune(mut m);
+    assert m.files_by_id.len() == 1 && m.open_slots.len() == 1;
+    m.fds.set(memfs_slot(second), Option.None) ?? ();
+    memfs_box_prune(mut m);
+    assert m.files_by_id.len() == 0 && m.open_slots.len() == 0;
+}
+
 test "MemFs lock tracks shared and exclusive holders per inode and releases on close" {
     let m: MemFsBox = MemFsBox { tree: std.sim.mem_tree(), fds: Vec.new() };
     std.sim.mem_tree_write(mut m.tree, "/lockf", [0u8])?;
