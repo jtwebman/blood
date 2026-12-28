@@ -1,5 +1,6 @@
 /// Promote read-only, non-captured pattern bindings (and their `PatternRoot { exit: Whole }`
-/// staging locals) whose address is lent via `IntrinsicId.Lend` from `T` to `view T`, emitting
+/// staging locals) whose address is lent via `IntrinsicId.Lend` from `T` to `view T`, or passed to a
+/// call whose result may hold it (`pat_view_result_holds`), emitting
 /// `Lend` directly on the scrutinee's place instead of borrowing a `LendingTemp` stack slot.
 /// Fail-closed: any local that is mutated, moved, captured, escaped into spliced-call metadata,
 /// non-thin when dereferenced, or not backed by a single-fill `PatternRoot { exit: Whole }` stays
@@ -461,20 +462,71 @@ priv fn pat_view_has_inline_cell(
     pat_view_has_inline_cell_with(mut query, env, types, id, param_is_cell)
 }
 
-priv fn pat_view_body_has_lend(g: blood.cfg.Cfg) -> bool {
+priv fn pat_view_body_has_lend(env: Env, g: blood.cfg.Cfg) -> bool {
+    let has_root = g.locals.rows.any(|l| l.role is blood.LocalRole.PatternRoot { exit: blood.PatternExit.Whole })
     for op in g.ops.rows {
-        if op is .Intrinsic { row: .Lend, args, .. }
-            && args.len() == 1 && args[0] is .Site {
-            return true
+        match op {
+            .Intrinsic { row: .Lend, args, .. } => if args.len() == 1 && args[0] is .Site { return true }
+            .Intrinsic { args, .. } | .Call { args, .. } => {
+                if !has_root { continue }
+                for j in 0..args.len() { if args[j] is .Site && pat_view_result_holds(env, g, op, j) { return true } }
+            }
+            _ => ()
         }
     }
     false
 }
 
-priv fn pat_view_has_site_lend(g: blood.cfg.Cfg) -> bool {
-    if pat_view_body_has_lend(g) { return true }
+/// Whether what a call gives back, or keeps in another argument, may be a view of its argument `j`: `look(x)` of
+/// `-> view T from { x }` needs `x` where it lies as much as `let k: view T = x` does.
+priv fn pat_view_result_holds(env: Env, g: blood.cfg.Cfg, op: blood.cfg.Op, j: u64) -> bool {
+    match op {
+        .Call { dst, callee, conventions, .. } => {
+            if j >= conventions.len() || !(conventions[j] is .View) { return false }
+            pat_view_callee_names(env, g, callee, j) ?? pat_view_ty_holds_view(env, g.types, g.temp_ty(dst))
+        }
+        .Intrinsic { dst, row, args, .. } =>
+            blood.intrinsics.accepts_id(row, args.len()) && blood.intrinsics.binder_at(row, args.len(), j) is blood.Binder.View && pat_view_ty_holds_view(env, g.types, g.temp_ty(dst))
+        _ => false
+    }
+}
+
+/// Whether the callee's `from` names its parameter `j`. `.None` without a `from`, or with a callee nobody knows here.
+priv fn pat_view_callee_names(env: Env, g: blood.cfg.Cfg, callee: blood.Callee, j: u64) -> Option<bool> {
+    match callee {
+        .SelfRef => pat_view_rows_name(g.header.from, j)
+        .Slot { slot } => {
+            let row = blood.row_at(env.sigs, blood.SlotPath { slots: [slot] }) ?? return .None
+            if row.to_u64() >= env.sigs.sig_count() { return .None }
+            match env.sigs.sig_view(row.to_u64()).node {
+                blood.SigNode.Fn { from, .. } => pat_view_rows_name(from, j)
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn pat_view_rows_name(rows: Vec<blood.SigFromRow>, j: u64) -> Option<bool> {
+    let any = false
+    for row in rows {
+        if row.root is blood.SigEscaping.Callback { continue }
+        any = true
+        if row.origins.any(|o| o.param.to_u64() == j) { return .Some(true) }
+    }
+    if any { .Some(false) } else { .None }
+}
+
+priv fn pat_view_ty_holds_view(env: Env, types: blood.Types, id: blood.TyId) -> bool {
+    let grants = blood.own.TypeGrants { def_hash: blood.zero_hash(), copy_params: [], clone_params: [], linear_params: [] }
+    let query = blood.own.TypeQuery.new()
+    try { blood.own.TypeQuery.basic(mut query, grants, types, env.sigs, .Reference, id)? == 1 } catch { blood.Unsupported { .. } => false }
+}
+
+priv fn pat_view_has_site_lend(env: Env, g: blood.cfg.Cfg) -> bool {
+    if pat_view_body_has_lend(env, g) { return true }
     for i in 0..g.closures.rows.len() {
-        if self(g.closures.rows[i].body) { return true }
+        if self(env, g.closures.rows[i].body) { return true }
     }
     false
 }
@@ -629,7 +681,7 @@ priv fn pat_view_scan(env: Env, g: blood.cfg.Cfg, types: blood.Types, protected:
                 else { sc.temp_def[ti] = .Some(oi.to_u32()) }
             }
         }
-        pat_view_scan_op(g, types, oi, op, mut sc)
+        pat_view_scan_op(env, g, types, oi, op, mut sc)
     }
     // A by-place `Arg.Site` in `Call`/`Intrinsic`/`Pure` may legitimately share one `UseId` with
     // its acquisition `Op.Read` (`Cfg.use_consumers`). Remapping `u.place` updates both ops at
@@ -901,7 +953,16 @@ priv fn pat_view_note_site(g: blood.cfg.Cfg, site: blood.cfg.UseId, mut sc: PatV
     }
 }
 
+/// Marks a local as lent if the result of `op` may hold a view of its argument `j`, which that local is.
+priv fn pat_view_note_held(env: Env, g: blood.cfg.Cfg, op: blood.cfg.Op, j: u64, site: blood.cfg.UseId, mut sc: PatViewScan) {
+    let pl = g.places.rows[blood.Ordinal.index(g.uses.rows[blood.Ordinal.index(site)].place)]
+    let blood.cfg.Root.Local { local } = pl.root else { return }
+    let li = blood.Ordinal.index(local)
+    if !sc.local_lent[li] && pat_view_result_holds(env, g, op, j) { sc.local_lent[li] = true }
+}
+
 priv fn pat_view_scan_op(
+    env: Env,
     g: blood.cfg.Cfg,
     types: blood.Types,
     oi: u64,
@@ -952,6 +1013,7 @@ priv fn pat_view_scan_op(
                     sc.site_arg_ops[blood.Ordinal.index(site)] += 1u32
                     let ok = j < conventions.len() && conventions[j] is .View
                     pat_view_note_site(g, site, mut sc, ok)
+                    if ok { pat_view_note_held(env, g, op, j, site, mut sc) }
                 }
             }
         }
@@ -990,6 +1052,7 @@ priv fn pat_view_scan_op(
                     let view_slot = blood.intrinsics.accepts_id(row, args.len()) && blood.intrinsics.binder_at(row, args.len(), j) is blood.Binder.View
                     if !pure_read || !view_slot { sc.local_bad[li] = true }
                     sc.local_needs_deref[li] = true
+                    pat_view_note_held(env, g, op, j, site, mut sc)
                 }
             }
         }
@@ -1245,7 +1308,7 @@ priv fn pat_view_can_direct_lend(g: blood.cfg.Cfg, sc: PatViewScan, rc: RootCand
 
 priv fn cfg_lower_pat_view_body(env: Env, mut g: blood.cfg.Cfg, mut types: blood.Types, root_param_count: u64, protected: Vec<bool>) -> Option<Vec<u64>> {
     if g.capture_facts.len() != 0 { return .None }
-    if !pat_view_body_has_lend(g) { return .None }
+    if !pat_view_body_has_lend(env, g) { return .None }
     let sc = pat_view_scan(env, g, types, protected)
     if !sc.local_lent.any({ x => x }) { return .None }
     let nl = g.locals.rows.len()
@@ -1520,7 +1583,7 @@ priv fn cfg_lower_pat_view_tree(env: Env, mut g: blood.cfg.Cfg, mut types: blood
         let nl = g.locals.rows.len()
         let cls = blood.Column.take_rows(mut g.closures)
         let child_has_lend: Vec<bool> = [
-            pat_view_has_site_lend(cls[i].body)
+            pat_view_has_site_lend(env, cls[i].body)
                 && cls[i].body.locals.rows.len() == nl
             for i in 0..cls.len()
         ]
@@ -1556,7 +1619,7 @@ priv fn cfg_lower_pat_view_tree(env: Env, mut g: blood.cfg.Cfg, mut types: blood
 /// Promote read-only pattern bindings that are lent via `IntrinsicId.Lend` to `view T` locals
 /// pointing directly at the scrutinee's place. Runs right after `lower_int_min_max_cfg`.
 priv fn lower_pat_view_binds_cfg(env: Env, mut g: blood.cfg.Cfg) fails { blood.Unsupported } {
-    if !pat_view_has_site_lend(g) { return }
+    if !pat_view_has_site_lend(env, g) { return }
     let types = g.types.clone()
     let prot = Vec.filled(g.locals.rows.len(), false)
     let updates: Vec<(u64, blood.cfg.CfgLocal)> = []

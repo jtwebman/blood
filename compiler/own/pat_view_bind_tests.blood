@@ -951,3 +951,25 @@ test "pat view binds: a field behind a view is lent as one of an owned value is"
     pv_chk(mut errs, "behind_overwritten", pv_or_reject("${pre}fn f() -> u64 { let own = HoldOpt { o: std.Option.Some { value: make_rec() }, n: 1u64 }; let v: view HoldOpt = own; if v.o is std.Option.Some { value: x } { let k: view Rec = x; own.o = std.Option.None; use_view(k) } else { 0u64 } }", ".f"), "live_view")
     if errs != 0u64 { fail PvMismatch { msg: "behind a view" } }
 }
+
+test "pat view binds: a view that a call gives back of a binding outlives the pattern (#789)" {
+    let errs = 0u64
+    let pre = "struct HoldOpt { o: std.Option<Rec>, n: u64 }\nstruct Behind { h: view HoldOpt, cur: view Rec }\nfn look(r: Rec) -> view Rec from { r } { r }\nfn pick(r: Rec, s: Rec) -> view Rec from { r } { r }\nfn both(r: Rec, s: Rec) -> view Rec from { r, s } { if true { r } else { s } }\nfn head(xs: std.Vec<Rec>) -> view Rec from { xs } { xs.items[0u64] }\nfn count(r: Rec) -> u64 { match r { Rec.Cons { head, .. } => head, Rec.Nil => 0u64 } }\n"
+    let cases: Vec<(str, str, str)> = [
+        ("owned", "fn f(h: HoldOpt, d: view Rec) -> view Rec from { h, d } { if h.o is std.Option.Some { value: x } { look(x) } else { d } }", "accepted")
+        ("view_param", "fn f(h: view HoldOpt, d: view Rec) -> view Rec from { h, d } { if h.o is std.Option.Some { value: x } { look(x) } else { d } }", "accepted")
+        ("matched", "fn f(o: std.Option<Rec>, d: view Rec) -> view Rec from { o, d } { match o { std.Option.Some { value: x } => look(x), std.Option.None => d } }", "accepted")
+        ("in_an_option", "fn f(o: std.Option<Rec>) -> std.Option<view Rec> from { o } { match o { std.Option.Some { value: x } => std.Option.Some { value: look(x) }, std.Option.None => std.Option.None } }", "accepted")
+        ("kept", "fn f(mut b: Behind) { if b.h.o is std.Option.Some { value: x } { b.cur = look(x) } }", "accepted")
+        ("of_a_list", "fn f(o: std.Option<std.Vec<Rec>>, d: view Rec) -> view Rec from { o, d } { match o { std.Option.Some { value: xs } => head(xs), std.Option.None => d } }", "accepted")
+        ("recursive", "fn f(r: Rec) -> view Rec from { r } { match r { Rec.Cons { tail, .. } => f(tail), Rec.Nil => r } }", "accepted")
+        ("chained", "fn f(o: std.Option<Rec>, d: view Rec) -> view Rec from { o, d } { match o { std.Option.Some { value: x } => look(look(x)), std.Option.None => d } }", "accepted")
+        ("second_argument", "fn f(o: std.Option<Rec>, d: view Rec) -> view Rec from { o, d } { match o { std.Option.Some { value: x } => both(d, x), std.Option.None => d } }", "accepted")
+        ("not_named_by_from", "fn f(d: Rec) -> view Rec from { d } { let own = std.Option.Some { value: make_rec() }; match own { std.Option.Some { value: x } => pick(d, x), std.Option.None => d } }", "accepted")
+        ("changed_after_a_number", "fn f(mut o: std.Option<Rec>) -> u64 { match o { std.Option.Some { value: x } => { let n = count(x); o = std.Option.None; n }, std.Option.None => 0u64 } }", "accepted")
+        ("local_escapes", "fn f(d: Rec) -> view Rec from { d } { let own = std.Option.Some { value: make_rec() }; match own { std.Option.Some { value: x } => look(x), std.Option.None => d } }", "check:view_escapes")
+        ("changed_while_held", "fn f(mut o: std.Option<Rec>) -> u64 { match o { std.Option.Some { value: x } => { let k = look(x); o = std.Option.None; use_view(k) }, std.Option.None => 0u64 } }", "check:live_view")
+    ]
+    for (label, src, want) in cases { pv_chk(mut errs, label, pv_or_reject("${pre}${src}", ".f"), want) }
+    if errs != 0u64 { fail PvMismatch { msg: "a view of a binding from a call" } }
+}
