@@ -396,6 +396,7 @@ pub fn BodyDomains.seed_oracle(mut d: BodyDomains, g: blood.cfg.Cfg, env: blood.
         for path in extra {
             let pi = blood.Ordinal.index(path)
             if d.path_view_slot[pi] is Option.Some
+                || crosses_repeat(d.tree, d.repeats.to, path)
                 || skip_folded_extra(d.tree, d.path_view_slot, d.type_slot_count, d.catch_all_roots, d.cut_slots, mut folded_extra, path) {
                 continue
             }
@@ -408,6 +409,75 @@ pub fn BodyDomains.seed_oracle(mut d: BodyDomains, g: blood.cfg.Cfg, env: blood.
         }
     }
     if d.tree.paths.len() > start_paths { own_path_finish_euler(mut d.tree) }
+    fold_repeats(mut d)
+}
+
+/// Whether `path` goes on past a repeat of its root's type: it has its loans on the slot of the
+/// first occurrence, never on one of its own.
+priv fn crosses_repeat(tree: OwnPathTree, to: Vec<Option<RepeatStart>>, path: OwnPathId) -> bool {
+    if to.len() == 0 { return false }
+    let pi = blood.Ordinal.index(path)
+    let .Some(root) = own_path_root_opt(tree, tree.paths[pi].root) else { return false }
+    let walk = flow_repeat_walk(tree, to, root, tree.paths[pi].steps, 0)
+    walk.crossed && walk.at is .Some
+}
+
+/// Fills the rest of `repeats` for every path from `repeats.to`.
+priv fn fold_repeats(mut d: BodyDomains) {
+    if d.repeats.to.len() == 0 { return }
+    let n = d.tree.paths.len()
+    compiler.grow_to(mut d.repeats.to, n, Option<RepeatStart>.None)
+    let row_of: Vec<Option<u64>> = Vec.filled(n, .None)
+    let rows: Vec<Vec<(OwnPathId, OwnPathId)>> = []
+    for pi in 0..n {
+        if d.repeats.to[pi] is .Some(start) && own_path_root_opt(d.tree, d.tree.paths[pi].root) is .Some(root) {
+            let index = blood.Ordinal.index(root)
+            let row = row_of[index] ?? rows.len()
+            if row == rows.len() {
+                row_of[index] = .Some(row)
+                rows.push([])
+            }
+            rows[row].push((blood.Ordinal.of(pi), start.at))
+        }
+    }
+    let same: Vec<OwnPathId> = Vec.with_capacity(n)
+    let home: Vec<OwnPathId> = Vec.with_capacity(n)
+    let folds: Vec<bool> = Vec.with_capacity(n)
+    for pi in 0..n {
+        let path: OwnPathId = blood.Ordinal.of(pi)
+        let root = own_path_root_opt(d.tree, d.tree.paths[pi].root)
+        let row: Option<u64> = if root is .Some(at) { row_of[blood.Ordinal.index(at)] } else { .None }
+        folds.push(row is .Some)
+        if row is .Some(r) && root is .Some(root) {
+            let walk = flow_repeat_walk(d.tree, d.repeats.to, root, d.tree.paths[pi].steps, 0)
+            let at = walk.at ?? path
+            same.push(if walk.crossed { at } else { path })
+            home.push(repeat_home(d.tree, rows[r], at))
+        } else {
+            same.push(path)
+            home.push(path)
+        }
+    }
+    d.repeats.same = same
+    d.repeats.home = home
+    d.repeats.folds = folds
+}
+
+/// The nearest place at or above `at` that none of its root's `repeats` (where a walk stopped, and
+/// where it goes on) leads out of.
+priv fn repeat_home(tree: OwnPathTree, repeats: Vec<(OwnPathId, OwnPathId)>, at: OwnPathId) -> OwnPathId {
+    let home = at
+    let grew = true
+    while grew {
+        grew = false
+        for (stop, start) in repeats {
+            if own_path_covers(tree, home, stop) && !own_path_covers(tree, home, start) {
+                home = start
+                grew = true
+            }
+        }
+    }
+    home
 }
 
 /// Gives each split enum (`enum_prefixes`) a place when the graph names none, so a whole drop of

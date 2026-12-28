@@ -774,24 +774,18 @@ test "flow_store_backing_at: folded handles and ScopeFrames across duplicate Ele
     let absrc = "${SW_SEED_FN}struct Box<T> { a: std.Vec<T> }\nstruct A { b: std.Vec<Box<A>>, out: [view str] }\nfn stash_b_stub(mut x: Box<A>, src: view str) {}\nfn write_a(mut x: A, src: view str) { if x.out.len > 0u64 { x.out[0u64] = src } }\nfn stash_a(mut x: A, src: view str) { if std.Vec.len<Box<A>>(x.b) > 0u64 { stash_b_stub(mut x.b.items[0u64], src) } }\nfn stash_b(mut x: Box<A>, src: view str) { if std.Vec.len<A>(x.a) > 0u64 { write_a(mut x.a.items[0u64], src)\n stash_a(mut x.a.items[0u64], src) } }\nfn leak_a() -> std.Vec<view str> { ${s_out} let tmp = std.text.concat(\"a\", \"b\")\n let leaf = A { b: std.Vec.new<Box<A>>(), out: sl }\n let mid = Box<A> { a: std.Vec.new<A>() }\n std.Vec.push<A>(mut mid.a, move leaf)\n ${s_b1} let root = A { b: std.Vec.new<Box<A>>(), out: e1 }\n std.Vec.push<Box<A>>(mut root.b, move mid)\n stash_a(mut root, tmp)\n out }\nfn ok_a(src: view str) -> std.Vec<view str> { ${s_out} let leaf = A { b: std.Vec.new<Box<A>>(), out: sl }\n let mid = Box<A> { a: std.Vec.new<A>() }\n std.Vec.push<A>(mut mid.a, move leaf)\n ${s_b1} let root = A { b: std.Vec.new<Box<A>>(), out: e1 }\n std.Vec.push<Box<A>>(mut root.b, move mid)\n stash_a(mut root, src)\n out }\n"
     let (abv, absigs) = sw_mutual_pair(absrc, ".stash_a", ".stash_b")?
     assert abv == "accepted"
-    assert absigs[0].escapes.any(|r| r.into_param == 0 && r.into_steps.len() > 0 && r.into_steps[r.into_steps.len() - 1] is blood.PathStep.Deref)
+    // `x.b[].a[].out` stands for `out` at every depth, so the row names it instead of ending in the
+    // `Deref` of a truncated path.
+    let into_out: Vec<blood.PathStep> = [sw_f(0), sw_f(0), sw_e(), sw_f(0), sw_f(0), sw_e(), sw_f(1)]
+    assert absigs[0].escapes.any(|r| r.into_param == 0 && r.into_steps == into_out)
+    assert !absigs[0].escapes.any(|r| r.into_steps.len() > into_out.len() + 1)
     assert sw_check_with_sig(absrc, absigs[0].clone(), ".leak_a")? == "view_escapes"
     assert sw_check_with_sig(absrc, absigs[0].clone(), ".ok_a")? == "accepted"
-    // Negative control: stripping the synthetic trailing `Deref` (and clearing `changes[0]` so
-    // `sg_folded_stores` does not recover the deeper write) drops the folded escape.
+    // Negative control: the refusal comes from the escape rows (`changes[0]` is cleared so that
+    // `sg_folded_stores` does not recover the deeper write).
     let ab_strip = absigs[0].clone()
     ab_strip.changes[0] = []
-    let stripped: Vec<blood.EscapeRow> = []
-    for r in ab_strip.escapes {
-        if r.into_steps.len() > 0 && r.into_steps[r.into_steps.len() - 1] is blood.PathStep.Deref {
-            let st = r.into_steps.clone()
-            st.truncate(st.len() - 1)
-            stripped.push(blood.EscapeRow { into_param: r.into_param, into_steps: st, kind: r.kind, sources: r.sources.clone() })
-        } else {
-            stripped.push(r.clone())
-        }
-    }
-    ab_strip.escapes = stripped
+    ab_strip.escapes = []
     assert sw_check_with_sig(absrc, ab_strip, ".leak_a")? == "accepted"
 
     // (c) Depth-1 self-recursive call `stash(mut scratch.kids.items[0], tmp)` (2 Element steps).
@@ -803,17 +797,8 @@ test "flow_store_backing_at: folded handles and ScopeFrames across duplicate Ele
     d1_esc.changes[0] = []
     assert sw_check_with_sig(d1src, d1_esc.clone(), ".leak_d1_call")? == "view_escapes"
     assert sw_check_with_sig(d1src, d1_esc.clone(), ".ok_d1_call")? == "accepted"
-    let d1_stripped: Vec<blood.EscapeRow> = []
-    for r in d1_esc.escapes {
-        if r.into_steps.len() > 0 && r.into_steps[r.into_steps.len() - 1] is blood.PathStep.Deref {
-            let st = r.into_steps.clone()
-            st.truncate(st.len() - 1)
-            d1_stripped.push(blood.EscapeRow { into_param: r.into_param, into_steps: st, kind: r.kind, sources: r.sources.clone() })
-        } else {
-            d1_stripped.push(r.clone())
-        }
-    }
-    d1_esc.escapes = d1_stripped
+    // Negative control: the refusal comes from the escape rows.
+    d1_esc.escapes = []
     assert sw_check_with_sig(d1src, d1_esc, ".leak_d1_call")? == "accepted"
 
     // (d) Depth-1 self-recursive `FNode { kids: Vec<FNode>, sf: ScopeFrame }` (uses direct
@@ -821,37 +806,31 @@ test "flow_store_backing_at: folded handles and ScopeFrames across duplicate Ele
     // `scope_enter` result inside a recursive struct's `Vec` is already refused independently).
     let fsrc = "${SW_TASK_HDR}struct FNode { kids: std.Vec<FNode>, sf: std.tasks.ScopeFrame }\nfn spawn_on(mut n: FNode, job: || -> ()) { let t = std.tasks.fork(n.sf, job); std.tasks.cancel(move t) }\nfn walk_f(mut n: FNode, job: || -> ()) { if n.kids.len() > 0u64 { spawn_on(mut n.kids.items[0u64], job); walk_f(mut n.kids.items[0u64], job) } }\nfn bad_f1() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let scratch = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut scratch.kids.items[0u64], || { let _ = xs.len(); () }); xs.clear(); std.tasks.Tasks.scope_exit(scratch.kids.items[0u64].kids.items[0u64].sf) }\nfn ok_f1() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let scratch = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut scratch.kids.items[0u64], || { let _ = xs.len(); () }); std.tasks.Tasks.scope_exit(scratch.kids.items[0u64].kids.items[0u64].sf); xs.clear() }\nfn bad_f1_mid() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let scratch = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut scratch.kids.items[0u64], || { let _ = xs.len(); () }); xs.clear(); std.tasks.Tasks.scope_exit(scratch.kids.items[0u64].sf) }\nfn ok_f1_mid() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let scratch = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut scratch.kids.items[0u64], || { let _ = xs.len(); () }); std.tasks.Tasks.scope_exit(scratch.kids.items[0u64].sf); xs.clear() }\nfn bad_f0_deep() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let root = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut root, || { let _ = xs.len(); () }); xs.clear(); std.tasks.Tasks.scope_exit(root.kids.items[0u64].kids.items[0u64].sf) }\nfn ok_f0_deep() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let root = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut root, || { let _ = xs.len(); () }); std.tasks.Tasks.scope_exit(root.kids.items[0u64].kids.items[0u64].sf); xs.clear() }\n"
     let fsig = sw_solve_home(fsrc, ".walk_f")?
-    assert fsig.escapes.any(|r| r.into_param == 0 && r.into_steps.len() > 0 && r.into_steps[r.into_steps.len() - 1] is blood.PathStep.Deref)
+    // `n.kids[].sf` stands for the `sf` of every deeper node, so one row says it all.
+    let into_sf: Vec<blood.PathStep> = [sw_f(0), sw_f(0), sw_e(), sw_f(1)]
+    assert fsig.escapes.len() == 1 && fsig.escapes[0].into_param == 0 && fsig.escapes[0].into_steps == into_sf
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".bad_f1")? == "live_view"
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".ok_f1")? == "accepted"
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".bad_f1_mid")? == "live_view"
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".ok_f1_mid")? == "accepted"
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".bad_f0_deep")? == "live_view"
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".ok_f0_deep")? == "accepted"
-    // Negative control: `bad_f1_mid` (`scope_exit(scratch.kids.items[0].sf)`) is caught only when
-    // the synthetic trailing `Deref` is present (R4's `live_path` also folds `bad_f1`'s deep
-    // `scope_exit` via `flow_read_path`), and multi-row escapes stay row-order-independent.
+    // `bad_f1_mid` (`scope_exit(scratch.kids.items[0].sf)`) is caught with and without a trailing
+    // `Deref`: the argument is past the repeat, and `scratch.kids[].sf` stands for all under it.
     let f_with_d = empty_sig(2)
     f_with_d.escapes = [blood.EscapeRow { into_param: 0, into_steps: [sw_f(0), sw_f(0), sw_e(), sw_d()], kind: blood.LoanKind.View, sources: [blood.OriginSource.Held { input: 1, steps: [] }] }]
     let f_no_d = empty_sig(2)
     f_no_d.escapes = [blood.EscapeRow { into_param: 0, into_steps: [sw_f(0), sw_f(0), sw_e()], kind: blood.LoanKind.View, sources: [blood.OriginSource.Held { input: 1, steps: [] }] }]
-    assert sw_check_home_named(fsrc, ".walk_f", f_with_d, ".bad_f1_mid")? == "live_view"
-    assert sw_check_home_named(fsrc, ".walk_f", f_no_d, ".bad_f1_mid")? == "accepted"
-    // Assert `fsig.escapes` actually contains a mixed multi-row shape (>= 2 distinct rows, mixing
-    // a truncated `Deref` row and a non-`Deref` row) and that reversing produces identical results.
-    assert fsig.escapes.len() >= 2
-    assert fsig.escapes.any(|r| r.into_steps.len() > 0 && r.into_steps[r.into_steps.len() - 1] is blood.PathStep.Deref)
-    assert fsig.escapes.any(|r| r.into_steps.len() == 0 || !(r.into_steps[r.into_steps.len() - 1] is blood.PathStep.Deref))
-    for i in 0..fsig.escapes.len() {
-        for j in (i + 1)..fsig.escapes.len() {
-            assert fsig.escapes[i].into_param != fsig.escapes[j].into_param || fsig.escapes[i].into_steps != fsig.escapes[j].into_steps
-        }
-    }
+    assert sw_check_home_named(fsrc, ".walk_f", f_with_d.clone(), ".bad_f1_mid")? == "live_view"
+    assert sw_check_home_named(fsrc, ".walk_f", f_no_d.clone(), ".bad_f1_mid")? == "live_view"
+    assert sw_check_home_named(fsrc, ".walk_f", f_no_d, ".ok_f1_mid")? == "accepted"
+    assert sw_check_home_named(fsrc, ".walk_f", empty_sig(2), ".bad_f1_mid")? == "accepted"
+    // A truncated `Deref` row beside an exact one gives the same results in either order.
     let frev = fsig.clone()
-    let rev_rows: Vec<blood.EscapeRow> = []
-    let ri = fsig.escapes.len()
-    while ri > 0 { ri -= 1; rev_rows.push(fsig.escapes[ri].clone()) }
-    frev.escapes = rev_rows
+    frev.escapes = [fsig.escapes[0].clone(), f_with_d.escapes[0].clone()]
+    assert sw_check_home_named(fsrc, ".walk_f", frev.clone(), ".bad_f1_mid")? == "live_view"
+    assert sw_check_home_named(fsrc, ".walk_f", frev.clone(), ".ok_f1_mid")? == "accepted"
+    frev.escapes = [f_with_d.escapes[0].clone(), fsig.escapes[0].clone()]
     assert sw_check_home_named(fsrc, ".walk_f", frev.clone(), ".bad_f1")? == "live_view"
     assert sw_check_home_named(fsrc, ".walk_f", frev.clone(), ".ok_f1")? == "accepted"
     assert sw_check_home_named(fsrc, ".walk_f", frev.clone(), ".bad_f1_mid")? == "live_view"
