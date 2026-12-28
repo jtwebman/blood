@@ -943,8 +943,7 @@ priv fn check_exit(g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult, flow: Flo
     }
     if is_exit {
         check_package_loans(g, d, flow, id, escaping, [], mut out)
-        if cur.vacancies.len() > 0 { check_note(g, mut out, id, blood.Code.MutPlaceEmpty, Option<OwnPathId>.None, d) }
-        if d.has_element_take {
+        if d.has_element_take && cur.vacancies.len() == 0 {
             let off = flow_elem_words_off(g.locals.rows.len(), d.leaves.len())
             for i in 0..g.locals.rows.len() {
                 if own_bit(cur.leaves, off, i) { check_note(g, mut out, id, blood.Code.MutPlaceEmpty, Option<OwnPathId>.None, d); break }
@@ -953,5 +952,12 @@ priv fn check_exit(g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult, flow: Flo
     }
     if (ops.len() == 0 || g.op_span(id) is Option.None) && g.blocks.rows[bi].term_span is Option.Some(expr) {
         for k in base..out.diags.len() { out.diags[k].site = blood.Site.Expr { id: expr } }
+    }
+    if !is_exit { return }
+    // An element taken and never put back is wrong where it was taken, once for all exits.
+    for v in cur.vacancies {
+        let taken = g.op_site(v.take_op)
+        if out.diags.any({ dg => dg.code is .MoveFromIndex && dg.site == taken }) { continue }
+        check_note_at(mut out, taken, .MoveFromIndex, .None, d)
     }
 }

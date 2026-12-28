@@ -4423,7 +4423,16 @@ test "own plan gate: borrowed coalesce and match mutations avoid BorrowedWrite" 
     let sl_ro = "fn f(xs: [str]) { let x: str = xs[0]; x.push(\"!\") }"
     assert compile_probe_closed("${hdr}${sl_ro}", ".f")?.verdict == "moved_read_param"
     let sl_mv = "fn f(move xs: [str]) { let x: str = xs[0]; x.push(\"!\") }"
-    assert compile_probe_closed("${hdr}${sl_mv}", ".f")?.verdict == "mut_place_empty"
+    assert compile_probe_closed("${hdr}${sl_mv}", ".f")?.verdict == "move_from_index"
+    // Said once, where the element is taken, however many ways out there are.
+    let taken: Vec<blood.Site> = []
+    for rest in ["", "if x.len() == 1 { return () }", "if x.len() == 1 { return () }; if x.len() == 2 { return () }"] {
+        let pb = compile_probe_closed("${hdr}fn f(move xs: [str]) { let x: str = xs[0]; x.push(\"!\"); ${rest} }", ".f")?
+        assert !pb.diags.any({ d => d.code is .MutPlaceEmpty })
+        for d in pb.diags { if d.code is .MoveFromIndex { taken.push(d.site) } }
+    }
+    std.test.assert_eq("one for each body", taken.len(), 3)
+    assert taken[0] == taken[1] && taken[1] == taken[2]
     let box_mut = "fn f(mut b: BoxStr) { let x: str = b.s; x.push(\"!\") }"
     assert compile_probe_closed("${hdr}${box_mut}", ".f")?.verdict == "mut_place_empty"
     let lin_q = "fn f(opt: std.Option<Tok>) -> u64 { let x: Tok = opt ?? Tok { n: 0 }; "
