@@ -264,16 +264,17 @@ priv fn sg_lent_by_place(b: blood.Binder) -> bool { b is blood.Binder.Mut || b i
 /// Minimal borrow-carrying `out_steps` slots of `g.header.ret` for an explicit `from` ceiling.
 /// Using the declared return type's `collect_view_paths` keeps edits inside the body (such as
 /// returning an empty `Vec<view str>` or populating another view field) from moving callers, while
-/// leaving owned container spines (`Vec`, `buf`) and owned struct/tuple siblings unborrowed. Falls
-/// back to whole-result `[]` whenever the walk is cut (`MAX_VIEW_PATHS`, `MAX_TYPE_DEPTH`, a
-/// recursive nominal, or an unreadable node) or `rows` already carries a borrow outside those
-/// prefixes, so no inferred borrow is ever dropped.
+/// leaving owned container spines (`Vec`, `buf`) and owned struct/tuple siblings unborrowed. A cut
+/// below a collected slot (a `view` of a type that contains itself) is covered by that slot. Falls
+/// back to whole-result `[]` when a cut has no slot of its own (`ViewPaths.root_cut`), at
+/// `MAX_VIEW_PATHS`, or when `rows` already carries a borrow outside those prefixes, so no inferred
+/// borrow is ever dropped.
 priv fn sg_declared_out_steps(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, rows: Vec<blood.ResultOrigin>) -> Vec<Vec<blood.PathStep>> {
     let memo = type_memo_new()
-    let (raw, cut) = collect_view_paths(g.header.hash, g.types, env, domains.type_own, mut memo, g.header.ret)
-    if cut { return [Vec.new<blood.PathStep>()] }
+    let vp = collect_view_paths_with(g.header.hash, g.types, env, domains.type_own, mut memo, g.header.ret)
+    if vp.root_cut || vp.paths.len() >= MAX_VIEW_PATHS { return [Vec.new<blood.PathStep>()] }
     let minimal: Vec<Vec<blood.PathStep>> = []
-    for p in mut raw {
+    for p in mut vp.paths {
         let steps = std.mem.replace<Vec<blood.PathStep>>(mut p, Vec.new<blood.PathStep>())
         if !minimal.any(|m| sg_steps_prefix(m, steps)) { minimal.push(move steps) }
     }
