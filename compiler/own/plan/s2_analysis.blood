@@ -294,11 +294,11 @@ priv fn s2_temp_tracked(p: blood.cfg.Plan, t: blood.cfg.TempId) -> bool {
 }
 
 @inline
-priv fn s2_temp_carries(g: blood.cfg.Cfg, env: blood.cfg.WriteEnv, p: blood.cfg.Plan, tb: Vec<bool>, vn: Vec<bool>, t: blood.cfg.TempId) -> bool {
+priv fn s2_temp_carries(g: blood.cfg.Cfg, env: blood.cfg.WriteEnv, p: blood.cfg.Plan, tb: Vec<bool>, nums: Vec<bool>, t: blood.cfg.TempId) -> bool {
     let bty = s2_temp_bir_ty(g, env, p, t)
     if s2_temp_borrowed(p, t) || blood.prove.own_ty_borrows(tb, bty) { return true }
     !s2_temp_tracked(p, t) && bty.to_u64() < env.module.types.len()
-        && !(compiler.reads_by_value_immediate(env.module, bty) ?? blood.prove.own_ty_value_nominal(vn, bty))
+        && !(compiler.reads_by_value_immediate(env.module, bty) is .Some(true) || blood.prove.own_ty_plain(nums, bty))
 }
 
 @inline
