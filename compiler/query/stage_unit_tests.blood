@@ -285,6 +285,14 @@ test "VM string allocation requires the trusted symbol and matching signature" {
     assert vm_string_allocator(reserve, f, types)
     f.params[0].convention = .Read
     assert !vm_string_allocator(reserve, f, types)
+    let clear = blood.link.unit_id_name(compiler.public_symbol("std.rt.str_clear"))
+    f.params[0].convention = .Inout
+    assert !vm_string_allocator(clear, f, types)
+    f.params.truncate(1)
+    assert vm_string_allocator(clear, f, types) && !vm_string_allocator(reserve, f, types)
+    assert !vm_string_allocator(blood.link.unit_id_name(compiler.public_symbol("user:std.rt.str_clear")), f, types)
+    f.params[0].convention = .Read
+    assert !vm_string_allocator(clear, f, types)
 }
 
 test "unit_runtime_flags matches a plain unit by id and a specialization by identity" {

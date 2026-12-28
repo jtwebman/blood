@@ -27,6 +27,51 @@ test "seed builds inline and heap strings" (seed: u64) {
     check_repeated_string(mut random)
 }
 
+priv struct Line { text: str, count: u64 }
+
+priv fn cleared_and_refilled() -> str {
+    let s = "a literal longer than what is kept inline"
+    s.clear()
+    s.push("again")
+    let line = Line { text: std.text.repeat("b", 40), count: 1 }
+    line.text.clear()
+    line.text.push_u64(line.count)
+    "${s}|${line.text}"
+}
+
+priv const CLEARED: str = cleared_and_refilled()
+
+test "clear runs in a const and gives what a program run gives" {
+    assert CLEARED == "again|1" && cleared_and_refilled() == CLEARED
+}
+
+@budget(max_heap_allocs: 0)
+priv fn refill_cleared(mut s: str, count: u64) {
+    s.clear()
+    for _i in 0..count { s.push("a") }
+}
+
+priv fn check_cleared_string(mut random: std.Tape) needs { std.test.Asserts } {
+    let s = std.text.repeat("b", random.pick(80))
+    s.clear()
+    assert s == "" && s.len() == 0
+    let kept = std.text.with_capacity(200)
+    for _i in 0..4 {
+        let count = random.pick(200)
+        refill_cleared(mut kept, count)
+        assert kept == std.text.repeat("a", count)
+    }
+}
+
+test "tape clears and refills strings" (seed: u64, mut random: std.Tape) {
+    check_cleared_string(mut random)
+}
+
+test "seed clears and refills strings" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    check_cleared_string(mut random)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn check_push_u64_i64_range_zero_alloc() -> (u64, i64) needs { std.r#test.Asserts } {
     for n in 0u64..1000u64 {

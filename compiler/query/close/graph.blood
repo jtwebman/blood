@@ -142,7 +142,7 @@ priv fn is_run_dependent_boundary(s: UnitSummary) -> bool {
     (s.flags.bits & UNIT_FLAG_VM_STRING_ALLOC) != 0 || is_rt_run_dependent_boundary(s.id)
 }
 
-/// The VM implements `str_with_capacity` and `str_reserve`; `enter_blocking`, `exit_blocking`,
+/// The VM implements `str_with_capacity`, `str_reserve` and `str_clear`; `enter_blocking`, `exit_blocking`,
 /// `lockdep_dispatch`, and `det_sched_dispatch` return immediately when `std.perf.steps() != 0`;
 /// and `ScratchU{32,64}.{new,wipe}` take their portable `std.buf.filled` branch when
 /// `std.perf.steps() != 0`. Keep their native bodies in the cone digest, but count their host
