@@ -629,7 +629,7 @@ priv fn k2_target_dot_members(
 priv fn k2_pat_binders(pats: Vec<std.meta.PatNode>, p: std.meta.Pat, source: K2PatSource, mut out: Vec<(str, K2LocalBind)>, depth: u32) {
     if depth > 64 || p.id >= pats.len() { return }
     match pats[p.id] {
-        .Bind { name } => if name != "" {
+        .Bind { name } | .Typed { name, .. } => if name != "" {
             out.push((name.clone(), .Pat { source, bind_pat: p.id.to_u32() }))
         }
         .Variant { fields, .. } | .Struct { fields, .. } => {

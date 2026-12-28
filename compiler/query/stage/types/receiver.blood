@@ -405,7 +405,7 @@ priv fn qt_ensure_locals(d: blood.Def, open: Vec<blood.Open>, mut w: QtClosure) 
     if !has_let { return }
     for p in d.pats {
         match p {
-            .Bind { name } => qt_shadow_local(mut w, name)
+            .Bind { name } | .Typed { name, .. } => qt_shadow_local(mut w, name)
             .Slice { rest, .. } => {
                 w.locals_scan = .Extended
                 if rest is .Some(.Bind { name }) { qt_shadow_local(mut w, name) }

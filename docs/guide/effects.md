@@ -50,7 +50,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
   raises `e` (`fails { E }`, `try`, or test; `E` an error type, not `str`). On `Option`, returns
   `.None` (only in an `Option`-returning fn). `??` defaults a failure/`.None` (right-assoc).
   `try f()` or `try { .. }` without `catch` turns one error type into `Result<T, E>`.
-- `try { .. } catch { .. }`: name an enum error's variant; `|` joins patterns across error types;
+- `try { .. } catch { .. }`: name an enum error's variant, or bind a whole error by its type
+  (`e: E`); `|` joins patterns across error types;
   cover all or end `_ => ?` / `_ => v`. Postfix `expr catch { .. }` (same line) wraps the whole
   operand like `try`, so `f(g()?) catch { .. }` also catches `g()?` in arguments; bind args first
   to catch only `f`. `SilentCatch`/`EmptyCatchSwallow` warn on dropping catch-alls or `()`/`""`

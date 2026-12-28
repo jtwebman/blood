@@ -913,6 +913,11 @@ test "printer keeps a tight-minus statement semicolon-free after an else destruc
     assert three.contains("let assert (x, y): (i64, i64) = pair;\n    -x\n    x\n")
 }
 
+test "printer round-trips a catch arm that binds a failure type whole" {
+    let (one, two) = reprint_with("namespace t; fn f(b: i64) -> i64 { try { g(b)? } catch { whole: Bad if b == 2 => h(whole), _ => ? } }", ["g", "h", "Bad"])?
+    assert two == one && one.contains("whole: Bad if b == 2 =>")
+}
+
 /// A semicolon-less `let` or expression statement ending in postfix `catch { ... }` leaves
 /// `BlockPrevStmt.PostfixCatch`, which still needs the `;` before a non-tail tight-minus statement.
 test "printer emits a semicolon before a tight-minus statement after a postfix catch" {

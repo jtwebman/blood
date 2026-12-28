@@ -6,6 +6,8 @@ priv const PAT_AT_MSG: str =
     "Blood has no `@` pattern bindings (`x @ pat`): bind a name and check it with an `if` guard"
 priv const PAT_AS_MSG: str =
     "Blood has no `as` pattern bindings (`pat as v`): bind inner fields or keep the scrutinee"
+priv const CATCH_NAME_MSG: str = "the name in `e: Error => ..` starts with a lowercase letter or `_`, such as `e` or `_e`"
+priv const CATCH_ONE_TYPE_MSG: str = "`e: Error => ..` takes one failure type: write an arm for each"
 /// How to change a matched value, for both refusals of `mut`: in a pattern and before an expression.
 priv const MATCH_IN_PLACE: str = "`match` and `is` can't change what they look at: assign a new value, as in `c.state = .Some(n + 1)`, or take it out with `match move` and put one back in every arm"
 priv const PAT_MUT_BINDING_MSG: str = "pattern bindings cannot be marked `mut`: leave it out, or write `for x in mut xs` to change a loop's elements. $MATCH_IN_PLACE"
@@ -64,6 +66,20 @@ priv fn pat_one(mut c: ParseCursor, mut tree: Surface, braces: bool) -> SurfaceP
         else { SurfacePatKind.Name { path: full } }
     }
     pat_node(mut tree, parsed_span(c, tok_lo), move kind)
+}
+
+/// The head of a `catch` arm: a pattern, or `name: Type`, which takes every failure of one type.
+pub fn parse_catch_pat(mut c: ParseCursor, mut tree: Surface) -> SurfacePatId fails { Rejected } {
+    if !(next_kind(c) is Tok.Punct { p: Punct.Colon }) { return parse_pat(mut c, mut tree)? }
+    let at = peek_span(c)
+    let name = if at_kw(c, Keyword.Wild) { "" } else { parse_ident(mut c)? }
+    if name == "" || pat_bare_name(name) { fail parse_gap_span(at, Code.Syntax, CATCH_NAME_MSG) }
+    expect_punct(mut c, Punct.Colon)?
+    let path_lo = peek_lo(c)
+    let path = if eat_kw(mut c, Keyword.SelfType) { pat_self_path(mut c)? } else { parse_pat_name_path(mut c, WordPosition.Name)? }
+    let path_at = parsed_span(c, path_lo)
+    if at_punct(c, Punct.Pipe) { fail parse_gap_span(peek_span(c), Code.Syntax, CATCH_ONE_TYPE_MSG) }
+    pat_node(mut tree, parsed_span(c, at.lo), SurfacePatKind.Typed { name, path, at: path_at })
 }
 
 /// A `..` or `..=` right after a pattern's literal would open a range pattern, which Blood
