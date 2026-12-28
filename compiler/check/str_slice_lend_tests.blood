@@ -221,6 +221,14 @@ fn first(t: str) -> str { let s = Scan { text: t, at: 0 }; word(mut s) }
 fn noted(t: str) -> Bad { let n = Notes { text: t, last: std.Vec.new<Bad>() }; note(mut n, "x") }
 fn relay(t: str) -> str needs { Log } { let v = std.Vec.new<str>(); stash(mut v, t); last(mut v) }
 fn told(t: str, g: str -> str) -> str { let s = Scan { text: "a", at: 0 }; asked(mut s, g, t) }
+struct Held { text: [u8], names: std.Vec<str> }
+fn forget(mut h: Held) needs { Log } { let _ = std.buf_pop<str>(mut h.names.items); let _ = Log.put("x") }
+fn forget_twice(mut h: Held) needs { Log } { forget(mut h); forget(mut h) }
+fn held(t: str) -> u64 needs { Log } { let h = Held { text: t, names: std.Vec.new<str>() }; forget_twice(mut h); 5 }
+fn hide(mut v: std.Vec<str>, g: str -> u64) { let _ = g(last(mut v)) }
+fn hide_twice(mut v: std.Vec<str>, g: str -> u64) { hide(mut v, g); hide(mut v, g) }
+fn hidden(t: str, g: str -> u64) -> u64 needs { Log } { let v = std.Vec.new<str>(); stash(mut v, t); hide(mut v, g); 5 }
+fn hidden_twice(t: str, g: str -> u64) -> u64 needs { Log } { let v = std.Vec.new<str>(); stash(mut v, t); hide_twice(mut v, g); 5 }
 """
 
 priv fn change_probe(body: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
@@ -233,6 +241,7 @@ test "what a callee makes while it changes a value isn't borrowed from what the 
         "fn f() -> u64 fails { Loop } { let l = mk(); scan(l[..1])? }",
         "fn f() -> str { let l = mk(); first(l[..1]) }",
         "fn f() -> Bad { let l = mk(); noted(l[..1]) }",
+        "fn f() -> u64 needs { Log } { let l = mk(); held(l[..1]) }",
     ] {
         let got = change_probe(body)?
         std.test.assert_eq("${body}", got, "accepted")
@@ -243,6 +252,8 @@ test "text that was stored in a value is still the caller's when a callee moves 
     for body in [
         "fn f() -> str needs { Log } { let l = mk(); relay(l[..2]) }",
         "fn f(g: str -> str) -> str { let l = mk(); told(l[..2], g) }",
+        "fn f(g: str -> u64) -> u64 needs { Log } { let l = mk(); hidden(l[..2], g) }",
+        "fn f(g: str -> u64) -> u64 needs { Log } { let l = mk(); hidden_twice(l[..2], g) }",
     ] {
         let got = change_probe(body)?
         std.test.assert_eq("${body}", got, "view_escapes")
