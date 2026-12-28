@@ -2591,7 +2591,8 @@ priv fn own_inout_copy_reg(m: compiler.BirModule, f: compiler.BirFunction, memo:
 }
 /// Union stored loans from callee/argument inputs (including `Inout` args' own leaves and
 /// mutated stack-closure captures) into every borrow-bearing leaf mutated by a call, before
-/// death lists expire dead sibling leaves or arguments. Direct place loans of `ByPlace` args
+/// death lists expire dead sibling leaves or arguments. An argument the callee keeps nothing of
+/// (`BirCallMut.transient`) hands on none of its loans. Direct place loans of `ByPlace` args
 /// are omitted (matching `origin/main` whole-slot parity; `BirFunction` carries no call-escape
 /// table, so inter-procedural `ByPlace` -> `Inout` escapes are enforced via `sig.escapes` in
 /// `compiler/own`). Adding direct `ByPlace` loans here without `sig.escapes` would falsely
@@ -2604,7 +2605,7 @@ priv fn own_inout_copy_reg(m: compiler.BirModule, f: compiler.BirFunction, memo:
 /// plain-slice targets (`keep_plain`), (2) same-root sibling leaves, and (3) loans matching
 /// `root_loans[droot]` (preserving whole-slot parity when a split sibling died or was overwritten
 /// by a projected store before a `ByValue`/`ByPlace` slice carrying its loan reaches `mut droot`).
-priv fn own_call_inout_loans(m: compiler.BirModule, f: compiler.BirFunction, memo: compiler.AbiMemo, mut cl: OwnCanLendMemo, tb: Vec<bool>, has_handle: Vec<bool>, typed: bool, lay: OwnLeafLayout, lt: OwnLeafTypes, pl: OwnPlaces, k: u64, mut arena: LoanArena, rloans: LoanTable, mut sloans: LoanTable, mut root_loans: LoanTable, regs: Vec<u32>, args: Vec<compiler.BirCallArg>) {
+priv fn own_call_inout_loans(m: compiler.BirModule, f: compiler.BirFunction, memo: compiler.AbiMemo, mut cl: OwnCanLendMemo, tb: Vec<bool>, has_handle: Vec<bool>, typed: bool, lay: OwnLeafLayout, lt: OwnLeafTypes, pl: OwnPlaces, k: u64, mut arena: LoanArena, rloans: LoanTable, mut sloans: LoanTable, mut root_loans: LoanTable, regs: Vec<u32>, args: Vec<compiler.BirCallArg>, transient: [u32]) {
     if (rloans.active.len() == 0 && sloans.active.len() == 0) || tb.len() == 0 { return () }
     let targets: Vec<OwnInoutTarget> = []
     for a in args {
@@ -2619,8 +2620,9 @@ priv fn own_call_inout_loans(m: compiler.BirModule, f: compiler.BirFunction, mem
     if targets.len() == 0 { return () }
     let snaps: Vec<OwnInoutSnap> = []
     if sloans.active.len() > 0 {
-        for a in args {
-            if a is compiler.BirCallArg.ByPlace { place, .. } { own_push_inout_snap(f, lay, lt, sloans, place, mut snaps) }
+        for ai: u64 in 0..args.len() {
+            if transient.contains(ai.to_u32()) { continue }
+            if args[ai] is compiler.BirCallArg.ByPlace { place, .. } { own_push_inout_snap(f, lay, lt, sloans, place, mut snaps) }
         }
         for pi: u64 in pl.at[k]..pl.at[k + 1] {
             let u = pl.uses[pi]
@@ -2639,8 +2641,9 @@ priv fn own_call_inout_loans(m: compiler.BirModule, f: compiler.BirFunction, mem
             let dlfu = dlf.to_u32()
             if has_r {
                 for r in regs { own_inout_copy_reg(m, f, memo, mut cl, tb, has_handle, typed, keep_plain, has_root, lay, root_loans, mut arena, rloans, mut sloans, dlfu, droot, dty, r) }
-                for a in args {
-                    if a is compiler.BirCallArg.ByValue { reg, .. } {
+                for ai: u64 in 0..args.len() {
+                    if transient.contains(ai.to_u32()) { continue }
+                    if args[ai] is compiler.BirCallArg.ByValue { reg, .. } {
                         own_inout_copy_reg(m, f, memo, mut cl, tb, has_handle, typed, keep_plain, has_root, lay, root_loans, mut arena, rloans, mut sloans, dlfu, droot, dty, reg)
                     }
                 }
@@ -3370,15 +3373,17 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                     }
                     compiler.BirOp.MakeFn { dst, captures, .. } => own_call_input_loans(m, f, own, om.abi, mut om.can_lend, cap0, [], false, lay, om.leaf_types, mut arena, mut rloans, sloans, dst, captures, [])
                     compiler.BirOp.CallFn { dst, callee, args } => {
-                        own_call_inout_loans(m, f, om.abi, mut om.can_lend, bt, has_handle, true, lay, om.leaf_types, pl, k, mut arena, rloans, mut sloans, mut root_loans, [callee], args)
+                        own_call_inout_loans(m, f, om.abi, mut om.can_lend, bt, has_handle, true, lay, om.leaf_types, pl, k, mut arena, rloans, mut sloans, mut root_loans, [callee], args, [])
                         if dst.to_u64() < nr && own_ty_borrows(bt, f.reg_types[dst.to_u64()]) { own_call_input_loans(m, f, own, om.abi, mut om.can_lend, cap0, has_handle, true, lay, om.leaf_types, mut arena, mut rloans, sloans, dst, [callee], args) }
                     }
-                    compiler.BirOp.Call { dst, args, .. } => {
-                        own_call_inout_loans(m, f, om.abi, mut om.can_lend, bt, has_handle, true, lay, om.leaf_types, pl, k, mut arena, rloans, mut sloans, mut root_loans, [], args)
+                    compiler.BirOp.Call { dst, callee, args } => {
+                        let midx = own_call_muts_idx(f.call_muts, callee).to_u64()
+                        let transient: [u32] = if midx < f.call_muts.len() { f.call_muts[midx].transient } else { [] }
+                        own_call_inout_loans(m, f, om.abi, mut om.can_lend, bt, has_handle, true, lay, om.leaf_types, pl, k, mut arena, rloans, mut sloans, mut root_loans, [], args, transient)
                         if dst.to_u64() < nr && own_ty_borrows(bt, f.reg_types[dst.to_u64()]) { own_call_input_loans(m, f, own, om.abi, mut om.can_lend, cap0, has_handle, true, lay, om.leaf_types, mut arena, mut rloans, sloans, dst, [], args, hidden, if precise_copy { .SeparateBacking } else { .Broad }) }
                     }
                     compiler.BirOp.CCall { dst, args, .. } => {
-                        own_call_inout_loans(m, f, om.abi, mut om.can_lend, bt, has_handle, false, lay, om.leaf_types, pl, k, mut arena, rloans, mut sloans, mut root_loans, [], args)
+                        own_call_inout_loans(m, f, om.abi, mut om.can_lend, bt, has_handle, false, lay, om.leaf_types, pl, k, mut arena, rloans, mut sloans, mut root_loans, [], args, [])
                         if dst.to_u64() < nr && own_ty_borrows(bt, f.reg_types[dst.to_u64()]) { own_call_input_loans(m, f, own, om.abi, mut om.can_lend, cap0, has_handle, false, lay, om.leaf_types, mut arena, mut rloans, sloans, dst, [], args) }
                     }
                     _ => ()

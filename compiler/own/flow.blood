@@ -104,6 +104,8 @@ priv enum ParamTake {
 pub struct LoanTable {
     op_loans: Vec<Vec<blood.cfg.LoanId>> = []
     copy_loans: Vec<blood.cfg.LoanId> = []
+    /// `(call, argument)` of each closure that lets out no text it caught (`ClosureKeeps.copies`).
+    priv quiet_args: Set<(u32, u32)> = Set.new()
     metas: Vec<LoanMeta>
     lender_pool: Vec<OwnPathId>
     parent_words: Vec<u64>
@@ -262,7 +264,10 @@ pub struct OriginScratch {
 @derive(Eq)
 priv struct ClosureKeeps {
     priv site: blood.cfg.OpId
+    /// Per capture: whether a borrow of it can leave by a result, error or store.
     priv keeps: Vec<bool>
+    /// Per capture: whether the closure may hand out or keep its text (not in its `lent_only`).
+    priv copies: Vec<bool>
 }
 pub struct CalleeOracle {
     /// Lazily populated only when a body has an `Op.Call` with closure captures (`op_args[oi]`
@@ -280,9 +285,9 @@ pub struct CalleeOracle {
     /// Per closure in the enclosing flat table (when any `Op.Closure` has a `mut` capture):
     /// the closure's projected `param_changes` rows for its captures (`0..captures.len()`).
     closure_changes: Vec<Option<Vec<Vec<blood.ParamPath>>>> = []
-    /// Per closure in the enclosing flat table (when a call's `escapes` stores what it caught): the
-    /// unique `Op.Closure` site in this body, and whether each capture can leave by a result, error
-    /// or store.
+    /// Per closure in the enclosing flat table (when a call's `escapes` stores what it caught, or it
+    /// caught what may lead to text): the unique `Op.Closure` site in this body, and what becomes of
+    /// each capture.
     priv closure_keeps: Vec<Option<ClosureKeeps>> = []
     /// Active OS bitmask (`blood.TARGET_OS_WORDS`, `255` = all OSes) for `@target`-filtering `host_reach`.
     target_os_mask: u8 = 255u8

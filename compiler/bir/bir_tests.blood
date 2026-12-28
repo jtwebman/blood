@@ -116,7 +116,7 @@ test "write_envelope is exactly the BirWireEnvelope pack behind the BIR header" 
     let bytes: Vec<u8> = compiler.write_envelope(w.clone(), frames.clone(), WIRE_VERSION)?
     assert bytes.len() > 5u64
     assert bytes[0u64] == 'B' && bytes[1u64] == 'I' && bytes[2u64] == 'R' && bytes[3u64] == 1u8 && bytes[4u64] == WIRE_VERSION
-    // Wire v32 adds BirFunction.fork_role (and BirOp.Fork).
+    // Wire v33 adds what a callee keeps nothing of (`BirCallMut.transient`).
     // BLAKE3 of the golden 257-byte envelope, so a field added, dropped, or reordered can never pass silently.
     assert bytes.len() == 257u64
     assert std.enc.hex_32(std.hash.blake3(bytes.view_of())) == "72a012413997f68fd84ab1906ff5300b60f407281a3d2f546a21591baa03e65d"

@@ -997,13 +997,7 @@ priv fn row_keeps(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, mut cac
 /// the closure caught may lie.
 priv fn flow_seed_inside(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>, oi: u64, row: u32, input: u32, arg: blood.cfg.Arg, mut loans: LoanTable) {
     let .Some(ci) = cx_worker_closure(ctx.g, defs, arg) else { return }
-    let at = blood.Ordinal.index(ci)
-    if at >= ctx.oracle.closure_keeps.len() { return }
-    let .Some(ck) = ctx.oracle.closure_keeps[at] else { return }
-    let si = blood.Ordinal.index(ck.site)
-    if si >= ctx.g.ops.rows.len() { return }
-    let .Closure { closure, captures, .. } = ctx.g.ops.rows[si] else { return }
-    if closure != ci || captures.len() != ck.keeps.len() { return }
+    let .Some((ck, captures)) = oracle_closure_keeps(ctx.g, ctx.oracle, ci) else { return }
     for k in 0..captures.len() {
         if ck.keeps[k] { continue }
         let ui = blood.Ordinal.index(captures[k])
@@ -1018,6 +1012,28 @@ priv fn flow_seed_inside(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>, oi
         if loans.esc_inside.len() == 0 { loans.esc_inside = Vec.filled(ctx.g.ops.rows.len(), Vec.new<EscapeInsideLoan>()) }
         let entry = EscapeInsideLoan { row, input, loan }
         if !loans.esc_inside[oi].contains(entry) { loans.esc_inside[oi].push(entry) }
+    }
+}
+
+/// Notes the closures handed to calls that let out no text they caught, by copying it or by moving it
+/// out of a variable they may change.
+priv fn flow_seed_quiet_args(ctx: FlowLoanCtx, unique_defs: Vec<Option<blood.cfg.OpId>>, mut loans: LoanTable) {
+    for oi in 0..ctx.g.ops.rows.len() {
+        if !(ctx.g.ops.rows[oi] is .Call { .. }) { continue }
+        let args = oracle_op_args(ctx.g, ctx.oracle, oi)
+        for ai in 0..args.len() {
+            if !arg_is_closure(ctx.g, args[ai]) { continue }
+            let .Some(ci) = cx_worker_closure(ctx.g, unique_defs, args[ai]) else { continue }
+            let .Some((ck, captures)) = oracle_closure_keeps(ctx.g, ctx.oracle, ci) else { continue }
+            let quiet = for k in 0..captures.len() {
+                if ck.copies[k] { break false }
+                let site = ctx.g.use_site(captures[k])
+                if !(site.how is .Mut) { continue }
+                let own = ctx.d.type_own[blood.Ordinal.index(ctx.g.place(site.place).ty)]
+                if own.has_str || own.has_param { break false }
+            } else { true }
+            if quiet { let _ = loans.quiet_args.insert((oi.to_u32(), ai.to_u32())) }
+        }
     }
 }
 
@@ -1339,6 +1355,7 @@ priv fn flow_loans(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, m: ModeRes
         let loan = flow_mint(mut loans, Option<blood.cfg.PlaceId>.None, [], blood.LoanKind.View, zero, blood.cfg.Point.BlockEntry { block: g.entry }, LoanSource.CopiedStrParam { param: pi.to_u32() }, LoanRole.Copy)
         loans.copy_loans.push(loan)
     }
+    if loans.copy_loans.len() > 0 && unique_defs.len() > 0 { flow_seed_quiet_args(ctx, unique_defs, mut loans) }
     if d.frame_slots.len() > 0 { flow_seed_frame_loans(ctx, mut loans) }
     for meta in mut loans.metas {
         if meta.role != LoanRole.Result { continue }
