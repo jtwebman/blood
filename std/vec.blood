@@ -544,17 +544,7 @@ pub fn std.Vec.sort<T: std.Ord>(mut v: std.Vec<T>) {
 @inline
 pub fn std.Vec.contains<T: std.Eq + ?Discard>(v: std.Vec<T>, x: T) -> bool {
     let s: [T] = v.items.slice(0, v.items.len());
-    let n: u64 = s.len;
-    let blocks: u64 = n / 16;
-    for blk: u64 in 0..blocks {
-        let base: u64 = blk * 16;
-        let chunk: [T] = s[base..base + 16];
-        let hit: u8 = 0;
-        for k: u64 in 0..16 { hit = hit | (if std.Eq.eq(chunk[k], x) { 1u8 } else { 0u8 }) };
-        if hit != 0 { return true }
-    };
-    for i: u64 in blocks * 16..n { if std.Eq.eq(s[i], x) { return true } };
-    false
+    std.slice.contains<T>(s, x)
 }
 
 /// Inserts `x` before item `i` (at the end when `i` is the length), unsharing once via
