@@ -26,8 +26,10 @@ priv fn plan_unused_reads(g: blood.cfg.Cfg, p: blood.cfg.Plan, mut env: blood.cf
             // A call reserves an earlier argument with an unused Read, then passes the place
             // itself. Loading even a dead snapshot of a shared lock would race its writers.
             if !(release is blood.Release.Read) { continue }
+            // Behind a view that a call returned, there may be no way to borrow the snapshot at all.
             let ty = env.types[blood.Ordinal.index(g.temps.rows[dti])]
-            if !blood.prove.own_inline_cell(env.module, mut memo, ty) { continue }
+            let is_computed = sroot is blood.cfg.Root.Temp { temp } && blood.cfg.cfg_defines(env, temp)
+            if !is_computed && !blood.prove.own_inline_cell(env.module, mut memo, ty) { continue }
             if consumers.len() == 0 { consumers = g.use_consumers() }
             if consumers[si] == g.uses.rows[si].op { continue }
         }
