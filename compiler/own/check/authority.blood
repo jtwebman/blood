@@ -344,7 +344,12 @@ priv fn check_handles_writable(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains
         if step is blood.PathStep.Deref {
             let hk = path_handle(d, at)
             if hk == HandleKind.Storage || hk == HandleKind.Slice {
-                if !check_subtree_handles_writable(g, Option.Some { value: env }, d, flow, cur, at) { return .ReadOnly }
+                // A truncation marker (`sg_trunc_path`) stands for the handles behind `at`. A value
+                // that owns all it holds has none, whatever slot covers it.
+                let m = std.mem.take(mut memo) ?? type_memo_new()
+                let reaches = hk == HandleKind.Slice || check_place_reaches_handle(g, env, d, at, mut m)
+                memo = .Some(move m)
+                if reaches && !check_subtree_handles_writable(g, Option.Some { value: env }, d, flow, cur, at) { return .ReadOnly }
             } else if !check_handle_lent_mut_in(g, Option.Some { value: env }, d, flow, cur, at) {
                 return .ReadOnly
             }
@@ -468,6 +473,27 @@ priv fn check_value_handles_writable(
         .None => .Ok
     }
 }
+/// Whether the value at `at` may hold a handle, by its type (`check_type_reaches_handle_in`). A
+/// step the type cannot place (a cycle folded by `sg_widen_change_into`) names something inside
+/// the last value it can, so that one answers for it.
+priv fn check_place_reaches_handle(
+    g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, at: OwnPathId, mut memo: TypeMemo,
+) -> bool {
+    let ix = blood.Ordinal.index(at)
+    let .Some(ty) = flow_root_ty(g, d.tree.paths[ix].root) else { return true }
+    let steps = if d.tree.paths[ix].has_element && flow_ty_node_in(g, env, mut memo, ty, d.tree.paths[ix].steps) is Option.None {
+        match check_collapsed_steps_in(g, env, mut memo, ty, d.tree.paths[ix].steps) {
+            Option.Some { value: past } => past
+            Option.None => d.tree.paths[ix].steps.clone(),
+        }
+    } else {
+        d.tree.paths[ix].steps.clone()
+    }
+    while steps.len() > 0 && own_project_key(g.header.hash, g.types, env, mut memo, ty, steps) is Option.None {
+        steps.truncate(steps.len() - 1)
+    }
+    check_type_reaches_handle_in(g, env, mut memo, ty, steps)
+}
 /// The view slots a write at the open position `at` may go through (`ElementAt.Open`): each slot at
 /// or under `at` and behind no `view`, plus the catch-alls holding what a type cut folded there.
 /// Empty when the value reaches no handle.
@@ -476,17 +502,7 @@ priv fn check_open_slots(
 ) -> Vec<OwnPathId> {
     let out: Vec<OwnPathId> = []
     let ix = blood.Ordinal.index(at)
-    if flow_root_ty(g, d.tree.paths[ix].root) is Option.Some { value: ty } {
-        let steps = if d.tree.paths[ix].has_element && flow_ty_node_in(g, env, mut memo, ty, d.tree.paths[ix].steps) is Option.None {
-            match check_collapsed_steps_in(g, env, mut memo, ty, d.tree.paths[ix].steps) {
-                Option.Some { value: past } => past
-                Option.None => d.tree.paths[ix].steps.clone(),
-            }
-        } else {
-            d.tree.paths[ix].steps.clone()
-        }
-        if !check_type_reaches_handle_in(g, env, mut memo, ty, steps) { return out }
-    }
+    if !check_place_reaches_handle(g, env, d, at, mut memo) { return out }
     let (root, fold, catch_slot) = match flow_root(d, d.tree.paths[ix].root) {
         Option.Some { value: rp } => flow_open_anchor_slots(d, rp, d.tree.paths[ix].steps, at),
         Option.None => (at, Option<OwnPathId>.None, Option<OwnPathId>.None),
