@@ -772,6 +772,39 @@ fn probe(w: Wrap) {
     let _ = gate_run_body(move pb_ok)?
 }
 
+test "atomic operations reach a cell in a field of an element, and in a slice a call returns" {
+    let pre = """
+namespace std.sync
+enum Ordering { Relaxed, Acquire, Release, AcqRel, SeqCst }
+@interior_mut
+struct Atomic<T> { priv cell: T }
+fn Atomic.load<T: std.Copy>(a: Atomic<T>, order: Ordering) -> T = @intrinsic("atomic_load")
+fn Atomic.store<T: std.Copy>(a: Atomic<T>, val: T, order: Ordering) = @intrinsic("atomic_store")
+struct Job { n: Atomic<u32>, id: u64 }
+struct Lane { job: Job, jobs: std.Vec<Job> }
+struct Seen { job: view Job }
+fn cells(xs: [Atomic<u32>]) -> [Atomic<u32>] { xs }
+fn slots(xs: [Job]) -> [Job] { xs }
+fn count(mut xs: std.Vec<Job>) -> u32 { 1 }
+fn other(xs: std.Vec<Job>) -> u32 { 1 }
+"""
+    let right: [str; 8] = [
+        "fn probe(xs: std.Vec<Job>, i: u64) -> u32 { xs[i].n.load(.Relaxed) }",
+        "fn probe(xs: std.Vec<Job>, i: u64) { xs[i].n.store(7, .Release) }",
+        "fn probe(xs: std.Vec<Lane>, i: u64) { xs[i].job.n.store(7, .Release) }",
+        "fn probe(xs: std.Vec<Lane>) { xs[0].jobs[1].n.store(7, .Release) }",
+        "fn probe(xs: [Atomic<u32>], i: u64) -> u32 { cells(xs)[i].load(.Relaxed) }",
+        "fn probe(xs: [Atomic<u32>], i: u64) { cells(xs)[i].store(7, .Release) }",
+        "fn probe(xs: std.Vec<Job>) { slots(xs)[0].n.store(other(xs), .Release) }",
+        "fn probe(xs: std.Vec<Seen>) -> u32 { xs[0].job.n.load(.Relaxed) }",
+    ]
+    for fun in right { element_verify_accepted("${pre}\n${fun}")? }
+    let copied = "fn probe(xs: std.Vec<Job>) -> u32 { let a = xs[0].n; a.load(.Relaxed) }"
+    assert element_verdict("${pre}\n${copied}")? == "not_copyable"
+    let changed = "fn probe(mut xs: std.Vec<Job>) { xs[0].n.store(count(mut xs), .Release) }"
+    assert element_verdict("${pre}\n${changed}")? == "not_copyable"
+}
+
 test "an inline interior cell can be borrowed at its address or transferred, never copied" {
     let pre = """
 namespace std.sync;
