@@ -1,0 +1,115 @@
+/// A slice of a constant array is the constant itself, on every engine: it can be returned and stored.
+namespace blood.drive
+
+priv const CONST_LENT_FIXTURE: str = """
+namespace repro
+
+struct Item { name: str, n: u64 }
+struct Holder { text: view str, items: [Item], marks: [u64] }
+enum Shape { Dot, Line(u64), Many { all: [u8; 3] } }
+
+const FEW: [u64; 4] = [3, 5, 7, 9]
+const NONE: [Item; 0] = []
+const ITEMS: [Item; 2] = [Item { name: "a first item with a long name", n: 1 }, Item { name: "two", n: 2 }]
+const NAMES: [str; 3] = ["north", "a longer name than fits inline, east", "south"]
+const PAIRS: [(str, u32); 2] = [("a", 1), ("b", 2)]
+const GRID: [[u16; 2]; 3] = [[1, 2], [3, 4], [5, 6]]
+const SHAPES: [Shape; 3] = [.Dot, .Line(8), .Many { all: [1, 2, 3] }]
+const BUILT: [u64; 3] = [square(2), square(3), FEW[1] + 1]
+const FLAGS: [bool; 2] = [false, true]
+const REALS: [f32; 2] = [0.5, 1.5]
+const LETTERS: [u8; 3] = [97, 98, 99]
+
+fn square(x: u64) -> u64 { x * x }
+fn few() -> [u64] { FEW }
+fn some_of() -> [u64] { FEW[1..3] }
+fn rest(from: u64) -> [u64] from {} { FEW[from..] }
+fn none() -> [Item] { NONE }
+fn items() -> [Item] { ITEMS[..] }
+fn item(i: u64) -> Item { ITEMS[..][i].clone() }
+fn names() -> [str] { NAMES }
+fn name(i: u64) -> str { names()[i].clone() }
+fn holder(text: str) -> Holder from { text } { Holder { text, items: NONE[..], marks: FEW } }
+fn over(text: str, items: [Item]) -> Holder from { text, items } { Holder { text, items, marks: FEW[2..] } }
+fn new(text: str) -> Holder from { text } { over(text, NONE) }
+fn full(text: str) -> Holder from { text } { over(text, ITEMS) }
+fn sum(xs: [u64]) -> u64 { let s = 0u64; for x in xs { s += x }; s }
+fn first<T: std.Copy>(xs: [T]) -> T { xs[0] }
+fn owned() -> Vec<str> { names().to_vec() }
+
+test "constant tables are shown without a copy" {
+    assert sum(few()) == 24 && sum(FEW) == 24 && sum(FEW[1..]) == 21
+    assert sum(some_of()) == 12 && rest(3)[0] == 9 && rest(4).is_empty()
+    assert none().is_empty() && items()[1].n == 2
+    assert item(0).name == "a first item with a long name"
+    assert name(1) == "a longer name than fits inline, east"
+    let all = owned()
+    all[1].push("!")
+    assert all[1] == "a longer name than fits inline, east!" && names()[1].len() == 36
+    let text = "some text $${sum(FEW)}"
+    let h = holder(text)
+    assert h.items.is_empty() && h.marks[3] == 9 && h.text == "some text 24"
+    let k = new(text)
+    assert k.items.is_empty() && k.marks[0] == 7
+    let f = full(text)
+    assert f.items[1].name == "two"
+    assert PAIRS[..][1].1 == 2 && GRID[1..][1][0] == 5
+    assert (SHAPES[1..][0] is .Line(n) && n == 8)
+    assert (SHAPES[2..][0] is .Many { all } && all[2] == 3)
+    assert BUILT[..][1] == 9 && sum(BUILT[1..]) == 15
+    assert FLAGS[1..][0] && first(REALS[1..]) == 1.5 && first(LETTERS) == 97
+    assert FEW[..].contains(7) && !NAMES[..].contains("west")
+    for i in 0..3u64 { assert few()[i] == FEW[i] }
+    let again = few()
+    assert again == FEW[..] && some_of() != again
+}
+"""
+
+priv fn run_const_lent(engine: blood.runner.TestEngine) needs {
+    std.os.Libc, std.sys.Fs, std.sys.Process, std.r#test.Asserts,
+} fails {
+    std.sys.IoError, blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal, std.os.Errno,
+} {
+    if !(std.os.target() is .Linux | .MacOs) { return }
+    blood.dev_x64.enable_test_host_override()
+    let names: Vec<str> = ["BLOOD_NO_VERDICT_CACHE", "BLOOD_TEST_VM", "BLOOD_RT_SCRUB", "BLOOD_RT_NOCACHE", "BLOOD_RT_GUARD", "BLOOD_RT_GUARD_UNDERFLOW"]
+    let saved_env = bp_save_env(names)
+    defer { bp_restore_env(saved_env) }
+    bp_unsetenv("BLOOD_TEST_VM")
+    if engine is .Vm { for name in names { if name.starts_with("BLOOD_RT_") { bp_unsetenv(name) } } }
+    blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+
+    let dir = std.os.temp_dir(sse_tmp(), "b2-const-lent")?
+    defer { std.os.remove_all(dir) ?? () }
+    let saved = bp_quiet()
+    defer { bp_restore(saved) }
+
+    let root = "$dir/app"
+    b2b_put(root, "package.blood", "Package { name: \"repro\" }\n")
+    b2b_put(root, "repro.blood", CONST_LENT_FIXTURE)
+    let (std_lib, std_id, std_mounted) = drive_stage_std(root)?
+    b2b_put(root, "workspace.blood", if std_mounted { "Workspace { members: [\".\"] }\n" } else { "Workspace { members: [\".\", \"std\"] }\n" })
+
+    let disk = blood.drive_core.system_disk()
+    let req = TestRequest {
+        targets: ["repro.blood"],
+        engine: if engine is .Release { .Native } else { engine },
+        release: engine is .Release,
+    }
+    let inv = CliInvocation { format: .Compact, ..tgt_inv("$dir/db", .Test { req: req.clone() }) }
+    let receipt = k2_test_checkout(mut disk, inv, req, root, root, mut std_lib, std_id, mut tgt_profile())?
+    std.r#test.assert_msg(receipt.ok, k2_render(receipt, .Compact).text)
+    assert receipt.passed == 1 && receipt.executed == 1 && receipt.refused == 0
+}
+
+test "constants are lent where they lie under the VM test engine" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { run_const_lent(.Vm)? }
+}
+
+test "constants are lent where they lie under the native test engine" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { run_const_lent(.Native)? }
+}
+
+test "constants are lent where they lie under the release test engine" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { run_const_lent(.Release)? }
+}

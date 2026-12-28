@@ -296,6 +296,13 @@ fn NativeCode.constant(mut c: NativeCode, b: NativeBody, dst: u32, def: u32) fai
         if text is .Some(t) { c.string(b, dst, t); return }
         let lit: Option<BirLiteral> = match c.consts { .Some(index) => baked_const_literal_in(b.m, index, def, b.ty(dst)), .None => .None }
         if lit is .Some(v) { c.literal(b, dst, v)?; return }
+        let row: Option<u64> = match c.consts { .Some(index) => const_row(index, def), .None => .None }
+        if row is .Some(r) && const_slice_elem(b.m, b.ty(dst), b.m.consts[r].ty) is .Some(_) {
+            c.global(b, def)?
+            c.sequence_at(b, b.m.consts[r].ty)?
+            c.pair(.Fp, b.reg(dst))
+            return
+        }
     }
     c.global(b, def)?
     c.copy_from(b, dst, .Ptr, 0)?

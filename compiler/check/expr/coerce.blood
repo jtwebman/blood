@@ -188,6 +188,8 @@ priv fn byte_slice_with(env: Env, mut s: State, r: Request, base: std.meta.Expr,
                     if v_is_dead(s, read) { return v_dead(mut s, slice_ty, r.expr) }
                     let (local, arr_path) = coerce_mut_slice_place(env, mut s, read, read_ty, vt, base, site(r.expr))?
                     ("buf_slice_mut", v_local_use(mut s, local, move arr_path, vt, base), slice_ty, tail)
+                } else if s.vals[vb.to_u64()].info is VInfo.Const {
+                    ("slice_sub", coerce_array_to_slice(env, mut s, vb, vt, len, slice_ty, blood.Binder.View, base)?, slice_ty, tail)
                 } else {
                     let Option.Some(ab) = coerce_spill_place(env, mut s, vb, vt, base)? else { return v_dead(mut s, slice_ty, r.expr) }
                     ("buf_slice", ab, slice_ty, tail)
@@ -441,6 +443,18 @@ pub fn coerce_spill_str(env: Env, mut s: State, value: u32, str_ty: blood.TyId, 
     Option.Some(v_local_use(mut s, local, [], str_ty, origin))
 }
 
+/// Makes the load of a constant give `lent_ty`, a slice of the constant itself, which lives as long
+/// as the program, where a copy in this frame would be lent. No constant holds a cell
+/// (`CallTypeRule.NoInteriorMut`), so nobody can tell it from a copy. `false` for any other value.
+priv fn coerce_const_lent(mut s: State, value: u32, lent_ty: blood.TyId) -> bool {
+    let i = value.to_u64()
+    if i >= s.vals.len() || !(s.vals[i].info is VInfo.Const) { return false }
+    let VShape.Temp { temp } = s.vals[i].shape else { return false }
+    blood.cfg.cfg_set_row(mut s.b.g.temps, temp, lent_ty)
+    s.vals[i].ty = lent_ty
+    true
+}
+
 pub fn coerce_array_to_slice(env: Env, mut s: State, value: u32, array_ty: blood.TyId, len: u32, slice_ty: blood.TyId, access: blood.Binder, origin: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
     let (op, base): (str, u32) = match access {
         blood.Binder.View => {
@@ -448,8 +462,10 @@ pub fn coerce_array_to_slice(env: Env, mut s: State, value: u32, array_ty: blood
                 let lent = coerce_bytes_to_slice(env, mut s, value, slice_ty, origin)?
                 if lent != value { return lent }
             }
-            let Option.Some(b) = coerce_spill_place(env, mut s, value, array_ty, origin)? else { return v_dead(mut s, slice_ty, origin) }
-            ("buf_slice", b)
+            if coerce_const_lent(mut s, value, slice_ty) { ("slice_sub", value) } else {
+                let Option.Some(b) = coerce_spill_place(env, mut s, value, array_ty, origin)? else { return v_dead(mut s, slice_ty, origin) }
+                ("buf_slice", b)
+            }
         }
         blood.Binder.Mut => {
             if !coerce_mut_addressable(env, s, value) { return value }
