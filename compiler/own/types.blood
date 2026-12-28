@@ -7,6 +7,10 @@ namespace blood.own;
 priv const MAX_TYPE_DEPTH: u32 = 64
 /// The most view slots one type interns (`collect_view_paths`); past it, its root slot holds the rest.
 priv const MAX_VIEW_PATHS: u64 = 256
+/// The most distinct types a walk over everything a type reaches looks at before it gives the
+/// refusing answer. The linker refuses a program that expands more nominals than this
+/// (`NOMINAL_EXPAND_LIMIT`), so it only ever stops a type that grows for ever.
+priv const TYPE_WALK_LIMIT: u64 = 262_144
 
 @derive(Eq, Ord, std.Hash, Show, bind.Pack, Copy)
 pub struct LeafId { priv raw: u32 }
