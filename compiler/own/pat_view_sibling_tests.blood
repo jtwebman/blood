@@ -471,7 +471,7 @@ test "explicit view lend stays promoted and distinct from call-returned views" {
     let direct_str_view = """
         pub fn f(s: view str) -> str { copy(s) }
         """
-    assert sibling_verdict(direct_str_view, ".f")? == "view_escapes"
+    assert sibling_verdict(direct_str_view, ".f")? == "accepted"
 
     let explicit_lend_sibling = """
         pub fn f(t: Pick) -> str {
@@ -486,5 +486,5 @@ test "explicit view lend stays promoted and distinct from call-returned views" {
         """
     let pb = compile_probe_closed("${SIBLING_PRELUDE}${explicit_lend_sibling}", ".f")?
     assert pv_has_variant_lend(pb.cfg)
-    assert pb.verdict == "view_escapes"
+    assert pb.verdict == "accepted"
 }
