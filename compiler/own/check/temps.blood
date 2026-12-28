@@ -365,6 +365,7 @@ priv struct CheckTempCtx {
     priv fn_rec_memo: Option<FnRecMemo>
     priv borrows_memo: Vec<ReachMemo>
     priv imut_memo: Vec<ReachMemo>
+    priv lend_memo: Map<(u64, u64), bool>
     priv memo: Option<TypeMemo>
     priv hp: Vec<u64>
     priv hbuf: Vec<u64>
@@ -379,6 +380,7 @@ priv fn check_temp_ctx_empty(hw: u64) -> CheckTempCtx {
         fn_rec_memo: .None,
         borrows_memo: [],
         imut_memo: [],
+        lend_memo: Map.new(),
         memo: .None,
         hp: [],
         hbuf: [],
@@ -995,6 +997,7 @@ priv fn check_temp_ctx_build(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, 
         fn_rec_memo: .None,
         borrows_memo: [],
         imut_memo: [],
+        lend_memo: Map.new(),
         memo: .Some(move m),
         hp: [],
         hbuf: [],
