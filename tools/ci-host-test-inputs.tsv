@@ -24,6 +24,7 @@ compiler/drive/chan_unwind_tests.blood	linux	std/**
 compiler/drive/cli/rewrite/idempotency_tests.blood	any	releases/migrations/**,std/**/*.blood
 compiler/drive/cli/rewrite/release_tests.blood	any	releases/migrations/**
 compiler/drive/cli_tests.blood	any	docs/guide/**
+compiler/drive/const_lent_e2e_tests.blood	linux	std/**
 compiler/drive/default_call_reach_tests.blood	linux	std/**
 compiler/drive/derive_phantom_discard_e2e_tests.blood	linux	std/**
 compiler/drive/generic_recursive_e2e_tests.blood	linux	std/**

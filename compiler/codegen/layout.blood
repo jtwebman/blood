@@ -2497,6 +2497,14 @@ pub fn view_is_pair(m: BirModule, elem: u32) -> bool {
     }
 }
 
+/// The element type when `BirOp.LoadConstDef` makes a slice (`ty`) of a constant array (`from`).
+pub fn const_slice_elem(m: BirModule, ty: u32, from: u32) -> Option<u32> {
+    if ty.to_u64() >= m.types.len() || from.to_u64() >= m.types.len() { return Option.None }
+    let BirTypeNode.Slice { elem } = m.types[ty.to_u64()] else { return Option.None }
+    let BirTypeNode.Array { elem: held, .. } = m.types[from.to_u64()] else { return Option.None }
+    if same_bir_ty(m, elem, held) { Option.Some(elem) } else { Option.None }
+}
+
 /// `ty`'s layout for an emitter that already checked it has one: every function's slot, register
 /// and parameter type passes [[compiler.layout_or_gap]] before its body is emitted, so the
 /// fallback here is never read for a type a body touches. It is `{ 0, 1 }`, the bytes of the `{}`

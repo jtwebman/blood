@@ -288,7 +288,15 @@ pub fn push_control_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, scan: CheckScan
             Option.Some(value) => push_str_literal(mut e.out, mut fe, c, dst, value)?
             Option.None => match memo_static_const_literal(m, e.memo, body_reg_ty(c, dst), def_hash) {
                 Option.Some(lit) => emit_float_literal(mut e.out, fe, reg_ssa(fe, dst), lit)
-                Option.None => retained_load(mut e.out, mut fe, c, m, mut e.memo, dst, memo_const_symbol(m, e.memo, def_hash)?)?
+                Option.None => {
+                    let symbol = memo_const_symbol(m, e.memo, def_hash)?
+                    let from = m.consts[memo_const_row_or_gap(m, e.memo, def_hash)?].ty
+                    if const_slice_elem(m, body_reg_ty(c, dst), from) is Option.Some(_) && m.types[from.to_u64()] is BirTypeNode.Array { len, .. } {
+                        let n = fresh_tmp(mut fe)
+                        emit_ir2(mut e.out, fe, "  %lcs_~n = insertvalue { ptr, i64 } poison, ptr ~0, 0\n  ~1 = insertvalue { ptr, i64 } %lcs_~n, i64 ", n, symbol, reg_ssa(fe, dst))
+                        e.out.push_u64(len.to_u64()); e.out.push(", 1"); push_inst_end(mut e.out, fe)
+                    } else { retained_load(mut e.out, mut fe, c, m, mut e.memo, dst, symbol)? }
+                }
             }
         }
         BirOp.StrConst { dst, value } => push_str_literal(mut e.out, mut fe, c, dst, value)?
