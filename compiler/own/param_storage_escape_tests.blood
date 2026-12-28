@@ -1200,8 +1200,7 @@ test "scope ends refuse a heap element lent through an in-place binding of a blo
     let catch_ret_pb = compile_probe_closed("${PS_DEFS}${catch_ret}", ".ok")?
     let _ = gate_run_body(move catch_ret_pb)?
     assert ps_verdict("${fwd_defs}fn bad(cc: bool) -> u64 fails { Fault } { let sub: str = try { run_fault(cc)?; \"\" } catch { Fault.Cc { stderr, .. } => stderr[0..1], _ => ? }; sub.len }", ".bad")? == "view_escapes"
-    // Here the nested sibling pattern prevents keeping the switch temp on `_ => ?`, so the caught
-    // root is re-read and stays lent: forwarding stays accepted in-frame, while returning escapes.
+    // A nested sibling pattern re-reads the caught root, but the payload still moves out of it.
     let nested_catch_defs = """
 enum CatchKind { A, B }
 enum NestedFault { Spawn { code: u64 }, Cc { exit: u32, stderr: str }, Wrap { kind: CatchKind } }
@@ -1220,8 +1219,10 @@ let msg = try { run_nested_fault(k)?; "" } catch {
 """
     let nested_ok = "${nested_catch_defs}\nfn ok(k: u64) -> u64 fails { NestedFault }"
     assert ps_verdict("${nested_ok} { ${nested_catch} msg.len }", ".ok")? == "accepted"
-    let nested_bad = "${nested_catch_defs}\nfn bad(k: u64) -> str fails { NestedFault }"
-    assert ps_verdict("${nested_bad} { ${nested_catch} msg }", ".bad")? == "view_escapes"
+    let nested_ret = "${nested_catch_defs}\nfn ok(k: u64) -> str fails { NestedFault } { ${nested_catch} msg }"
+    let _ = gate_run_body(compile_probe_closed("${PS_DEFS}${nested_ret}", ".ok")?)?
+    let nested_slice = std.text.replace(nested_ret, "=> stderr\n", "=> stderr[0..1]\n")
+    assert ps_verdict(nested_slice, ".ok")? == "view_escapes"
     let pair_defs = "struct StrPair { a: str, b: str }\n"
     let pair_init = "let p = StrPair { a: std.text.concat(\"ab\", \"cd\"), b: std.text.concat(\"ef\", \"gh\") };"
     let opt_init = "let e: Option<StrPair> = Option.Some { value: StrPair { a: std.text.concat(\"ab\", \"cd\"), b: std.text.concat(\"ef\", \"gh\") } };"
