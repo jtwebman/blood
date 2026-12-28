@@ -129,6 +129,33 @@ test "from elision: a written from stays the ceiling, and `from {}` on an owning
     assert fe("fn fe_len(xs: [u64]) -> u64 from {} { xs.len }", ".fe_len")? == "accepted"
 }
 
+/// A tree that contains itself, and `fe_fold` lending it behind the `view` of a struct that owns
+/// the rest: the walk of `FeFold`'s view slots stops at the repeated `FeTree`, below `from`.
+priv const FE_TREE: str = "struct FeTree { nodes: Vec<u64>, inner: Vec<FeTree> }\nstruct FeFold { from: view FeTree, seen: Vec<u64> }\nstruct FeAll { f: FeFold, n: u64 }\nfn fe_fold(t: FeTree) -> FeFold from { t } { FeFold { from: t, seen: [] } }\n"
+
+test "from elision: a written from on a struct viewing a recursive type leaves the struct's own storage unborrowed" {
+    assert fe("${FE_TREE}fn fe_all(t: FeTree) -> FeAll from { t } { FeAll { f: fe_fold(t), n: 1 } }", ".fe_all")? == "accepted"
+    assert fe("${FE_TREE}fn fe_bound(t: FeTree) -> FeAll from { t } { let f = fe_fold(t); FeAll { f, n: 1 } }", ".fe_bound")? == "accepted"
+    assert fe("${FE_TREE}fn fe_pair(t: FeTree, u: FeTree) -> (FeFold, FeFold) from { t, u } { (fe_fold(t), fe_fold(u)) }", ".fe_pair")? == "accepted"
+}
+
+test "from elision: a view of a recursive type still can't outlive what it reads, nor leave its lender out" {
+    let gone = "fn fe_gone() -> FeAll { let t = FeTree { nodes: [1], inner: [] }; FeAll { f: fe_fold(t), n: 1 } }"
+    assert fe("${FE_TREE}${gone}", ".fe_gone")? == "view_escapes"
+    let part = "fn fe_part() -> view FeTree { let t = FeTree { nodes: [1], inner: [] }; fe_fold(t).from }"
+    assert fe("${FE_TREE}${part}", ".fe_part")? == "view_escapes"
+    assert fe("${FE_TREE}fn fe_other(t: FeTree, u: FeTree) -> FeAll from { u } { FeAll { f: fe_fold(t), n: 1 } }", ".fe_other")? == "view_escapes"
+    let written = "fn fe_written(mut t: FeTree) -> u64 { let f = fe_fold(t); t.nodes = []; f.from.nodes.len() }"
+    assert fe("${FE_TREE}${written}", ".fe_written")? == "live_view"
+}
+
+test "from elision: a written from still covers the whole of a struct that owns itself" {
+    let node = "struct FeNode { v: [u64], kids: Vec<FeNode> }\nfn fe_node(xs: [u64]) -> FeNode from { xs } { FeNode { v: xs, kids: [] } }\n"
+    assert fe("${node}fn fe_same(xs: [u64]) -> FeNode from { xs } { fe_node(xs) }", ".fe_same")? == "accepted"
+    let gone = "fn fe_gone() -> FeNode { let a: [u64; 2] = [1, 2]; fe_node(a[0..2]) }"
+    assert fe("${node}${gone}", ".fe_gone")? == "view_escapes"
+}
+
 test "from elision: one borrowable input elides `from { x }` on a trait op, and its impl proves it" {
     let lent = "trait FePeek { fn peek(xs: [u64]) -> [u64] }\nstruct FeSrc { xs: [u64] }\nimpl FePeek for FeSrc { fn peek(xs: [u64]) -> [u64] { xs[0..1] } }"
     assert fe_unlisted(lent, "peek")? is Option.None
