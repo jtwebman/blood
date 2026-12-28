@@ -120,6 +120,63 @@ test "a copy of a constant is its own" {
     assert mine.len() == 3 && mine[0].name == "seven!" && theirs[1].id == 80
     assert SOME.len() == 2 && all()[0].name == "seven" && all()[1].id == 8
 }
+
+type Small = u64 where self < 8u64
+@derive(Copy)
+enum Sort { A, B }
+struct Pair { a: u64, b: u64 }
+struct Plain { a: u64, b: [u64; 2] }
+struct StrHolder { v: str }
+enum Rec { Nil, Cons { head: u64, tail: Rec } }
+struct Deep { r: Rec, name: str }
+const STATIC_PAIR: Pair = Pair { a: 1, b: 2 }
+const TABLE: [u64; 4] = [7u64; 4]
+const SORTS: [Sort; 2] = [.A, .B]
+const SMALLS: [Small; 2] = [Small(1), Small(2)]
+const ONE: Plain = Plain { a: 7, b: [8, 9] }
+const TUP: (u64, u64) = (1, 2)
+const STATIC_H: StrHolder = StrHolder { v: "alpha" }
+const REC: Rec = .Cons { head: 7, tail: .Cons { head: 8, tail: .Nil } }
+const RECS: Vec<Rec> = [.Cons { head: 5, tail: .Cons { head: 6, tail: .Nil } }, .Nil]
+const REC3: [Rec; 2] = [.Nil, .Cons { head: 11, tail: .Nil }]
+const DEEP: Deep = Deep { r: .Cons { head: 3, tail: .Nil }, name: "deep" }
+fn whole_g<T>(b: [T; 4]) -> [T] { b[..] }
+fn all_kinds(k: [Sort; 2]) -> [Sort] { k[..] }
+fn all_small(xs: [Small; 2]) -> [Small] { xs[..] }
+fn inner(p: Plain) -> [u64] { p.b[..] }
+fn id_pair(p: Pair) -> view Pair { p }
+fn tup_first(t: (u64, u64)) -> view u64 { t.0 }
+fn as_vs_slice(a: [view str; 2]) -> [view str] { a }
+fn borrow_sh(h: StrHolder) -> view StrHolder { h }
+fn total(r: Rec) -> u64 { match r { .Nil => 0, .Cons { head, tail } => head + total(tail) } }
+fn id_rec(r: Rec) -> view Rec { r }
+fn rec() -> view Rec from {} { REC }
+fn rec2() -> view Rec from {} { id_rec(REC) }
+fn recs() -> [Rec] from {} { RECS }
+fn recs3() -> [Rec] from {} { REC3 }
+fn deep() -> view Deep from {} { DEEP }
+fn a1() -> [u64] from {} { whole_g(TABLE) }
+fn a2() -> [Sort] from {} { all_kinds(SORTS) }
+fn a3() -> [Small] from {} { all_small(SMALLS) }
+fn a4() -> [u64] from {} { inner(ONE) }
+fn a5() -> view Pair from {} { id_pair(STATIC_PAIR) }
+fn a6() -> view u64 from {} { tup_first(TUP) }
+fn a8() -> view StrHolder from {} { borrow_sh(STATIC_H) }
+fn grow(r: Rec, n: u64) -> Rec { if n == 0 { r.clone() } else { .Cons { head: n, tail: grow(r, n - 1) } } }
+
+test "recursive, refined and nested constants are read where they lie" {
+    let (r, s, t, u, d) = (rec(), rec2(), recs(), recs3(), deep())
+    let mine = grow(r, 40)
+    assert total(mine) == 820 + 15
+    assert total(r) == 15 && total(s) == 15 && total(t[0]) == 11 && total(t[1]) == 0 && total(u[1]) == 11
+    assert total(d.r) == 3 && d.name == "deep" && total(DEEP.r) == 3 && total(REC) == 15
+    let own: Vec<Rec> = RECS.clone()
+    own[0] = grow(own[0], 2)
+    own.push(d.r.clone())
+    assert total(own[0]) == 14 && total(own[2]) == 3 && total(recs()[0]) == 11
+    assert a1()[3] == 7 && a2()[1] is .B && a3()[1] + 0 == 2 && a4()[1] == 9
+    assert a5().b == 2 && a6() == 1 && a8().v == "alpha"
+}
 """
 
 priv fn run_const_lent(engine: blood.runner.TestEngine) needs {
@@ -156,7 +213,7 @@ priv fn run_const_lent(engine: blood.runner.TestEngine) needs {
     let inv = CliInvocation { format: .Compact, ..tgt_inv("$dir/db", .Test { req: req.clone() }) }
     let receipt = k2_test_checkout(mut disk, inv, req, root, root, mut std_lib, std_id, mut tgt_profile())?
     std.r#test.assert_msg(receipt.ok, k2_render(receipt, .Compact).text)
-    assert receipt.passed == 3 && receipt.executed == 3 && receipt.refused == 0
+    assert receipt.passed == 4 && receipt.executed == 4 && receipt.refused == 0
 }
 
 test "constants are lent where they lie under the VM test engine" {
