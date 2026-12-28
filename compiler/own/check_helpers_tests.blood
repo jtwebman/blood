@@ -381,7 +381,7 @@ test "check_exit prefers term_span on empty Raise block and uses Site.Whole when
     cur_z.vacancies.push(Vacancy { path: blood.Ordinal.of(0), guard_loan: blood.Ordinal.of(0), take_op: blood.Ordinal.of(0), at: [] })
     let out_z = CheckResult { diags: [] }
     check_exit(g_zero, d_z, m_z, f_z, cur_z, blood.Ordinal.of(0), mut out_z)
-    assert out_z.diags.len() == 1 && out_z.diags[0].code is blood.Code.MutPlaceEmpty && out_z.diags[0].site is blood.Site.Whole
+    assert out_z.diags.len() == 1 && out_z.diags[0].code is blood.Code.MoveFromIndex && out_z.diags[0].site is blood.Site.Whole
 }
 
 test "check_scope_end, check_loan_fork_op, check_task_consume, and check_body_rules guard short live rows" {
@@ -1216,7 +1216,7 @@ test "check_exit enforces exit obligations on Term.Interrupt and ignores Term.Tr
     cur_z.vacancies.push(Vacancy { path: blood.Ordinal.of(0), guard_loan: blood.Ordinal.of(0), take_op: blood.Ordinal.of(0), at: [] })
     let out_z = CheckResult { diags: [] }
     check_exit(g_zero, d_z, m_z, f_z, cur_z, blood.Ordinal.of(0), mut out_z)
-    assert out_z.diags.len() == 1 && out_z.diags[0].code is blood.Code.MutPlaceEmpty && out_z.diags[0].site is blood.Site.Whole
+    assert out_z.diags.len() == 1 && out_z.diags[0].code is blood.Code.MoveFromIndex && out_z.diags[0].site is blood.Site.Whole
 }
 
 test "Term.Interrupt still checks local-borrow escapes through a mut param" {
