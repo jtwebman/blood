@@ -1,4 +1,5 @@
-/// A slice of a constant array is the constant itself, on every engine: it can be returned and stored.
+/// A constant lent as a slice or a view is the constant itself, on every engine: it can be returned
+/// and stored, by the function that names it or through one that only looks at it.
 namespace blood.drive
 
 priv const CONST_LENT_FIXTURE: str = """
@@ -63,6 +64,62 @@ test "constant tables are shown without a copy" {
     let again = few()
     assert again == FEW[..] && some_of() != again
 }
+
+struct Known { id: u64, name: str }
+struct Tree { all: Vec<u64> }
+struct Binder { ast: view Tree, views: view Vec<Known> }
+enum Form { None, Round { r: Vec<u64> }, Named(str) }
+struct Set { list: Vec<Known>, few: [u64; 3], text: str, form: Form }
+
+const NOTHING: Vec<Known> = []
+const SOME: Vec<Known> = [Known { id: 7, name: "seven" }, Known { id: 8, name: "eight" }]
+const SET: Set = Set { list: [Known { id: 1, name: "one" }], few: [4, 5, 6], text: "text", form: .Round { r: [2, 3] } }
+const TITLE: str = "title"
+const PAIR: (Vec<u64>, str) = ([1, 2, 3], "p")
+
+fn bind(ast: Tree, views: Vec<Known>) -> Binder from { ast, views } { Binder { ast, views } }
+fn plain(ast: Tree) -> Binder from { ast } { bind(ast, NOTHING) }
+fn known(ast: Tree) -> Binder from { ast } { bind(ast, SOME) }
+fn written(ast: Tree) -> Binder from { ast } { Binder { ast, views: SOME } }
+fn all() -> view Vec<Known> from {} { SOME }
+fn part() -> [Known] from {} { SOME }
+fn whole() -> view Set from {} { SET }
+fn list_of(s: Set) -> view Vec<Known> from { s } { s.list }
+fn few_of(s: Set) -> [u64] from { s } { s.few }
+fn text_of(s: Set) -> view str from { s } { s.text }
+fn second(p: (Vec<u64>, str)) -> view str from { p } { p.1 }
+fn first_of(v: Vec<Known>) -> view Known from { v } { v[0] }
+fn radius(f: Form) -> u64 { match f { .Round { r } => r[1], _ => 0 } }
+fn copied(v: Vec<Known>) -> Vec<Known> { v.clone() }
+fn list_of_set() -> view Vec<Known> from {} { list_of(SET) }
+fn few_of_set() -> [u64] from {} { few_of(SET) }
+fn text_of_set() -> view str from {} { text_of(SET) }
+fn second_of_pair() -> view str from {} { second(PAIR) }
+fn first_of_some() -> view Known from {} { first_of(SOME) }
+fn title() -> view str from {} { TITLE }
+
+test "a constant of any type is lent for good" {
+    let t = Tree { all: [9] }
+    assert plain(t).views.is_empty() && plain(t).ast.all[0] == 9
+    let b = known(t)
+    assert b.views.len() == 2 && b.views[1].name == "eight" && b.ast.all[0] == 9
+    assert written(t).views[0].id == 7
+    assert part()[1].name == "eight" && first_of_some().name == "seven"
+    assert whole().few[1] == 5 && whole().text == "text" && list_of_set()[0].name == "one"
+    assert few_of_set()[2] == 6 && text_of_set() == "text" && second_of_pair() == "p"
+    assert title() == "title" && title().len() == 5
+    assert radius(SET.form) == 3 && radius(whole().form) == 3
+}
+
+test "a copy of a constant is its own" {
+    let mine = SOME.clone()
+    mine.push(Known { id: 9, name: "nine" })
+    mine[0].name.push("!")
+    let theirs = copied(SOME)
+    theirs[1].id = 80
+    assert mine.len() == 3 && mine[0].name == "seven!" && theirs[1].id == 80
+    assert SOME.len() == 2 && all()[0].name == "seven" && all()[1].id == 8
+}
 """
 
 priv fn run_const_lent(engine: blood.runner.TestEngine) needs {
@@ -99,7 +156,7 @@ priv fn run_const_lent(engine: blood.runner.TestEngine) needs {
     let inv = CliInvocation { format: .Compact, ..tgt_inv("$dir/db", .Test { req: req.clone() }) }
     let receipt = k2_test_checkout(mut disk, inv, req, root, root, mut std_lib, std_id, mut tgt_profile())?
     std.r#test.assert_msg(receipt.ok, k2_render(receipt, .Compact).text)
-    assert receipt.passed == 1 && receipt.executed == 1 && receipt.refused == 0
+    assert receipt.passed == 3 && receipt.executed == 3 && receipt.refused == 0
 }
 
 test "constants are lent where they lie under the VM test engine" {
