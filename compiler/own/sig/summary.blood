@@ -164,6 +164,30 @@ priv fn sg_sources(
     }
 }
 
+/// Whether `words` hold a slice of a literal or a constant. No parameter lends it, but it is
+/// read-only memory, so a caller whose `mut` formal now holds it must not write through that.
+/// An empty one is no memory at all, and text can't be written through.
+priv fn sg_holds_static_slice(g: blood.cfg.Cfg, domains: BodyDomains, loans: LoanTable, words: Vec<u64>) -> bool {
+    for li in 0..loans.metas.len() {
+        if li >> 6 >= words.len() || !own_bit(words, 0, li) { continue }
+        let meta = loans.metas[li]
+        if !(meta.role is .Result) || !flow_static_bound(meta) { continue }
+        let made = g.op_view(meta.site)
+        let empty = match made {
+            .Pure { scalar } => sg_is_empty_text(scalar)
+            .Intrinsic if meta.lender_len > 0 => match domains.tree.paths[blood.Ordinal.index(loans.lender_pool[meta.lender_off.to_u64()])].root {
+                .Temp { temp } => g.ops.rows.any({ op => op is .Pure { dst, scalar } && dst == temp && sg_is_empty_text(scalar) })
+                _ => false
+            }
+            _ => true
+        }
+        let .Some(dst) = made.defined_temp() else { continue }
+        if !empty && !(g.type_node(g.temp_ty(dst)) is .Some(.Str | .View { .. })) { return true }
+    }
+    false
+}
+priv fn sg_is_empty_text(scalar: blood.cfg.Scalar) -> bool { scalar is .Text { value } && value.is_empty() }
+
 /// Whether loan `li` only says where a value sat: it was read out of its lender as it stood
 /// (`v[0]`, `v.pop()`, an element of `v.view_of_mut()`), so it may be written through when what
 /// the lender holds may. A cut (`v[..]`) is no such value. Nor is a `T` from a generic call that
@@ -911,6 +935,7 @@ priv fn summarize_body(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, 
                                 g, env, domains, flow, cur, oracle, slot_path, mut unique_defs,
                             )
                         }
+                        if sg_holds_static_slice(g, domains, flow.loans, words) { sg_note_source(mut sources, .CopiedReadOnly) }
                         if sources.len() > 0 {
                             let si = blood.Ordinal.index(slot)
                             let transfer: blood.EscapeTransfer = if si < flow.behind_slots.len() && flow.behind_slots[si] { .StoreBehind } else { .Borrow }
