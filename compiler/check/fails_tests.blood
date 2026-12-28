@@ -60,6 +60,30 @@ test "target-typed fail encodes exactly like the full spelling" {
     assert blood.codec.encode(bare.def)? == blood.codec.encode(full.def)?
 }
 
+test "target-typed fail reaches the branches of an if, a match and a block" {
+    let hdr = "namespace t;\nenum Quiet { Hush }\nenum E { NotFound, Bad { code: u64 }, Odd(u64) }\n"
+    for (short, full) in [
+        ("if b { .Bad { code: 1u64 } } else { .NotFound }", "if b { E.Bad { code: 1u64 } } else { E.NotFound }"),
+        ("if b { E.NotFound } else { .Odd(2u64) }", "if b { E.NotFound } else { E.Odd(2u64) }"),
+        ("match b { true => .Odd(2u64), false => .NotFound }", "match b { true => E.Odd(2u64), false => E.NotFound }"),
+        ("{ let n = 3u64; if b { .Bad { code: n } } else { e } }", "{ let n = 3u64; if b { E.Bad { code: n } } else { e } }"),
+    ] {
+        let sig = "${hdr}fn f(b: bool, move e: E) -> u64 fails { Quiet, E }"
+        let a = seal_check_last("$sig { fail $short }")?
+        let b = seal_check_last("$sig { fail $full }")?
+        assert blood.codec.encode(a.def)? == blood.codec.encode(b.def)?
+    }
+}
+
+test "target-typed fail refuses branches that name no one error type" {
+    let hdr = "namespace t;\nenum E1 { Dup, One }\nenum E2 { Dup, Two }\n"
+    let word = fs_refusal_word("${hdr}fn f(b: bool) -> u64 fails { E1, E2 } { fail if b { .Dup } else { .One } }", "t.f", "src/main.blood")
+    assert word.contains("more than one type") && word.contains("Type.Dup")
+    assert ct_expect_code("${hdr}fn f(b: bool) -> u64 fails { E1, E2 } { fail if b { .One } else { .Two } }", "t.f", "src/main.blood", "unknown_field")?
+    let miss = fs_refusal_word("${hdr}fn f(b: bool) -> u64 fails { E1 } { fail if b { E1.One } else { .Nope } }", "t.f", "src/main.blood")
+    assert miss.contains("not a variant of any type") && miss.contains("Type.Nope")
+}
+
 test "target-typed fail names an empty fails row" {
     let word = fs_refusal_word("namespace t;\nfn f() -> u64 { fail .Nope }", "t.f", "src/main.blood")
     assert word.contains("no error type to name") && word.contains("row is empty")
