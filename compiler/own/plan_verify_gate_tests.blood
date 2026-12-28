@@ -4515,3 +4515,60 @@ test "own plan gate: borrowed coalesce and conditional loop take isolate lender 
         assert out.status is .Code { code: 0 }
     }
 }
+
+/// The rule `verify_bir_own` refuses `want` with, once `[access]` has accepted it.
+priv fn gate_refusal(src: str, want: str) -> Option<blood.prove.OwnRule> fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported, blood.cfg.WriteGap, compiler.InvalidBir } {
+    try { let _ = gate_run(src, want)?; .None }
+    catch {
+        blood.prove.OwnInvalid { rule, .. } => .Some(rule)
+        _ => ?
+    }
+}
+
+test "own plan gate: a view read out of a `mut` parameter outlives a write to what can't hold its target" {
+    let decls = """
+namespace p;
+struct Ast { sql: str, words: buf<str> }
+struct Item { name: str, at: u64 }
+struct Binder { ast: view Ast, spent: u64, out: buf<Item> }
+fn count(mut b: Binder, n: u64) { b.spent = b.spent + n }
+fn wipe(mut b: Binder) { b.spent = 0u64; std.buf_truncate<Item>(mut b.out, 0u64) }
+"""
+    let wrong: Vec<str> = []
+    for body in [
+        "let a: view Ast = b.ast; count(mut b, 1u64); a.sql.len",
+        "let a: view Ast = b.ast; wipe(mut b); a.sql.len",
+        "let a: view Ast = b.ast; std.buf_truncate<Item>(mut b.out, 0u64); a.sql.len",
+    ] {
+        let refused = gate_refusal("${decls}fn probe(mut b: Binder) -> u64 { ${body} }", ".probe")?
+        if !(refused is .None) { wrong.push(body.clone()) }
+    }
+    // Text can't lie in a list of numbers (#788).
+    let numbers: Vec<(str, str)> = [
+        ("v: view str, marks: buf<u64>", "let t: view str = s.v; std.buf_truncate<u64>(mut s.marks, 0u64); t.len"),
+        ("v: view str, marks: buf<u64>", "let t: view str = s.v[1u64..]; wipe(mut s); t.len"),
+        ("v: [u8], marks: buf<u32>", "let t = s.v; s.marks = std.buf_new<u32>(); t.len"),
+    ]
+    for (fields, body) in numbers {
+        let elem = if fields.contains("u32") { "u32" } else { "u64" }
+        let refused = gate_refusal("namespace p;\nstruct S { ${fields} }\nfn wipe(mut s: S) { std.buf_truncate<${elem}>(mut s.marks, 0u64) }\nfn probe(mut s: S) -> u64 { ${body} }", ".probe")?
+        if !(refused is .None) { wrong.push(body.clone()) }
+    }
+    // By their types alone, these views could look into the very list that's cleared.
+    let aliased: Vec<(str, str)> = [
+        ("struct X { v: view Item, b: buf<Item> }", "let v: view Item = x.v; clear(mut x); v.at"),
+        ("struct X { v: view str, b: buf<Item> }", "let v: view str = x.v; clear(mut x); v.len"),
+        ("struct Top { name: view str }\nstruct X { v: view Top, b: buf<Item> }", "let v: view Top = x.v; clear(mut x); v.name.len"),
+        ("struct Row { item: Item }\nstruct X { v: view Item, b: buf<Row> }", "let v: view Item = x.v; clear(mut x); v.at"),
+        ("struct X { v: [Item], b: buf<Item> }", "let v = x.v; clear(mut x); v.len"),
+        ("struct X { v: [u64], b: buf<Item> }", "let v = x.v; clear(mut x); v.len"),
+        ("struct X { v: [u8], b: buf<Item> }", "let v = x.v; clear(mut x); v.len"),
+    ]
+    for (types, body) in aliased {
+        let elem = if types.contains("buf<Row>") { "Row" } else { "Item" }
+        let src = "namespace p;\nstruct Item { name: str, at: u64 }\n${types}\nfn clear(mut x: X) { std.buf_truncate<${elem}>(mut x.b, 0u64) }\nfn probe(mut x: X) -> u64 { ${body} }"
+        let refused = gate_refusal(src, ".probe")?
+        if !(refused is .Some(.LenderKilled)) { wrong.push(types.clone()) }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}
