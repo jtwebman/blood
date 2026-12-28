@@ -55,6 +55,7 @@ priv enum VmHook {
     SliceEqU8
     StrWithCapacity
     StrReserve
+    StrClear
 }
 
 @derive(Copy)
@@ -73,11 +74,12 @@ priv fn fiber_hook_row(op: FiberOp) -> VmHookRow {
 
 priv const STR_WITH_CAPACITY_NAME: str = "std.rt.str_with_capacity"
 priv const STR_RESERVE_NAME: str = "std.rt.str_reserve"
+priv const STR_CLEAR_NAME: str = "std.rt.str_clear"
 
 /// All VM-intercepted `std.tasks.fiber_*`, `std.Tape`/`std.tape`, and `std.rt` callee symbols
 /// paired with their hook identity in one `const` table, so const-eval walks and links
 /// `symbol_hash` once and dispatch plus `bytecode.blood`'s `BC_LEAF_BIT` check share one source.
-priv const BC_SPECIAL_SYMS: [VmHookRow; 22] = [
+priv const BC_SPECIAL_SYMS: [VmHookRow; 23] = [
     fiber_hook_row(.Spawn),
     fiber_hook_row(.Join),
     fiber_hook_row(.Yield),
@@ -100,6 +102,7 @@ priv const BC_SPECIAL_SYMS: [VmHookRow; 22] = [
     vm_hook_row(.SliceEqU8, "std.rt.slice_eq_u8"),
     vm_hook_row(.StrWithCapacity, STR_WITH_CAPACITY_NAME),
     vm_hook_row(.StrReserve, STR_RESERVE_NAME),
+    vm_hook_row(.StrClear, STR_CLEAR_NAME),
 ]
 
 /// Maps a callee symbol hash to its VM-intercepted hook, if any.
@@ -158,6 +161,11 @@ priv fn fibers_scan(m: compiler.BirModule, vec_cap_defs: Vec<u32>, s_dense: Vec<
                     .StrReserve => {
                         if vm_string_allocator(sym, m.functions[i].function, m.types) {
                             fib.cstr_ops.str_reserve = .Some(func)
+                        }
+                    }
+                    .StrClear => {
+                        if vm_string_allocator(sym, m.functions[i].function, m.types) {
+                            fib.cstr_ops.str_clear = .Some(func)
                         }
                     }
                 }

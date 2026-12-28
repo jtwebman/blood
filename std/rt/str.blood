@@ -669,6 +669,7 @@ pub fn str_with_capacity(cap: u64, site: u64) -> str {
 
 /// Empties an owned string without freeing its heap block. Read the moved owner's cell:
 /// a borrowed argument's capacity word describes the view, not the owner's allocation.
+/// The BIR VM and compile-time evaluation answer this call by symbol (`vm_str_clear`).
 @inline
 @overflow(wrap)
 pub fn str_clear(mut s: str) {
