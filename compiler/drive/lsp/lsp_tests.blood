@@ -2769,7 +2769,8 @@ test "lsp_backend: go-to-definition resolves parameters, local bindings, pattern
             "        if idx >= 1u8 { break acc }",
             "        continue(acc + idx, idx + 1u8)",
             "    }",
-            "    result + count + x + blk + renamed + sum + from_match + from_if + from_while + add_pair + shadow_closure + caught + looped",
+            "    let whole = might_fail(0u8) catch { kept: Bad => kept.code }",
+            "    result + count + x + blk + renamed + sum + from_match + from_if + from_while + add_pair + shadow_closure + caught + looped + whole",
             "}",
             "",
         ], "\n")
@@ -2874,6 +2875,7 @@ test "lsp_backend: go-to-definition resolves parameters, local bindings, pattern
         let catch_bad = lt_find_byte(main_src, "Bad { code } => code")
         let catch_code_def = catch_bad + 6u64
         let catch_code_use = catch_bad + 16u64
+        let typed_def = lt_find_byte(main_src, "kept: Bad => kept.code")
         let loop_acc_def = lt_find_byte(main_src, "loop (acc: u8") + 6u64
         let loop_acc_use = lt_find_byte(main_src, "break acc") + 6u64
 
@@ -2882,6 +2884,8 @@ test "lsp_backend: go-to-definition resolves parameters, local bindings, pattern
         lt_assert_loc_at(lt_def_at(mut be, main_uri, 1i64, main_src, cl_call_x), main_uri, main_src, x2_def, 1u64)
         lt_assert_loc_at(lt_def_at(mut be, main_uri, 1i64, main_src, catch_bad), main_uri, main_src, bad_def, 3u64)
         lt_assert_loc_at(lt_def_at(mut be, main_uri, 1i64, main_src, catch_code_use), main_uri, main_src, catch_code_def, 4u64)
+        lt_assert_loc_at(lt_def_at(mut be, main_uri, 1i64, main_src, typed_def + 6u64), main_uri, main_src, bad_def, 3u64)
+        lt_assert_loc_at(lt_def_at(mut be, main_uri, 1i64, main_src, typed_def + 13u64), main_uri, main_src, typed_def, 4u64)
         lt_assert_loc_at(lt_def_at(mut be, main_uri, 1i64, main_src, loop_acc_use), main_uri, main_src, loop_acc_def, 3u64)
     }
 }

@@ -117,6 +117,7 @@
 (parameter name: [(identifier) (raw_identifier)] @variable.parameter)
 (closure_parameter name: [(identifier) (raw_identifier)] @variable.parameter)
 (block_params name: [(identifier) (raw_identifier)] @variable.parameter)
+(failure_binding name: [(identifier) (raw_identifier)] @variable.parameter)
 
 ;;; Constructors and variants
 (construct_expr

@@ -1123,10 +1123,12 @@ module.exports = grammar({
     try_result_expr: $ => prec.right(PREC.PREFIX, seq('try', choice($._no_postfix_open, $._no_postfix_brace, $._no_member_dot, field('operand', $._expr)))),
 
     catch_arm: $ => seq(
-      field('pattern', $._expr),
+      field('pattern', choice($._expr, $.failure_binding)),
       $._arm_arrow,
       choice(field('value', $._expr), '?'),
     ),
+
+    failure_binding: $ => seq(field('name', $.identifier), ':', field('type', $._type)),
 
     provide_expr: $ => seq(
       'provide',

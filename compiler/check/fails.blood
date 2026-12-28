@@ -285,7 +285,7 @@ priv fn catch_not_error_type(
 priv fn catch_alts_walk(env: Env, p: std.meta.Pat, at: blood.Site, trail: PatTrail, mut out: Vec<CatchAlt>) fails { blood.Rejected, blood.Unsupported } {
     let next = (trail.fresh(p, env.d.pats)) ?? fail missing(at, blood.Construct.Malformed)
     match env.d.pats[p.id] {
-        std.meta.PatNode.Variant { ty: ref_, .. } | std.meta.PatNode.Struct { ty: ref_, .. } | std.meta.PatNode.Const { ty: ref_, .. } => {
+        std.meta.PatNode.Variant { ty: ref_, .. } | std.meta.PatNode.Struct { ty: ref_, .. } | std.meta.PatNode.Const { ty: ref_, .. } | std.meta.PatNode.Typed { ty: ref_, .. } => {
             if ref_.id < env.d.refs.len() && env.d.refs[ref_.id] is blood.DefRef.Open {
                 fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: "a `catch` arm must name its error type (e.g. `Error.Variant { .. }`), not a leading-dot variant" }])
             }
@@ -328,6 +328,12 @@ priv fn catch_check_slots(env: Env, s: State, expected: Vec<PatSlot>, got: Vec<P
     }
 }
 
+/// `e: E` binds the whole error, as `e` does, once `catch_branches` has matched `E` to its group.
+priv fn catch_pat_plan(env: Env, mut s: State, p: std.meta.Pat, place: PatPlace, at: blood.Site) -> PatPlan fails { blood.Rejected, blood.Unsupported } {
+    let std.meta.PatNode.Typed { name, .. } = env.d.pats[p.id] else { return pat_walk(env, mut s, p, place, at, PatTrail { ids: [] })? }
+    PatPlan { normalized: Pat.Wild, rows: [PatRow { tests: [], slots: [PatSlot { name: name.clone(), place: place.clone(), pres_local: env.pres_locals.pat_at(p.id) }] }] }
+}
+
 priv fn catch_branch_plan(
     env: Env,
     mut s: State,
@@ -350,7 +356,7 @@ priv fn catch_branch_plan(
                 )?
             }
         }
-        let part = pat_walk(env, mut s, p, place, at, PatTrail { ids: [] })?
+        let part = catch_pat_plan(env, mut s, p, place, at)?
         if pats.len() == 1 { return part }
         let part_rows = part.rows
         for ri in 0..part_rows.len() {
@@ -538,9 +544,9 @@ pub fn catch_branches(env: Env, arms: Vec<std.meta.MatchArm>, k: u64, groups: Ve
     } else {
         let alts: Vec<CatchAlt> = []
         match env.d.pats[arm.pat.id] {
-            std.meta.PatNode.Variant | std.meta.PatNode.Struct | std.meta.PatNode.Const { .. } | std.meta.PatNode.Or => catch_alts_walk(env, arm.pat, a, PatTrail { ids: [] }, mut alts)?
+            std.meta.PatNode.Variant | std.meta.PatNode.Struct | std.meta.PatNode.Const { .. } | std.meta.PatNode.Typed | std.meta.PatNode.Or => catch_alts_walk(env, arm.pat, a, PatTrail { ids: [] }, mut alts)?
             std.meta.PatNode.Bare { name } => fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: catch_bare_variant_msg(name) }])
-            _ => fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: "a `catch` arm must name its error type (e.g. `Error.Variant` or `Error { .. }`), or end with a final `e` or `_` arm" }])
+            _ => fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: "a `catch` arm must name its error type (e.g. `Error.Variant`, `Error { .. }` or `e: Error`), or end with a final `e` or `_` arm" }])
         }
         let branches: Vec<CatchBranch> = Vec.with_capacity(alts.len())
         for alt in alts {
