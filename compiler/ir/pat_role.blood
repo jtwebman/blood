@@ -27,6 +27,7 @@ priv struct PatFrame {
 priv fn pat_direct_bind(node: std.meta.PatNode, name: str) -> Option<bool> {
     match node {
         .Bind(got) => .Some(got == name)
+        .Typed { name: got, .. } => .Some(got == name)
         .Slice { rest, .. } => if rest is .Some(.Bind(got)) && got == name { .Some(true) } else { .None }
         .Variant | .Struct | .Tuple | .Or => .None
         .Wildcard | .Lit | .Bool | .U64 | .I64 | .Str | .Bare | .Const | .Range => .Some(false)
@@ -50,7 +51,7 @@ priv fn pat_child_at(node: std.meta.PatNode, index: u64) -> Option<std.meta.Pat>
                 if tail < suffix.len() { .Some(suffix[tail]) } else { .None }
             }
         }
-        .Wildcard | .Bind | .Lit | .Bool | .U64 | .I64 | .Str | .Bare | .Const | .Range => .None
+        .Wildcard | .Bind | .Typed | .Lit | .Bool | .U64 | .I64 | .Str | .Bare | .Const | .Range => .None
     }
 }
 

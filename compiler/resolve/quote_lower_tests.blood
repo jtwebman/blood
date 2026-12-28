@@ -306,6 +306,12 @@ test "quote lowers try catch and nominal pattern definitions directly" {
     assert ql_calls(f.c.d, "std.meta.push_expr")
 }
 
+test "quote lowers a catch arm that binds a failure type whole" {
+    let names = ql_names(); names.push("demo.Error")
+    let f = expr_fixture("namespace t; fn f(b: u64, v: u64) { quote { try { $$v? } catch { e: demo.Error => e, _ => ? } } }", names)?
+    assert ql_calls(f.c.d, "std.meta.push_pat")
+}
+
 test "quote lowers explicit fields and spliced variant constructors" {
     for src in [
         "namespace t; fn f(b: u64, t: u64, v: u64) { quote { $$t { x: $$v } } }",

@@ -23,6 +23,7 @@ priv fn collect_pat_names(c: Ctx, p: blood.SurfacePatId, depth: u32, mut out: Ve
         blood.SurfacePatKind.Name { path } => if !path.contains(".") && !blood.pat_bare_name(path) && !out.contains(path) {
             out.push(path.clone())
         }
+        blood.SurfacePatKind.Typed { name, .. } => if !out.contains(name) { out.push(name.clone()) }
         blood.SurfacePatKind.Variant { fields, .. } => {
             for f in fields { collect_pat_names(c, f.pat, depth + 1u32, mut out) }
         }

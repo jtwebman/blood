@@ -1,0 +1,91 @@
+/// `e: E => ..` in `catch`: every failure of type `E`, bound whole.
+namespace blood.check;
+
+test "catch typed: an arm takes a whole enum or struct and leaves the other types to later arms" {
+    let src = """
+namespace cor;
+enum Bad { Text(u64), Lines { from: u64, to: u64 }, Gone }
+struct Io { code: u64 }
+struct Late {}
+fn load(k: u64) -> u64 fails { Bad, Io, Late } {
+    if k == 1u64 { fail Bad.Text(7u64) }
+    if k == 2u64 { fail Bad.Lines { from: 2u64, to: 5u64 } }
+    if k == 3u64 { fail Bad.Gone }
+    if k == 4u64 { fail Io { code: 9u64 } }
+    if k == 5u64 { fail Late {} }
+    k
+}
+fn weight(b: Bad) -> u64 {
+    match b { Bad.Text(n) => n, Bad.Lines { from, to } => to - from, Bad.Gone => 1u64 }
+}
+fn first(k: u64) -> u64 { try { load(k)? } catch { b: Bad => weight(b), io: Io => io.code * 10u64, _ => 1000u64 } }
+fn postfix(k: u64) -> u64 { load(k) catch { io: Io => io.code, b: Bad => weight(b), late: Late => 500u64 } }
+fn entry() -> u64 {
+    let a = first(1u64) + first(2u64) + first(3u64) + first(4u64) + first(5u64) + first(0u64)
+    let b = postfix(1u64) + postfix(2u64) + postfix(3u64) + postfix(4u64) + postfix(5u64) + postfix(0u64)
+    a * 10000u64 + b
+}
+"""
+    // a = 7+3+1+90+1000 = 1101, b = 7+3+1+9+500 = 520
+    assert cor_status(src, 9311) == "ok 11010520"
+}
+
+test "catch typed: the failure can be raised again, kept, guarded, and follow arms for its variants" {
+    let src = """
+namespace cor;
+enum Bad { Text(u64), Gone }
+struct Io { code: u64 }
+struct Kept { was: Bad, at: u64 }
+fn load(k: u64) -> u64 fails { Bad, Io } {
+    if k == 1u64 { fail Bad.Text(7u64) }
+    if k == 2u64 { fail Bad.Gone }
+    if k == 3u64 { fail Io { code: 9u64 } }
+    k
+}
+fn again(k: u64, most: u64) -> u64 fails { Bad, Io } {
+    try { load(k)? } catch { b: Bad => if k > most { fail b } else { 40u64 }, _ => ? }
+}
+fn kept(k: u64) -> u64 fails { Kept, Io } { try { load(k)? } catch { b: Bad => fail Kept { was: b, at: k }, io: Io => fail io } }
+fn guarded(k: u64) -> u64 { try { load(k)? } catch { io: Io if io.code == 9u64 => 1u64, Bad.Gone => 2u64, b: Bad => 3u64, _io: Io => 4u64 } }
+fn entry() -> u64 {
+    let a = again(1u64, 5u64) catch { b: Bad => 0u64, io: Io => 0u64 }
+    let b = again(1u64, 0u64) catch { Bad.Text(n) => n, Bad.Gone => 0u64, io: Io => 0u64 }
+    let c = kept(1u64) catch { k: Kept => match k.was { Bad.Text(n) => n * 10u64 + k.at, Bad.Gone => 0u64 }, io: Io => 0u64 }
+    let d = kept(3u64) catch { io: Io => io.code, _k: Kept => 0u64 }
+    a * 1000000u64 + b * 100000u64 + c * 1000u64 + d * 100u64 + guarded(1u64) * 10u64 + guarded(2u64) + guarded(3u64)
+}
+"""
+    // a = 40, b = 7, c = 71, d = 9, guarded = 3, 2, 1
+    assert cor_status(src, 9312) == "ok 40771933"
+}
+
+test "catch typed: refuses what it can't bind and arms that nothing reaches" {
+    let hdr = """
+namespace cor;
+enum Bad { Text(u64), Gone }
+struct Io { code: u64 }
+struct Other { code: u64 }
+fn load() -> u64 fails { Bad, Io } { 0u64 }
+"""
+    let rows: Vec<(str, str)> = [
+        ("b: Bad => 0u64, io: Io => io.code", "ok"),
+        ("b: Bad => 0u64", "rejected non_exhaustive_match"),
+        ("b: Bad if true => 0u64, io: Io => io.code", "rejected non_exhaustive_match"),
+        ("b: Bad => 0u64, Bad.Gone => 1u64, _ => 2u64", "rejected unreachable_catch_arm"),
+        ("Bad.Text(n) => n, Bad.Gone => 1u64, b: Bad => 2u64, _ => 3u64", "rejected unreachable_catch_arm"),
+        ("b: Bad => 0u64, io: Io => 1u64, _ => ?", "rejected unreachable_catch_arm"),
+        ("o: Other => o.code, _ => 0u64", "rejected unreachable_catch_arm"),
+        ("b: Bad.Gone => 0u64, _ => 1u64", "rejected unsupported_pattern"),
+        ("b: Missing => 0u64, _ => 1u64", "rejected unbound_name"),
+        ("b: Bad => b.code, _ => 1u64", "rejected unknown_field"),
+        ("b: Bad | io: Io => 0u64", "rejected syntax_error"),
+        ("Whole: Bad => 0u64, _ => 1u64", "rejected syntax_error"),
+        ("_: Bad => 0u64, _ => 1u64", "rejected syntax_error"),
+    ]
+    for (arms, want) in rows {
+        let got = cor_check_status("${hdr}fn f() -> u64 { try { load()? } catch { $arms } }")
+        if got != want { std.test.fail_msg("$got for $arms") }
+    }
+    let got = cor_check_status("${hdr}fn f(b: Bad) -> u64 { match b { x: Bad => 0u64 } }")
+    if got != "rejected syntax_error" { std.test.fail_msg("$got in a match") }
+}

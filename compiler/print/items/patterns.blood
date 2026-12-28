@@ -72,6 +72,11 @@ priv fn print_pat(d: blood.Def, p: blood.Presentation, pat: std.meta.Pat, role: 
             if role is blood.PatRole.Test && is_bare_pat_name(shown) { fail print_gap(blood.Construct.PrintBinder, blood.Site.Expr { id: pat.id.to_u32() }) }
             put(mut o, shown)
         },
+        std.meta.PatNode.Typed { ty, name } => {
+            let shown = pat_local_name(o, p, pat, name)
+            if is_bare_pat_name(shown) { fail print_gap(blood.Construct.PrintBinder, blood.Site.Expr { id: pat.id.to_u32() }) }
+            put(mut o, "$shown${punct_text(blood.Punct.Colon)} ${ref_name(d, p, ty)?}")
+        },
         std.meta.PatNode.Lit { lit } => put(mut o, literal_text(lit)?),
         std.meta.PatNode.Variant { ty, variant, fields } => {
             if !(ty.id < d.refs.len() && d.refs[ty.id] is blood.DefRef.Open && print_open_pat_owner(o, pat)) {

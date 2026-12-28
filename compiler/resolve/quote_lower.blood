@@ -1003,6 +1003,14 @@ pub fn ql_pattern(mut c: Ctx, mut r: QlRun, mut binders: Vec<QlBinder>, base: u6
             ql_object(mut c, mut r, at, "std.meta.PatNode.Bind", ["name"], [name])
         }
         blood.SurfacePatKind.Variant { path, fields, .. } => return ql_variant_pat(mut c, mut r, mut binders, base, mapped, at, path, fields)?
+        blood.SurfacePatKind.Typed { name: written, path, .. } => {
+            let found = lookup(c, Scope {}, std.text.split(path, "."), at)?
+            if found.rest.len() != 0 || found.meaning is Meaning.Member { fail gap(at, blood.Feature.Construct { what: blood.Construct.Quote }) }
+            let head = ql_path(mut c, r, at, path)
+            let ty = ql_handle(mut c, mut r, head)
+            let name = ql_pat_bind(mut c, mut r, mut binders, base, mapped, at, written)?
+            ql_object(mut c, mut r, at, "std.meta.PatNode.Typed", ["ty", "name"], [ty, name])
+        }
         blood.SurfacePatKind.Splice { expr } => return ql_save(c, mut r, expr, Option.None)
         blood.SurfacePatKind.QuoteVariant { owner, variant, fields, .. } => {
             let ty = ql_save(c, mut r, owner, Option.None)

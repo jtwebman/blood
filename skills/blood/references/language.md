@@ -234,6 +234,7 @@ alternative patterns within one error type or across distinct error types (with 
 A last arm `e => ...` catches what the earlier arms leave. If that's one error type, `"$e"` prints it
 (with `Show`). If it's several, `e` can only be raised again (`fail e`), so give each type its own
 arm: `std.sys.IoError { path, kind } => ...`.
+`e: E => ...` binds the whole `E` failure.
 Prefer naming expected error types and re-propagating the rest with `_ => ?`: `SilentCatch` and
 `EmptyCatchSwallow` warn on catch-alls that drop the failure (and on arms returning `()` or `""`).
 A `main` ends in a `try` that prints a real message; an uncaught failure only prints `blood failure:`.
