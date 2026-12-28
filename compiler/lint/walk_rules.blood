@@ -160,7 +160,7 @@ priv fn frame_long_name_eq(subject: LintSubject, f: Frame, name: str) -> bool {
         let pi = f.sub.to_u64()
         if pi >= subject.def.pats.len() { return false }
         return match subject.def.pats[pi] {
-            std.meta.PatNode.Bind { name: n } => n == name
+            std.meta.PatNode.Bind { name: n } | std.meta.PatNode.Typed { name: n, .. } => n == name
             std.meta.PatNode.Slice { rest, .. } => rest is Option.Some(value) && value is std.meta.SliceRest.Bind { name: n } && n == name
             _ => false
         }
@@ -182,7 +182,7 @@ priv fn frame_node_name(subject: LintSubject, f: Frame) -> str {
         let pi = f.sub.to_u64()
         if pi >= subject.def.pats.len() { return "" }
         return match subject.def.pats[pi] {
-            std.meta.PatNode.Bind { name: n } => n.clone()
+            std.meta.PatNode.Bind { name: n } | std.meta.PatNode.Typed { name: n, .. } => n.clone()
             std.meta.PatNode.Slice { rest, .. } => {
                 if rest is Option.Some(value) && value is std.meta.SliceRest.Bind { name: n } { n.clone() } else { "" }
             }
@@ -577,7 +577,7 @@ priv fn walk_pat(subject: LintSubject, ctx: BodyCtx, mut cursor: u64, p: std.met
     let next = fuel - 1
     let pat_id = p.id.to_u32()
     match subject.def.pats[p.id] {
-        std.meta.PatNode.Bind { name } => {
+        std.meta.PatNode.Bind { name } | std.meta.PatNode.Typed { name, .. } => {
             let li = cursor
             cursor = li + 1
             check_shadow_at(subject, ctx, li, name, site_id, mut out)

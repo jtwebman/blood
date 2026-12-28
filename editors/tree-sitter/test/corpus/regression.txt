@@ -3732,3 +3732,56 @@ priv fn prefix_and_splice(x: N) {
                         (path
                           (path_segment
                             name: (identifier)))))))))))))))
+
+==================
+catch arm that binds a failure type whole
+==================
+
+fn f() { try { g()? } catch { e: io.Bad if e.old => h(e), _ => ? } }
+
+---
+
+(source_file
+  (fn_item
+    name: (identifier)
+    parameters: (parameters)
+    body: (block
+      (statement
+        (try_expr
+          body: (block
+            (statement
+              (question_expr
+                (call_expr
+                  function: (primary
+                    (path
+                      (path_segment
+                        name: (identifier))))))))
+          (catch_arm
+            pattern: (failure_binding
+              name: (identifier)
+              type: (type_path
+                (type_segment
+                  (identifier))
+                (type_segment
+                  (identifier))))
+            guard: (primary
+              (path
+                (path_segment
+                  name: (identifier))
+                (path_segment
+                  name: (identifier))))
+            value: (call_expr
+              function: (primary
+                (path
+                  (path_segment
+                    name: (identifier))))
+              (argument
+                value: (primary
+                  (path
+                    (path_segment
+                      name: (identifier)))))))
+          (catch_arm
+            pattern: (primary
+              (path
+                (path_segment
+                  name: (identifier))))))))))

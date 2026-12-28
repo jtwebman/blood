@@ -323,6 +323,8 @@ pub enum SurfacePatKind {
     Or { alts: Vec<SurfacePatId> }
     /// In a quote, `$p`: generator code giving a whole `std.meta.Pat`.
     Splice { expr: SurfaceExprId }
+    /// `name: path` at the head of a `catch` arm: any failure of that type, bound whole. `at` spans the path.
+    Typed { name: str, path: str, at: TextSpan }
     /// In a quote, `$t.$v { .. }`, `$t.V { .. }` or `$t { .. }`: a variant of, or the struct
     /// that is, the definition `owner` gives; `variant` is generator code giving its name.
     QuoteVariant { owner: SurfaceExprId, variant: Option<SurfaceExprId>, fields: Vec<SurfacePatField>, rest: bool }

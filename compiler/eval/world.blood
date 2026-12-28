@@ -205,6 +205,7 @@ priv fn rule_fn(w: World, refined: blood.Hash) -> Derived fails { Gap } {
                 .Variant { ty, .. } => world_mark_ref_use(ty, mut used_other)
                 .Struct { ty, .. } => world_mark_ref_use(ty, mut used_other)
                 .Const { ty, .. } => world_mark_ref_use(ty, mut used_other)
+                .Typed { ty, .. } => world_mark_ref_use(ty, mut used_other)
                 .Wildcard | .Bind | .Lit | .Tuple | .Or | .Slice | .Bool
                 | .U64 | .I64 | .Str | .Bare | .Range => ()
             }
