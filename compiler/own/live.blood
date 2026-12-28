@@ -74,12 +74,16 @@ priv fn live_gen_up<S: LiveSink>(d: BodyDomains, start: Option<OwnPathId>, mut s
         if d.path_view_slot[bi] is .Some(value) {
             LiveSink.gen(mut sink, blood.Ordinal.index(value))
         }
+        if flow_same(d, base) != base && d.path_view_slot[blood.Ordinal.index(flow_same(d, base))] is .Some(value) {
+            LiveSink.gen(mut sink, blood.Ordinal.index(value))
+        }
         at = d.tree.paths[bi].up
     }
 }
 priv fn live_path<S: LiveSink>(d: BodyDomains, path: OwnPathId, mut sink: S) {
     let pi = blood.Ordinal.index(path)
     live_path_sub(d, pi, mut sink)
+    if flow_home(d, path) != path { live_path_sub(d, blood.Ordinal.index(flow_home(d, path)), mut sink) }
     let unslotted = d.path_view_slot[pi] is .None
     if unslotted || flow_elem_count(d, path) >= 2 {
         // Keep live the collapsed slots a read of `path` pulls from (`flow_collapse_path`, e.g.

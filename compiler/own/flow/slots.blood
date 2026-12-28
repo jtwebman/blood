@@ -105,6 +105,10 @@ priv fn flow_extend_from(d: BodyDomains, base: OwnPathId, steps: Vec<blood.PathS
 /// are never so few (collapsed, or cut at `MAX_TYPE_DEPTH` or `MAX_VIEW_PATHS`) that a loan
 /// stored into it has nowhere to go.
 priv fn flow_extend_catch(d: BodyDomains, base: OwnPathId, steps: Vec<blood.PathStep>, start: u64) -> OwnPathId {
+    if d.repeats.to.len() > 0 {
+        let walk = flow_repeat_walk(d.tree, d.repeats.to, base, steps, start)
+        if walk.crossed && walk.at is .Some(at) { return at }
+    }
     match flow_collapse_from(d, base, steps, start) { .Exact(p) | .Prefix(p) => p }
 }
 /// Result of collapsing duplicate `Element` steps without jumping to an enclosing catch-all slot.
@@ -131,6 +135,33 @@ priv fn flow_collapse_from(
         at = next
     }
     .Exact(at)
+}
+
+/// Where `flow_repeat_walk` ends: `at` is `None` where the type has no slot, and `crossed` says
+/// whether a repeat was passed on the way.
+@derive(Copy)
+priv struct RepeatWalk { priv at: Option<OwnPathId>, priv crossed: bool }
+
+/// `flow_collapse_from` for a root whose type repeats: a step onto a repeat goes on from where the
+/// type stood first. The tree holds every path down to a slot or a repeat, so a missing one has
+/// neither under it.
+priv fn flow_repeat_walk(tree: OwnPathTree, to: Vec<Option<RepeatStart>>, base: OwnPathId, steps: Vec<blood.PathStep>, start: u64) -> RepeatWalk {
+    let at = base
+    let crossed = false
+    let i = start
+    loop {
+        if blood.Ordinal.index(at) < to.len() && to[blood.Ordinal.index(at)] is .Some(first) {
+            at = first.at
+            crossed = true
+            if !first.known { break }
+        }
+        if i >= steps.len() { break }
+        let step = steps[i]
+        i += 1
+        if step is .Element && tree.paths[blood.Ordinal.index(at)].has_element { continue }
+        at = tree.children.lookup(OwnStepKey { up: at, step }) ?? return RepeatWalk { at: .None, crossed }
+    }
+    RepeatWalk { at: .Some(at), crossed }
 }
 
 /// Collapses every `Element` step after the first onto the single `Element` slot that
@@ -229,6 +260,18 @@ priv fn flow_element_path(d: BodyDomains, into: OwnPathId) -> Option<OwnPathId> 
     }
     Option.None
 }
+/// The path whose slot stands for `path` (`RepeatFolds.same`).
+@inline
+priv fn flow_same(d: BodyDomains, path: OwnPathId) -> OwnPathId {
+    let pi = blood.Ordinal.index(path)
+    if pi < d.repeats.same.len() { d.repeats.same[pi] } else { path }
+}
+/// The path whose slots hold all that a value at `path` does (`RepeatFolds.home`).
+@inline
+priv fn flow_home(d: BodyDomains, path: OwnPathId) -> OwnPathId {
+    let pi = blood.Ordinal.index(path)
+    if pi < d.repeats.home.len() { d.repeats.home[pi] } else { path }
+}
 /// Whether a path query spans only `path`'s own slot (`Exact`) or also its descendants (`Subtree`).
 @derive(Copy)
 priv enum PathSpan { Exact, Subtree }
@@ -264,6 +307,11 @@ priv fn flow_path_or_into_sub(d: BodyDomains, sc: OriginScratch, pi: u64, mut ou
 /// `flow_path_words` ORed into `out`, which holds at least `word_stride` words: no buffer of its own.
 priv fn flow_path_or_into(d: BodyDomains, sc: OriginScratch, path: OwnPathId, subtree: bool, mut out: Vec<u64>) {
     if sc.touched.len() == 0 { return }
+    // The own slot alone (`!subtree`) says what may be written through `path`, and stays there.
+    if subtree && flow_home(d, path) != path { flow_path_or_into_at(d, sc, flow_home(d, path), true, mut out) }
+    flow_path_or_into_at(d, sc, path, subtree, mut out)
+}
+priv fn flow_path_or_into_at(d: BodyDomains, sc: OriginScratch, path: OwnPathId, subtree: bool, mut out: Vec<u64>) {
     let span = if subtree { PathSpan.Subtree } else { PathSpan.Exact }
     match flow_path_walk(d, sc, path, span) {
         .Skip => ()
@@ -293,6 +341,10 @@ priv fn flow_path_has_bit_sub(d: BodyDomains, sc: OriginScratch, pi: u64, li: u6
 /// `own_bit(flow_path_words(..), 0, li)` without building the words.
 priv fn flow_path_has_bit(d: BodyDomains, sc: OriginScratch, path: OwnPathId, subtree: bool, li: u64) -> bool {
     if sc.touched.len() == 0 || (li >> 6) >= sc.word_stride.to_u64() { return false }
+    if subtree && flow_home(d, path) != path && flow_path_has_bit_at(d, sc, flow_home(d, path), true, li) { return true }
+    flow_path_has_bit_at(d, sc, path, subtree, li)
+}
+priv fn flow_path_has_bit_at(d: BodyDomains, sc: OriginScratch, path: OwnPathId, subtree: bool, li: u64) -> bool {
     let span = if subtree { PathSpan.Subtree } else { PathSpan.Exact }
     match flow_path_walk(d, sc, path, span) {
         .Skip => false
@@ -324,6 +376,10 @@ priv fn flow_path_any_sub(d: BodyDomains, sc: OriginScratch, pi: u64) -> bool {
 /// `flow_path_words(..).any(|x| x != 0)` without building the words.
 priv fn flow_path_any(d: BodyDomains, sc: OriginScratch, path: OwnPathId, subtree: bool) -> bool {
     if sc.touched.len() == 0 { return false }
+    if subtree && flow_home(d, path) != path && flow_path_any_at(d, sc, flow_home(d, path), true) { return true }
+    flow_path_any_at(d, sc, path, subtree)
+}
+priv fn flow_path_any_at(d: BodyDomains, sc: OriginScratch, path: OwnPathId, subtree: bool) -> bool {
     let span = if subtree { PathSpan.Subtree } else { PathSpan.Exact }
     match flow_path_walk(d, sc, path, span) {
         .Skip => false
@@ -344,11 +400,23 @@ priv fn flow_lose(mut sc: OriginScratch, bits: Vec<u64>) {
     if sc.lost.len() < bits.len() { for k in sc.lost.len()..bits.len() { sc.lost.push(0u64) } }
     for k in 0..bits.len() { sc.lost[k] = sc.lost[k] | bits[k] }
 }
+/// Adds `bits` to the slots at or under `path` that come before `end`: `type_slot_count` leaves out
+/// those that calls gave one place each, which stand for no other.
+priv fn flow_slots_add(d: BodyDomains, mut sc: OriginScratch, path: OwnPathId, bits: Vec<u64>, record: OpenStoreMode, end: u64) {
+    if d.path_view_slot[blood.Ordinal.index(path)] is .Some(slot) && blood.Ordinal.index(slot) < end { flow_slot_add(mut sc, slot, bits, record) }
+    for c in d.tree.child_lists[blood.Ordinal.index(path)] { flow_slots_add(d, mut sc, c, bits, record, end) }
+}
 /// Every view slot at or under `path`: a lender set stated for a value reaches every reference it holds.
 priv fn flow_path_add_tree(d: BodyDomains, mut sc: OriginScratch, path: OwnPathId, bits: Vec<u64>, record: OpenStoreMode = .Slot) {
     let nz = false
     for k in 0..bits.len() { if bits[k] != 0 { nz = true; break } }
     if !nz { return }
+    let home = flow_home(d, path)
+    if home != path && flow_has_slot(d, home) {
+        flow_slots_add(d, mut sc, path, bits, record, d.view_slots.len())
+        flow_slots_add(d, mut sc, home, bits, record, d.type_slot_count)
+        return
+    }
     let pi = blood.Ordinal.index(path)
     let held = false
     if d.tree.child_lists[pi].len() == 0 {
@@ -422,7 +490,8 @@ priv fn flow_copy_paths(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable, mut 
     if sc.touched.len() == 0 { return }
     // A place under a collapsed nested container is read where its loans were stored
     // (`flow_read_path`): `a[0][0]` of `[[[u64]; 1]; 1]` is `a[]`'s slot, never an empty one.
-    let from = flow_read_path(d, from_place)
+    let same = flow_same(d, from_place)
+    let from = if same != from_place { same } else { flow_read_path(d, from_place) }
     if from != from_place && !flow_has_slot(d, into) { if strong { flow_path_clear(d, mut sc, into) }; return }
     // Read before `into` is cleared: `from` may lie under it.
     let folded = flow_folded_rows(g, d, loans, sc, from, into, Option<OwnPathId>.None)
@@ -458,7 +527,7 @@ priv fn flow_folded_rows(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable, sc:
     let rows: Vec<(OwnPathId, Vec<u64>)> = []
     if sc.touched.len() == 0 { return rows }
     let fx = blood.Ordinal.index(from)
-    if !d.tree.paths[fx].has_element && flow_fold_slot(d, from) is .None {
+    if !(fx < d.repeats.folds.len() && d.repeats.folds[fx]) && !d.tree.paths[fx].has_element && flow_fold_slot(d, from) is .None {
         let in_catch = d.catch_all_roots.len() > 0 && flow_root(d, d.tree.paths[fx].root) is .Some(root) && d.catch_all_roots.contains(root)
         let tin = d.tree.paths[fx].tin.to_u64()
         let tout = d.tree.paths[fx].tout.to_u64()

@@ -1038,9 +1038,9 @@ test "slice_split_at_mut tracks moved-aggregate slice entry loans and foreign no
     let bad_cut_sub_pkg_ro = split_closure_verdict("${sub_p}${wp255}pub fn clobber(mut s: SubP) -> u64 { s.y[0] }\npub fn probe(move w: WrapP, mut xs: [Outer]) -> u64 { let t = xs; w.sub.x = xs; w.sub.y = std.buf.slice<u64>(t[0].items.items, 0, 1); clobber(mut w.sub) }", ".probe", [".clobber"])?
     if bad_cut_sub_pkg_ro != "live_view" { errs.push("bad_cut_sub_pkg_ro=${bad_cut_sub_pkg_ro}") }
     let bad_rec_arr_pop = sp("struct Node { xs: [u64], kids: std.Vec<Node> }\nfn probe(move p: [Node; 1]) { let n = std.buf_pop<Node>(mut p[0].kids.items); let a = n.xs; let b = n.xs; take_mv(mut a, b) }", ".probe")?
-    if bad_rec_arr_pop != "cannot_mutate_immutable_borrow" { errs.push("bad_rec_arr_pop=${bad_rec_arr_pop}") }
+    if bad_rec_arr_pop != "aliased_call_arguments" { errs.push("bad_rec_arr_pop=${bad_rec_arr_pop}") }
     let bad_rec_node_d2 = sp("struct Node { xs: [u64], kids: std.Vec<Node> }\nfn probe(move p: Node) { let n = std.buf_pop<Node>(mut p.kids.items[0].kids.items); let a = n.xs; let b = n.xs; take_mv(mut a, b) }", ".probe")?
-    if bad_rec_node_d2 != "cannot_mutate_immutable_borrow" { errs.push("bad_rec_node_d2=${bad_rec_node_d2}") }
+    if bad_rec_node_d2 != "aliased_call_arguments" { errs.push("bad_rec_node_d2=${bad_rec_node_d2}") }
     let bad_rec_arr_push_pop = sp("struct Node { xs: [u64], kids: std.Vec<Node> }\nfn probe(move p: [Node; 1], move extra: Node) { std.buf_push<Node>(mut p[0].kids.items, move extra); let n = std.buf_pop<Node>(mut p[0].kids.items); let a = n.xs; let b = n.xs; take_mv(mut a, b) }", ".probe")?
     if bad_rec_arr_push_pop != "aliased_call_arguments" { errs.push("bad_rec_arr_push_pop=${bad_rec_arr_push_pop}") }
     let ok_rec_arr_ro = sp("struct Node { xs: [u64], kids: std.Vec<Node> }\nfn probe(move p: [Node; 1]) -> u64 { let n = std.buf_pop<Node>(mut p[0].kids.items); n.xs[0] }", ".probe")?
