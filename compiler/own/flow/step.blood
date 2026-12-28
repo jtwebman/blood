@@ -178,8 +178,8 @@ priv fn flow_refill(g: blood.cfg.Cfg, d: BodyDomains, m: ModeResult, mut cur: St
     cur.vacancies = keep
     closed && definite
 }
-/// A copy of `path` (an explicit `.copy()`, or a callee that keeps a formal) carries the
-/// `CopiedStrParam` taint of every parameter `path` borrows from, so the parameter counts as kept.
+/// A copy of `path` that may keep it (of a generic or reference-holding value, an implicit one, or
+/// by a callee that keeps a formal) carries the `CopiedStrParam` taint of every parameter `path` borrows from, so the parameter counts as kept.
 priv fn flow_copy_taint(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable, mut cur: StateCursor, path: OwnPathId, into: OwnPathId) {
     if !flow_holds_text(g, d, into) { return }
     flow_copy_taint_into(g, d, loans, mut cur, path, into)
@@ -370,7 +370,7 @@ priv fn flow_call(g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult, loans: Loa
         }
         // A failure edge's error is one of the callee's raise exits: it holds what those exits
         // hold, borrowed or copied, as the result holds the success exit's (fail-exit borrow propagation:
-        // `leaf(s)?` re-raising `MyErr { msg: s.copy() }` keeps `s`). Which exit a catch takes is
+        // `leaf(s, f)?` re-raising `MyErr { msg: f(s) }` keeps `s`). Which exit a catch takes is
         // the callee's numbering, so each error takes them all.
         let errors = flow_call_errors(g, d, mode, id)
         for eroot in errors {
@@ -1089,9 +1089,14 @@ priv fn flow_step_read(ctx: FlowStepCtx, mut cur: StateCursor, oi: u64, dst: blo
         }
     }
     if copies {
-        if !(made.holds_ref || made.has_param) { flow_path_clear(ctx.d, mut cur.origins, into) }
-        else if !made.holds_ref { flow_copy_held(ctx.g, ctx.d, ctx.loans, mut cur.origins, into) }
-        flow_copy_taint(ctx.g, ctx.d, ctx.loans, mut cur, path, into)
+        // A clone of plain text copies its bytes, also those a slice lent (`STR_CAP_BORROWED`), so
+        // nothing of the parameter it was made from is kept.
+        if !(made.holds_ref || made.has_param) {
+            flow_path_clear(ctx.d, mut cur.origins, into)
+        } else {
+            if !made.holds_ref { flow_copy_held(ctx.g, ctx.d, ctx.loans, mut cur.origins, into) }
+            flow_copy_taint(ctx.g, ctx.d, ctx.loans, mut cur, path, into)
+        }
     } else if rel == blood.Release.Copy {
         flow_copy_taint(ctx.g, ctx.d, ctx.loans, mut cur, path, into)
     }

@@ -149,3 +149,57 @@ fn ext_view_base(v: view str) -> i32 needs { FsRaw } { FsRaw.ping(v[0u64..2u64])
     let (count_svc, view_svc) = slice_view_str_counts(pb_svc.cfg)
     assert count_svc == 1u64 && view_svc == 1u64
 }
+
+/// The callees `keep_probe` lends a slice to. `cut` stands in for `trim_view`.
+priv const KEEP_CALLEES: str = """
+struct Seen { v: view str, kept: str }
+service Log { fn put(s: str) -> str }
+trait Sink { fn keep(mut b: Self, s: str) }
+struct Bag { items: std.Vec<str> }
+impl Sink for Bag { fn keep(mut b: Bag, s: str) { b.items.push(s.clone()) } }
+fn owned(s: str) -> str { s.clone() }
+fn opt(s: str) -> std.Option<str> { std.Option.Some { value: s.clone() } }
+fn add(mut v: std.Vec<str>, s: str) { v.push(s.clone()) }
+fn seen(s: str) -> Seen { Seen { v: s, kept: s.clone() } }
+fn hold(mut v: std.Vec<view str>, s: str) { let w: view str = s; v.push(w) }
+fn cut(s: str) -> view str { s[1..s.len] }
+fn mk() -> str { std.text.concat("ab", "cd") }
+"""
+
+priv fn keep_probe(body: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    slice_lend_probe("${KEEP_CALLEES}${body}", ".f")?.verdict
+}
+
+test "a slice may be lent to a str param the callee clones" {
+    for body in [
+        "fn f(s: str) -> str { owned(s[..1]) }",
+        "fn f(s: str) -> u64 { owned(s[..1]).len }",
+        "fn f(s: str) -> str { owned(cut(s)) }",
+        "fn f(s: str) -> std.Option<str> { opt(s[..1]) }",
+        "fn f(mut v: std.Vec<str>, s: str) { add(mut v, s[..1]) }",
+        "fn f(s: str) -> str { let v: view str = s[..1]; owned(v) }",
+        "fn f(s: str) -> str { let t: str = s[..1]; owned(t) }",
+        // The clone outlives the local the slice was cut from.
+        "fn f() -> str { let l = mk(); owned(l[..1]) }",
+        "fn f(mut v: std.Vec<str>) { let l = mk(); add(mut v, l[..1]) }",
+        "fn f() -> str { let l = mk(); let got = owned(l[..1]); l = mk(); got }",
+    ] {
+        let got = keep_probe(body)?
+        assert "$got: $body" == "accepted: $body"
+    }
+}
+
+test "a slice of a local may not be lent to what keeps it, or may keep it" {
+    for body in [
+        "fn f() -> view str { let l = mk(); cut(l[..2]) }",
+        "fn f() -> Seen { let l = mk(); seen(l[..2]) }",
+        "fn f(mut v: std.Vec<view str>) { let l = mk(); hold(mut v, l[..2]) }",
+        "fn f() -> str { let l = mk(); let p = seen(l[..2]); l = mk(); p.v.clone() }",
+        "fn f() -> str needs { Log } { let l = mk(); Log.put(l[..2]) }",
+        "fn f(g: str -> str) -> str { let l = mk(); g(l[..2]) }",
+        "fn f<B: Sink>(mut b: B) { let l = mk(); Sink.keep(mut b, l[..2]) }",
+    ] {
+        let got = keep_probe(body)?
+        assert "$got: $body" == "view_escapes: $body"
+    }
+}
