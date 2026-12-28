@@ -192,6 +192,17 @@ pub fn pat_build_inner(mut c: Ctx, mut scope: Scope, pctx: PatCtx, p: blood.Surf
             c.d.pats[id.id] = node
             id
         }
+        blood.SurfacePatKind.Typed { name, path, at } => {
+            let written = name.clone()
+            let head = PatHead { path: path.clone(), fields: [], at }
+            let id = push_pat(mut c, std.meta.PatNode.Wildcard)
+            let std.meta.PatNode.Struct { ty, .. } = pat_nominal(mut c, mut scope, pctx, move head)? else {
+                fail word_reject(blood.Code.UnsupportedPattern, span, "`e: Error => ..` takes a whole failure type, not one of its variants: write `Error.Variant { .. } => ..` for that")
+            }
+            let bound = pat_name(mut c, mut scope, pctx, written, span)?
+            c.d.pats[id.id] = std.meta.PatNode.Typed { ty, name: bound }
+            id
+        }
         blood.SurfacePatKind.Tuple { items } => {
             let n = items.len()
             let dummy = p

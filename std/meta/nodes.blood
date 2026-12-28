@@ -132,6 +132,8 @@ pub enum std.meta.PatNode {
     /// `const` tests the value it folded and a unit struct names that type. Written without
     /// braces, which is why it is not a `Struct`.
     Const { ty: std.meta.Def, name: str },
+    /// `name: E` at the head of a `catch` arm: any failure of type `ty`, bound whole.
+    Typed { ty: std.meta.Def, name: str },
     /// `lo..=hi` / `lo..hi` over one unsigned scalar: `inclusive` is what the operator said, and
     /// check refuses a high end below the low one (an empty range matches nothing).
     Range { lo: std.meta.Literal, hi: std.meta.Literal, inclusive: bool },

@@ -1214,7 +1214,7 @@ priv fn push_bind_pat_unknown(subject: LintSubject, mut facts: Vec<ByteFact>, pa
     if fuel == 0u32 || pat.id >= subject.def.pats.len() { return }
     let next: u32 = fuel - 1u32
     match subject.def.pats[pat.id] {
-        std.meta.PatNode.Bind { name } => push_fact_unknown(mut facts, false, 0u32, name, false),
+        std.meta.PatNode.Bind { name } | std.meta.PatNode.Typed { name, .. } => push_fact_unknown(mut facts, false, 0u32, name, false),
         std.meta.PatNode.Bare { name } => push_fact_unknown(mut facts, false, 0u32, name, false),
         std.meta.PatNode.Variant { fields, .. } => {
             for f in fields { push_bind_pat_unknown(subject, mut facts, f.pat, next) }
