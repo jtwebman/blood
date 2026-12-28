@@ -217,6 +217,16 @@ priv fn ViewWalkPos.cut_at(pos: ViewWalkPos, prefix: Vec<blood.PathStep>, repeat
     cut
 }
 
+/// Whether every cut from `start` on goes on somewhere at or under the first `depth` steps. When
+/// the walk of that type also found no slot, there's none at any depth: what repeats holds only
+/// what was walked.
+priv fn cuts_repeat_within(cuts: Vec<ViewCut>, start: u64, depth: u64) -> bool {
+    for i in start..cuts.len() {
+        if !(cuts[i].repeats is .Some(at) && at.to_u64() >= depth) { return false }
+    }
+    true
+}
+
 priv fn view_push_unique(mut dst: Vec<Vec<blood.PathStep>>, prefix: Vec<blood.PathStep>) {
     if !dst.contains(prefix) { dst.push(prefix.clone()) }
 }
@@ -266,6 +276,7 @@ priv fn collect_view_paths_walk_with(ctx: ViewWalkCtx, mut m: TypeMemo, pos: Vie
     if pos.depth >= MAX_TYPE_DEPTH {
         view_push_unique(mut out, prefix)
         view_push_unique(mut cut_slots, prefix)
+        cuts.push(ViewCut { steps: prefix.clone(), repeats: .None })
         return .Slotted
     }
     let a = try { tm_arg(ctx.dh, ctx.types, ctx.env, 0, m, pos.home, pos.ty)? } catch { blood.Unsupported => return pos.cut_at(prefix, .None, mut cuts) }
@@ -371,6 +382,7 @@ priv fn collect_view_paths_walk_with(ctx: ViewWalkCtx, mut m: TypeMemo, pos: Vie
                     let scope = m.keys[id.to_u64()].scope
                     let sig = ctx.env.sig_view(row.to_u64())
                     stack.push(ViewVisit { id, seen_elem: pos.seen_elem, at: prefix.len().to_u32() })
+                    let (slots_before, cuts_before) = (out.len(), cuts.len())
                     match sig.node {
                         .Struct { fields, repr, .. } => {
                             let is_union = repr is .Union
@@ -399,6 +411,10 @@ priv fn collect_view_paths_walk_with(ctx: ViewWalkCtx, mut m: TypeMemo, pos: Vie
                         _ => ()
                     }
                     stack.truncate(stack.len() - 1)
+                    if cut is .Unslotted && out.len() == slots_before && out.len() < MAX_VIEW_PATHS && cuts_repeat_within(cuts, cuts_before, prefix.len()) {
+                        cuts.truncate(cuts_before)
+                        cut = .Clean
+                    }
                 }
             }
         }
