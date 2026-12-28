@@ -441,3 +441,49 @@ pub fn entry() -> u64 {
 """
     assert rp_run(src) == "ok 407"
 }
+
+priv const TAKEN_APART: str = """
+namespace rp;
+struct Bad { code: u64 }
+linear struct Lock { id: u64 }
+fn free(move l: Lock) -> u64 { let Lock { id } = move l; id }
+linear struct Both { a: Lock, b: Lock, n: u64 }
+fn both(k: u64) -> Both { Both { a: Lock { id: k }, b: Lock { id: k + 1u64 }, n: 100u64 } }
+fn open(k: u64) -> Both fails { Bad } { if k == 0u64 { fail Bad { code: 7u64 } }; both(k) }
+fn maybe(k: u64) -> Option<Both> { if k == 0u64 { .None } else { .Some(both(k)) } }
+"""
+
+/// `(move got)?` owns what it unwraps, as `let all = got?` then `move all` does.
+test "a moved Result or Option is taken apart through ? and ??" {
+    let src = """
+${TAKEN_APART}fn bound(k: u64) -> u64 fails { Bad } { let got = try { open(k)? }; let Both { a, b, n } = (move got)?; free(move a) + free(move b) + n }
+fn matched(k: u64) -> u64 fails { Bad } { let got = try { open(k)? }; match (move got)? { Both { a, b, n } => free(move a) + free(move b) + n } }
+fn given(move r: Result<Both, Bad>) -> u64 fails { Bad } { let Both { a, b, n } = (move r)?; free(move a) + free(move b) + n }
+fn opened(k: u64) -> Option<u64> { let got = maybe(k); let Both { a, b, n } = (move got)?; .Some(free(move a) + free(move b) + n) }
+fn or_else(k: u64) -> u64 { let got = maybe(k); let Both { a, b, n } = (move got) ?? return 1u64; free(move a) + free(move b) + n }
+fn said(move r: Result<u64, Bad>) -> u64 { match move r { .Ok(x) => x, .Err(e) => e.code } }
+fn entry() -> u64 {
+    let ok = said(try { bound(1u64)? }) + said(try { matched(2u64)? }) + said(try { given(.Ok(both(3u64)))? }) + (opened(4u64) ?? 0u64) + or_else(5u64)
+    let bad = said(try { bound(0u64)? }) + said(try { matched(0u64)? }) + said(try { given(.Err(Bad { code: 9u64 }))? }) + (opened(0u64) ?? 20u64) + or_else(0u64)
+    ok * 1000u64 + bad
+}
+"""
+    // ok = 103 + 105 + 107 + 109 + 111, bad = 7 + 7 + 9 + 20 + 1
+    std.test.assert_eq("taken", rp_run(src), "ok 535044")
+}
+
+test "taking a Result apart through ? still needs move, an owner and every linear part" {
+    let rows: Vec<(str, str)> = [
+        ("let got = try { open(1u64)? }; let Both { a, b, n } = got?; free(move a) + free(move b) + n", "view_escapes"),
+        ("let got = try { open(1u64)? }; let Both { a, n, .. } = (move got)?; free(move a) + n", "linear_not_consumed"),
+        ("let got = try { open(1u64)? }; let Both { a, b, n } = (move got)?; free(move a) + n", "linear_not_consumed"),
+        ("let got = try { open(1u64)? }; let Both { a, b, n } = (move got)?; let all = got?; let Both { a: c, b: d, .. } = move all; free(move a) + free(move b) + free(move c) + free(move d) + n", "use_after_move"),
+        ("let got = maybe(1u64); let Both { a, b, n } = got ?? return 1u64; free(move a) + free(move b) + n", "linear_copy"),
+    ]
+    for (body, want) in rows {
+        let got = rp_run("${TAKEN_APART}fn f() -> u64 fails { Bad } { $body }\nfn entry() -> u64 { try { f()? } catch { Bad { code } => code } }")
+        if !got.starts_with("rejected $want") { std.test.fail_msg("$got for $body") }
+    }
+    let lent = rp_run("${TAKEN_APART}fn f(r: Result<Both, Bad>) -> u64 fails { Bad } { let Both { a, b, n } = (move r)?; free(move a) + free(move b) + n }\nfn entry() -> u64 { try { f(.Err(Bad { code: 1u64 }))? } catch { Bad { code } => code } }")
+    if !lent.starts_with("rejected view_escapes") && !lent.starts_with("rejected moved_read_param") { std.test.fail_msg(lent) }
+}
