@@ -86,6 +86,9 @@ priv struct MemFsBox {
     /// The path each descriptor slot was opened at, kept after close so a stale descriptor's
     /// `IoError` still names the file it used to hold.
     priv slot_paths: Vec<str> = Vec.new(),
+    /// The slots in use, and perhaps some closed since the last prune. Slots are never used again,
+    /// so `fds` keeps growing, and pruning mustn't walk it.
+    priv open_slots: Vec<u64> = Vec.new(),
     priv ino: Map<str, u64> = Map.new<str, u64>(),
     /// Each opened or hard-linked file's bytes, the only copy: its `tree.files` entries hold `[]`.
     priv files_by_id: Map<u64, std.bytes.Bytes> = Map.new<u64, std.bytes.Bytes>(),
@@ -306,9 +309,11 @@ priv fn memfs_box_prune(mut m: MemFsBox) {
         }
     };
     let held: Vec<u64> = m.ino.values();
-    for i in 0..m.fds.len() {
-        if m.fds[i] is Option.Some(d) { held.push(d.id) }
+    let still_open: Vec<u64> = Vec.new();
+    for i in m.open_slots {
+        if m.fds[i] is Option.Some(d) { held.push(d.id); still_open.push(i) }
     };
+    m.open_slots = move still_open;
     for id in m.files_by_id.keys() {
         if !held.contains(id) { let _ = m.files_by_id.shift_remove(id) }
     };
@@ -507,6 +512,7 @@ priv fn memfs_open_fd(mut m: MemFsBox, path: str, how: std.sys.OpenHow) -> i32 f
         }
     };
     m.slot_paths.push(opened.path);
+    m.open_slots.push(memfs_slot(opened.raw));
     opened.raw
 }
 priv fn memfs_fd_read_into(m: MemFsBox, d: std.sim.SimFd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
