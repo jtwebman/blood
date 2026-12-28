@@ -156,6 +156,24 @@ test "from elision: a written from still covers the whole of a struct that owns 
     assert fe("${node}${gone}", ".fe_gone")? == "view_escapes"
 }
 
+test "from elision: a type that contains itself and holds no view isn't lent by a written from" {
+    let node = "struct FeKid { n: Vec<u64>, kids: Vec<FeKid> }\nstruct FeOdd<T> { even: Vec<T> }\nstruct FeEven { odd: Vec<FeOdd<FeEven>> }\nstruct FeHeld { from: view Vec<u64>, kids: Vec<FeKid>, even: FeEven }\nfn fe_held(xs: Vec<u64>) -> FeHeld from { xs } { FeHeld { from: xs, kids: [], even: FeEven { odd: [] } } }\n"
+    assert fe("${node}fn fe_again(xs: Vec<u64>) -> FeHeld { fe_held(xs) }", ".fe_again")? == "accepted"
+    assert fe("${node}fn fe_bound(xs: Vec<u64>) -> FeHeld { let h = fe_held(xs); h }", ".fe_bound")? == "accepted"
+    assert fe("${node}fn fe_kids(xs: Vec<u64>) -> Vec<FeKid> { let h = fe_held(xs); h.kids }", ".fe_kids")? == "accepted"
+    let gone = "fn fe_gone() -> FeHeld { let a: Vec<u64> = [1, 2]; fe_held(a) }"
+    assert fe("${node}${gone}", ".fe_gone")? == "view_escapes"
+    let written = "fn fe_written(mut xs: Vec<u64>) -> u64 { let h = fe_held(xs); xs.push(1); h.from.len() }"
+    assert fe("${node}${written}", ".fe_written")? == "live_view"
+}
+
+test "from elision: a view in either of two types that contain each other is still lent" {
+    let pair = "struct FeOdd<T> { even: Vec<T>, v: [u64] }\nstruct FeEven { odd: Vec<FeOdd<FeEven>> }\nfn fe_even(xs: [u64]) -> FeEven from { xs } { FeEven { odd: [FeOdd { even: [], v: xs }] } }\n"
+    assert fe("${pair}fn fe_same(xs: [u64]) -> FeEven from { xs } { fe_even(xs) }", ".fe_same")? == "accepted"
+    assert fe("${pair}fn fe_gone() -> FeEven { let a: [u64; 2] = [1, 2]; fe_even(a[0..2]) }", ".fe_gone")? == "view_escapes"
+    assert fe("${pair}fn fe_inner() -> Vec<FeOdd<FeEven>> { let a: [u64; 2] = [1, 2]; let e = fe_even(a[0..2]); e.odd }", ".fe_inner")? == "view_escapes"
+}
+
 test "from elision: one borrowable input elides `from { x }` on a trait op, and its impl proves it" {
     let lent = "trait FePeek { fn peek(xs: [u64]) -> [u64] }\nstruct FeSrc { xs: [u64] }\nimpl FePeek for FeSrc { fn peek(xs: [u64]) -> [u64] { xs[0..1] } }"
     assert fe_unlisted(lent, "peek")? is Option.None
