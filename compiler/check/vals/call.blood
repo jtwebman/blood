@@ -271,44 +271,89 @@ pub fn v_intrinsic(env: Env, mut s: State, op: str, args: Vec<CArg>, type_args: 
     v_intrinsic_args(env, mut s, row, args, type_args, ty, origin)?
 }
 
-/// Atomic operations need the indexed cell's address. Only lend a buffer rooted
-/// in a local (never an unresolved or non-local alias), and reject `view`
-/// dereferences on writing ops so lowering stays within `atom_target_holds`.
+/// Atomic operations need the address of the cell, here one in an indexed element or in a field
+/// of one. Only lend a buffer rooted in a local (never an unresolved or non-local alias), and
+/// reject `view` dereferences on writing ops so lowering stays within `atom_target_holds`.
 priv fn v_indexed_cell(env: Env, s: State, row: blood.intrinsics.IntrinsicId, k: u32) -> bool {
-    let types = blood.intrinsics.row_at(row).types
-    if types.len() == 0 || !(types[0] is .Cell) { return false }
-    let .Some(get) = v_lent_get(s, k) else { return false }
-    let .Some(base) = s.vals.get_view(get.place.to_u64()) else { return false }
-    let .Place { local, path } = base.shape else { return false }
-    let origin = v_origin(s, k)
-    if origin.id >= env.d.exprs.len() || !(env.d.exprs[origin.id] is .Index) { return false }
-    let (root, alias_viewed) = match v_resolve_alias(s, local) {
-        .Direct => (local, false)
-        .Local { root } => (root, false)
-        .ThroughView { root } => (root, true)
-        .Unresolved => return false
+    loop (cur: u32 = k, steps: u64 = 0, indexed: bool = false, viewed: bool = false) {
+        if steps >= s.vals.len() || cur.to_u64() >= s.vals.len() { break false }
+        match s.vals[cur.to_u64()].shape {
+            .Project { base, path } => continue(base, steps + 1, indexed, viewed || path.len() == 0 || v_path_views(s, path))
+            .Use { place, access: .View, copy: false } => continue(place, steps + 1, indexed, viewed)
+            .Get => {
+                let origin = v_origin(s, cur)
+                if origin.id >= env.d.exprs.len() || !(env.d.exprs[origin.id] is .Index) { break false }
+                let .Some(get) = v_lent_get(s, cur) else { break false }
+                continue(get.place, steps + 1, true, viewed)
+            }
+            .Place { local, path } => {
+                if !indexed { break false }
+                let (root, alias_viewed) = match v_resolve_alias(s, local) {
+                    .Direct => (local, false)
+                    .Local { root } => (root, false)
+                    .ThroughView { root } => (root, true)
+                    .Unresolved => break false
+                }
+                let li = local.to_u64()
+                let ri = root.to_u64()
+                if li >= s.b.g.locals.rows.len() || ri >= s.b.g.locals.rows.len() { break false }
+                if row is .AtomicLoad { break true }
+                break !viewed && !alias_viewed && !v_path_views(s, path)
+                    && v_view_elem(s, s.b.g.locals.rows[li].ty) is .None
+                    && v_view_elem(s, s.b.g.locals.rows[ri].ty) is .None
+            }
+            _ => break false
+        }
     }
-    let li = local.to_u64()
-    let ri = root.to_u64()
-    if li >= s.b.g.locals.rows.len() || ri >= s.b.g.locals.rows.len() { return false }
-    if row is .AtomicLoad { return true }
-    if alias_viewed { return false }
-    if v_view_elem(s, s.b.g.locals.rows[li].ty) is .Some { return false }
-    if v_view_elem(s, s.b.g.locals.rows[ri].ty) is .Some { return false }
+}
+
+/// Whether a step of `path` lands on a `view`.
+priv fn v_path_views(s: State, path: Vec<VStep>) -> bool {
     for st in path {
         let st_ty = match st {
             .Field { ty, .. } | .VariantField { ty, .. }
             | .Index { ty, .. } | .UnionField { ty, .. } => ty
         }
-        if v_view_elem(s, st_ty) is .Some { return false }
+        if v_view_elem(s, st_ty) is .Some { return true }
     }
-    true
+    false
+}
+
+/// Holds the slice a call returned in a local when `arg` is an element of it or a part of one, as
+/// `let c = cells(xs)` does by hand: an atomic operation needs a place to reach the cell through.
+/// It's filled where `v_operands` forms the operand, ahead of the code of later ones.
+priv fn v_hold_cells(env: Env, mut s: State, arg: CArg) fails { blood.Unsupported } {
+    let cur = arg.value
+    for _ in 0..s.vals.len() {
+        let (base, path): (u32, Option<Vec<VStep>>) = match s.vals[cur.to_u64()].shape {
+            .Project { base, path } => (base, .Some(path.clone()))
+            .Use { place, access: .View, copy: false } => (place, .None)
+            .Get { buffer, .. } => (buffer, .None)
+            _ => return
+        }
+        let ty = v_ty(s, base)
+        if path is .Some(path) && s.vals[base.to_u64()].shape is .Temp && s.b.g.types.nodes[blood.Ordinal.index(ty)] is .Slice {
+            let local = new_view_local(mut s, ty)
+            let saved = s.b.at
+            if arg.gap is .Some((entry, _)) { s.b.at = .Some(entry) }
+            let bound = v_bind(env, mut s, local, base)?
+            s.b.at = saved
+            if bound {
+                let held = v_new(mut s, .Place { local, path: [] }, ty, v_origin(s, base))
+                s.vals[cur.to_u64()].shape = .Project { base: held, path }
+            }
+            return
+        }
+        cur = base
+    }
 }
 
 priv fn v_intrinsic_operands(env: Env, mut s: State, row: blood.intrinsics.IntrinsicId, args: Vec<CArg>) -> Option<Vec<VArg>> fails { blood.Unsupported } {
     let first = v_first(s, args)
-    let read_place = v_reads_place(row)
-        || (args.len() > 0 && v_indexed_cell(env, s, row, args[0].value))
+    let types = blood.intrinsics.row_at(row).types
+    let on_cell = args.len() > 0 && types.len() > 0 && types[0] is .Cell
+    if on_cell { v_hold_cells(env, mut s, args[0])? }
+    let read_place = v_reads_place(row) || (on_cell && v_indexed_cell(env, s, row, args[0].value))
     let passed: Vec<CArg> = Vec.with_capacity(args.len())
     for i in 0..args.len() {
         let a = args[i]
