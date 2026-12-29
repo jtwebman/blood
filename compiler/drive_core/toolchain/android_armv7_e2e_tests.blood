@@ -1,0 +1,132 @@
+/// NDK-gated end-to-end test for `--emit cdylib --target android-armv7`.
+///
+/// Links a package whose exports pass a C record by value in both directions, allocate, trap and
+/// call Bionic's `mmap` through the package's own `extern`, then reads the ELF32 image: its class,
+/// machine and exports, and that every C library name in it is Bionic's, never one Blood defines.
+/// Also checks the two compile-time refusals: a record no register pair can align, and a C library
+/// function declared at 64-bit widths.
+namespace blood.drive;
+
+priv const A7_EM_ARM: u16 = 40
+priv const A7_SYM_BYTES: u64 = 16
+
+priv struct A7Syms { defined: Set<str>, undefined: Set<str> }
+
+priv const A7_LIB: str = """
+namespace armv7_smoke;
+
+@repr(C) @derive(Copy)
+pub struct Pair { wide: i64, scale: f32 }
+
+extern service C {
+    fn pair_twice(move p: Pair) -> Pair = "armv7_c_pair_twice"
+    fn mmap(at: u32, len: u32, prot: i32, flags: i32, fd: i32, offset: i32) -> u32 = "mmap"
+}
+
+@export("armv7_pair")
+pub fn pair(move p: Pair) -> Pair { provide { C } { C.pair_twice(p) } }
+
+@export("armv7_sum")
+pub fn sum(n: u32) -> u32 {
+    let xs: Vec<u32> = [i for i in 0..n]
+    let total: u32 = 0
+    for x in xs { total += x }
+    total
+}
+
+@export("armv7_page")
+pub fn page() -> u32 { provide { C } { C.mmap(0, 4096, 3, 34, -1, 0) } }
+
+"""
+
+priv const A7_C: str = "#include <stdint.h>\ntypedef struct { int64_t wide; float scale; } Pair;\nPair armv7_c_pair_twice(Pair p) { p.wide *= 2; p.scale *= 2; return p; }\n"
+
+priv fn a7_write_pkg(dir: str, std_mounted: bool, lib: str) needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.mkdir_all("$dir/src")?
+    hot_build_write(
+        "$dir/workspace.blood",
+        if std_mounted { "Workspace { members: [\".\"] }\n" } else { "Workspace { members: [\".\", \"std\"] }\n" },
+    )?
+    hot_build_write("$dir/package.blood", "Package {\n    name: \"armv7_smoke\"\n    src: \"src\"\n    ffi: Ffi { symbols: [\"armv7_*\", \"mmap\"], common: Link { c_sources: [\"src/pair.c\"] } }\n}\n")?
+    hot_build_write("$dir/src/pair.c", A7_C)?
+    hot_build_write("$dir/src/lib.blood", lib)?
+}
+
+/// The named symbols of an ELF32 little-endian image's `.dynsym`, by whether the image defines them.
+priv fn a7_dynsyms(bytes: [u8]) -> Option<A7Syms> {
+    let shoff = binfmt.u32_le(bytes, 32)?.to_u64()
+    let shentsize = binfmt.u16_le(bytes, 46)?.to_u64()
+    let shnum = binfmt.u16_le(bytes, 48)?.to_u64()
+    let syms = A7Syms { defined: Set.new<str>(), undefined: Set.new<str>() }
+    for i in 0..shnum {
+        let sh = shoff + i * shentsize
+        if binfmt.u32_le(bytes, sh + 4)? != binfmt.SHT_DYNSYM { continue }
+        let table = binfmt.u32_le(bytes, sh + 16)?.to_u64()
+        let size = binfmt.u32_le(bytes, sh + 20)?.to_u64()
+        let names = shoff + binfmt.u32_le(bytes, sh + 24)?.to_u64() * shentsize
+        let strtab = binfmt.u32_le(bytes, names + 16)?.to_u64()
+        let strsz = binfmt.u32_le(bytes, names + 20)?.to_u64()
+        for k in 1..size / A7_SYM_BYTES {
+            let sym = table + k * A7_SYM_BYTES
+            let name_off = binfmt.u32_le(bytes, sym)?.to_u64()
+            if name_off >= strsz { return .None }
+            let name = binfmt.cstr(bytes, strtab + name_off, strsz - name_off)?
+            let _ = if binfmt.u16_le(bytes, sym + 14)? == 0 { syms.undefined.insert(name) } else { syms.defined.insert(name) }
+        }
+    }
+    .Some(syms)
+}
+
+test "live android-armv7 cdylib: release and dev build ELF32 ARM shared libraries that define no C library name" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        if blood.drive_core.env_text("BLOOD_CC") != "" || blood.drive_core.android_ndk_clang() is Option.None { return }
+        let dir = build_scratch()?
+        defer { std.os.remove_all(dir) ?? () }
+        let (std_lib, std_id, std_mounted) = drive_stage_std(dir)?
+        a7_write_pkg(dir, std_mounted, A7_LIB)?
+        for dev in [false, true] {
+            let out = "$dir/libarmv7_smoke_$dev.so"
+            k2_build_expect_ok_std(
+                dir,
+                "$dir/db",
+                Command.Build { entry: "armv7_smoke", out: out.clone(), target: "android-armv7", dev, kind: blood.drive_core.LinkKind.CDylib },
+                mut std_lib,
+                std_id,
+            )?
+            let raw = std.sys.Fs.read(out)?
+            let bytes = raw.view_of()
+            assert bytes[0..6] == b"\x7fELF\x01\x01"
+            assert binfmt.u16_le(bytes, 16) == .Some(binfmt.ET_DYN)
+            assert binfmt.u16_le(bytes, 18) == .Some(A7_EM_ARM)
+            let .Some(syms) = a7_dynsyms(bytes) else { assert false; return }
+            for name in ["armv7_pair", "armv7_sum", "armv7_page", "blood_thread_enter", "blood_last_trap_code"] {
+                assert syms.defined.contains(name)
+            }
+            for name in ["mmap", "malloc", "free", "pthread_key_create"] { assert syms.undefined.contains(name) }
+            for name in ["mmap", "malloc", "free", "realloc", "memcpy", "memset", "strlen", "write", "pthread_create", "pthread_self", "__errno_location"] {
+                assert !syms.defined.contains(name)
+            }
+            assert !syms.undefined.contains("__errno_location")
+        }
+    }
+}
+
+test "android-armv7 refuses a C signature it would pass wrongly" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        if blood.drive_core.env_text("BLOOD_CC") != "" || blood.drive_core.android_ndk_clang() is Option.None { return }
+        for (lib, want) in [
+            ("@repr(C) @derive(Copy)\npub struct Quad { @align(16) x: f32 }\n@export(\"armv7_x\")\npub fn x(move q: Quad) -> f32 { q.x }\n", "pass a pointer to it"),
+            ("extern service C { fn mmap(at: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = \"mmap\" }\n@export(\"armv7_x\")\npub fn x() -> u64 { provide { C } { C.mmap(0, 4096, 3, 34, -1, 0) } }\n", "`mmap` is declared for 64-bit targets"),
+        ] {
+            let dir = build_scratch()?
+            defer { std.os.remove_all(dir) ?? () }
+            let (std_lib, std_id, std_mounted) = drive_stage_std(dir)?
+            a7_write_pkg(dir, std_mounted, "namespace armv7_smoke;\n\n$lib")?
+            blood.dev_x64.enable_test_host_override()
+            let cmd = Command.Build { entry: "armv7_smoke", out: "$dir/libx.so", target: "android-armv7", dev: false, kind: blood.drive_core.LinkKind.CDylib }
+            let rep = tgt_run_with_std(tgt_inv("$dir/db", cmd), dir, mut std_lib, std_id)?
+            assert rep.code != 0
+            assert rep.text.contains(want)
+        }
+    }
+}
