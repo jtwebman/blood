@@ -2011,8 +2011,9 @@ test "plain-bits wants drop every demand once a sibling rules the type out" {
 
     // A branch past the depth cap blocks exactly where `sn_type_is_plain_bits` refuses it.
     let deep: Vec<blood.TyNode> = [ls_u64(), sn_pb_named(0, [])]
-    for k in 0u64..63u64 { deep.push(blood.TyNode.Array { len: 1, elem: blood.Ordinal.of(if k == 0 { 0 } else { k + 1 }) }) }
-    for (leaf_depth, fits) in [(63u64, true), (64u64, false)] {
+    let below_limit = blood.own.MAX_TYPE_DEPTH.to_u64() - 1
+    for k in 0u64..below_limit { deep.push(blood.TyNode.Array { len: 1, elem: blood.Ordinal.of(if k == 0 { 0 } else { k + 1 }) }) }
+    for (leaf_depth, fits) in [(below_limit, true), (below_limit + 1, false)] {
         let at = deep.len()
         deep.push(blood.TyNode.Tuple { items: [blood.Ordinal.of(0), blood.Ordinal.of(leaf_depth)] })
         deep.push(blood.TyNode.Tuple { items: [blood.Ordinal.of(1), blood.Ordinal.of(leaf_depth)] })

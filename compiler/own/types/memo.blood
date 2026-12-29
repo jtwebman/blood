@@ -555,7 +555,7 @@ priv enum OpenKindKey {
 /// graphs whose back-edges target distinct sibling wrappers (so branch pops must evict
 /// `OpenKindCache`), failing closed with `Feature.Budget` rather than hanging or masking an
 /// unresolved walk behind another refusal.
-priv const MAX_KIND_WALK_STEPS: u64 = 1_048_576u64
+pub const MAX_KIND_WALK_STEPS: u64 = 1_048_576u64
 
 /// Non-crossing `TypeQ` queries whose cycle edge returns below `stop` reuse the call-local
 /// `OpenKindCache` and `MAX_KIND_WALK_STEPS` budget (`OwnsNonText`, `ImplicitCopy`, and `Packet`
