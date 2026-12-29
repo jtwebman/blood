@@ -2626,7 +2626,7 @@ priv fn own_inout_copy_reg(m: compiler.BirModule, f: compiler.BirFunction, memo:
 /// Union stored loans from callee/argument inputs (including `Inout` args' own leaves and
 /// mutated stack-closure captures) into every borrow-bearing leaf mutated by a call, before
 /// death lists expire dead sibling leaves or arguments. An argument the callee keeps nothing of
-/// (`BirCallMut.transient`) hands on none of its loans. Direct place loans of `ByPlace` args
+/// (`BirCallMut.transient`) hands on none of its loans, nor does a `mut` one that's `apart`. Direct place loans of `ByPlace` args
 /// are omitted (matching `origin/main` whole-slot parity; `BirFunction` carries no call-escape
 /// table, so inter-procedural `ByPlace` -> `Inout` escapes are enforced via `sig.escapes` in
 /// `compiler/own`). Adding direct `ByPlace` loans here without `sig.escapes` would falsely
@@ -3527,7 +3527,9 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                         let midx = own_call_muts_idx(f.call_muts, callee).to_u64()
                         let transient: [u32] = if midx < f.call_muts.len() { f.call_muts[midx].transient } else { [] }
                         let unlent: [u32] = if midx < f.call_muts.len() { f.call_muts[midx].unlent } else { [] }
-                        own_call_inout_loans(m, f, om.abi, mut om.can_lend, bt, has_handle, true, lay, om.leaf_types, pl, k, mut arena, rloans, mut sloans, mut root_loans, [], args, transient)
+                        let silent: Vec<u32> = transient.to_vec()
+                        if midx < f.call_muts.len() { for a in f.call_muts[midx].apart { silent.push(a) } }
+                        own_call_inout_loans(m, f, om.abi, mut om.can_lend, bt, has_handle, true, lay, om.leaf_types, pl, k, mut arena, rloans, mut sloans, mut root_loans, [], args, silent)
                         if dst.to_u64() < nr && own_ty_borrows(bt, f.reg_types[dst.to_u64()]) { own_call_input_loans(m, f, own, om.abi, mut om.can_lend, cap0, has_handle, true, lay, om.leaf_types, mut arena, mut rloans, sloans, dst, [], args, hidden, if precise_copy { .SeparateBacking } else { .Broad }, transient, unlent) }
                     }
                     compiler.BirOp.CCall { dst, args, .. } => {

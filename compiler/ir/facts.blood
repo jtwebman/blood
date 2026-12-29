@@ -277,6 +277,10 @@ pub struct Facts {
     /// Direct-call args that the callee copies nothing of and that neither its result nor a failure
     /// borrows from. Text that was stored in a `mut` one may still leave.
     unlent_args: Vec<blood.cfg.ArgAt> = []
+    /// Call `mut` args of which no borrow that they hold reaches another argument: no `escapes` row
+    /// names them, and there's no lent text in them that may go on (`FlowResult.handed_text`). Text
+    /// that's copied out of them borrows nothing.
+    apart_args: Vec<blood.cfg.ArgAt> = []
     complete: bool = false
 }
 
