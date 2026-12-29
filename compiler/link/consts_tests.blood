@@ -178,6 +178,7 @@ priv fn assert_const_array_limit(
 }
 
 test "const_value caches subtree depth span identically in forward and reverse DAG order" {
+    let last = MAX_TYPE_DEPTH - 1
     let list_ty: u32 = 0u32
     let buf_ty: u32 = 1u32
     let outer_fwd_ty: u32 = 3u32
@@ -200,21 +201,21 @@ test "const_value caches subtree depth span identically in forward and reverse D
     }]
     let list_nodes: Vec<compiler.BirConstNode> = []
     list_nodes.push(compiler.BirConstNode.Enum { def: 0u32, variant: "Nil", fields: [] })
-    for k in 0u32..64u32 {
+    for k in 0u32..MAX_TYPE_DEPTH {
         list_nodes.push(compiler.BirConstNode.Enum { def: 0u32, variant: "Cons", fields: [compiler.BirConstField { name: "next", value: k }] })
     }
     let list_refs: Vec<Option<u32>> = [Option.Some(0u32)]
     let plain = ConstInput { nodes: list_nodes.clone(), refs: list_refs.clone() }
-    assert const_value_accepts(plain, 63u32, list_ty, m)
-    assert const_value_refuses_pool(plain, 64u32, list_ty, m)
+    assert const_value_accepts(plain, last, list_ty, m)
+    assert const_value_refuses_pool(plain, MAX_TYPE_DEPTH, list_ty, m)
 
-    let list_items: Vec<u32> = [k for k in 0u32..64u32]
+    let list_items: Vec<u32> = [k for k in 0u32..MAX_TYPE_DEPTH]
     assert_const_array_limit(list_nodes, list_items, buf_ty, m)
 
     let tuple_nodes = list_nodes.clone()
-    let inner_tuple = baked_buf_push(mut tuple_nodes, .Tuple { items: [62u32, 62u32] })
-    let outer_fwd = baked_buf_push(mut tuple_nodes, .Tuple { items: [62u32, inner_tuple] })
-    let outer_rev = baked_buf_push(mut tuple_nodes, .Tuple { items: [inner_tuple, 62u32] })
+    let inner_tuple = baked_buf_push(mut tuple_nodes, .Tuple { items: [last - 1, last - 1] })
+    let outer_fwd = baked_buf_push(mut tuple_nodes, .Tuple { items: [last - 1, inner_tuple] })
+    let outer_rev = baked_buf_push(mut tuple_nodes, .Tuple { items: [inner_tuple, last - 1] })
     let tuple_input = ConstInput { nodes: tuple_nodes.clone(), refs: list_refs.clone() }
     assert const_value_refuses_pool(tuple_input, outer_fwd, outer_fwd_ty, m)
     assert const_value_refuses_pool(tuple_input, outer_rev, outer_rev_ty, m)
@@ -226,7 +227,7 @@ test "const_value caches subtree depth span identically in forward and reverse D
     let bad_fwd_ty = abi_push_ty(mut m, .Tuple { items: [2u32, two_ty] })
     let bad_rev_ty = abi_push_ty(mut m, .Tuple { items: [two_ty, 2u32] })
     let mem_nodes = tuple_nodes.clone()
-    let inner_ok = baked_buf_push(mut mem_nodes, .Tuple { items: [60u32, 60u32] })
+    let inner_ok = baked_buf_push(mut mem_nodes, .Tuple { items: [last - 3, last - 3] })
     let one_ok = baked_buf_push(mut mem_nodes, .Tuple { items: [inner_ok] })
     let two_ok = baked_buf_push(mut mem_nodes, .Tuple { items: [one_ok] })
     let ok_fwd = baked_buf_push(mut mem_nodes, .Tuple { items: [inner_ok, one_ok] })
@@ -234,7 +235,7 @@ test "const_value caches subtree depth span identically in forward and reverse D
     let bad_fwd = baked_buf_push(mut mem_nodes, .Tuple { items: [inner_ok, two_ok] })
     let bad_rev = baked_buf_push(mut mem_nodes, .Tuple { items: [two_ok, inner_ok] })
     let mem_input = ConstInput { nodes: mem_nodes, refs: list_refs.clone() }
-    // inner_ok has span 61: reused at depth 2 it sits within 63, reused at depth 3 it reaches 64.
+    // inner_ok fits exactly when reused at depth 2, and reaches the limit when reused at depth 3.
     assert const_value_accepts(mem_input, ok_fwd, ok_fwd_ty, m)
     assert const_value_accepts(mem_input, ok_rev, ok_rev_ty, m)
     assert const_value_refuses_pool(mem_input, bad_fwd, bad_fwd_ty, m)
@@ -250,15 +251,16 @@ test "const_value caches subtree depth span identically in forward and reverse D
         fields: [compiler.BirField { name: "xs", ty: 1u32 }],
         field_ranges: [],
     }]
+    let pairs = MAX_TYPE_DEPTH / 2
     let snodes: Vec<compiler.BirConstNode> = []
     snodes.push(compiler.BirConstNode.Array { items: [] })
     snodes.push(compiler.BirConstNode.Struct { def: 0u32, fields: [compiler.BirConstField { name: "xs", value: 0u32 }] })
-    for k in 1u32..32u32 {
+    for k in 1u32..pairs {
         let prev = 2u32 * k - 1u32
         let arr_id = baked_buf_push(mut snodes, .Array { items: [prev] })
         snodes.push(compiler.BirConstNode.Struct { def: 0u32, fields: [compiler.BirConstField { name: "xs", value: arr_id }] })
     }
-    let struct_items: Vec<u32> = [2u32 * k + 1u32 for k in 0u32..32u32]
+    let struct_items: Vec<u32> = [2u32 * k + 1u32 for k in 0u32..pairs]
     assert_const_array_limit(snodes, struct_items, buf_ty, sm)
 
     let dm = compiler.empty_module()
@@ -273,10 +275,10 @@ test "const_value caches subtree depth span identically in forward and reverse D
         compiler.BirConstNode.Array { items: [0u32] },
     ]
     let dinp = ConstInput { nodes: dn, refs: [] }
-    assert const_value_at_accepts(dinp, 1u32, 1u32, dm, 63u32)
-    assert !const_value_at_accepts(dinp, 1u32, 1u32, dm, 64u32)
-    assert const_value_at_accepts(dinp, 2u32, 1u32, dm, 62u32)
-    assert !const_value_at_accepts(dinp, 2u32, 1u32, dm, 63u32)
-    assert const_value_at_accepts(dinp, 2u32, 2u32, dm, 63u32)
-    assert !const_value_at_accepts(dinp, 2u32, 2u32, dm, 64u32)
+    assert const_value_at_accepts(dinp, 1u32, 1u32, dm, last)
+    assert !const_value_at_accepts(dinp, 1u32, 1u32, dm, MAX_TYPE_DEPTH)
+    assert const_value_at_accepts(dinp, 2u32, 1u32, dm, last - 1)
+    assert !const_value_at_accepts(dinp, 2u32, 1u32, dm, last)
+    assert const_value_at_accepts(dinp, 2u32, 2u32, dm, last)
+    assert !const_value_at_accepts(dinp, 2u32, 2u32, dm, MAX_TYPE_DEPTH)
 }
