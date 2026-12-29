@@ -196,7 +196,7 @@ priv fn nominal_materialize_canonical(move key: CanonInstKey, id: blood.Hash, ro
 }
 
 /// Memo entry for [[nominal_field_keys_with]]: records subtree height so revisiting a shared DAG
-/// node at a greater depth keeps the `depth > 256` bound exact, and `Visiting` catches cycles.
+/// node at a greater depth keeps the `MAX_TYPE_DEPTH` bound exact, and `Visiting` catches cycles.
 @derive(Copy)
 priv enum FieldVisit {
     Visiting
@@ -233,7 +233,7 @@ priv fn nominal_field_keys_with(
     match state.visited.lookup(visit_key) {
         .Some(.Visiting) => fail link_stop(.GenericInConcrete)
         .Some(.Done { height }) => {
-            if depth > 256 || depth + height > 256 {
+            if depth > MAX_TYPE_DEPTH || depth + height > MAX_TYPE_DEPTH {
                 let stop: LinkStop = if state.is_generic { .NominalDepth } else { .GenericInConcrete }
                 fail link_stop(stop)
             }
@@ -241,7 +241,7 @@ priv fn nominal_field_keys_with(
         }
         .None => ()
     }
-    if depth > 256 {
+    if depth > MAX_TYPE_DEPTH {
         let stop: LinkStop = if state.is_generic { .NominalDepth } else { .GenericInConcrete }
         fail link_stop(stop)
     }
