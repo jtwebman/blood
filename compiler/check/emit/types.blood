@@ -80,7 +80,7 @@ priv fn emit_peel_views_to(types: blood.Types, env: blood.Sigs, got: blood.TyId,
 }
 
 /// Maximum type-nesting depth accepted by `unview_allowed`.
-priv const UNVIEW_MAX_DEPTH: u64 = 64
+priv const UNVIEW_MAX_DEPTH: u64 = blood.own.MAX_TYPE_DEPTH.to_u64()
 
 /// Steps `unview_allowed` walks before caching `true` outcomes, so small types never touch maps.
 priv const UNVIEW_INLINE_STEPS: u64 = 16
@@ -98,7 +98,7 @@ priv const UNVIEW_MEMO_CAP: u64 = 4096
 
 @derive(Copy)
 priv struct UnviewMemoVal {
-    height: u8
+    height: u16
     /// Saturating evictable recomputation cost (counting `gen_pool` hits by stored `work`, and
     /// pinned `nom_ok`/`mono_ok`/`local_ok` hits as `1` since they are never evicted).
     work: u64
@@ -113,18 +113,18 @@ priv struct UnviewFrame {
     /// Cached slot index in `gen_pool` for the current `gen_epoch` (`generic` frames only).
     gen_slot: Option<u64> = Option.None
     /// True-only memo for non-leaf nodes in this active generic frame (`ty_idx` -> relative height).
-    local_ok: Map<u64, u8> = Map.new()
+    local_ok: Map<u64, u16> = Map.new()
 }
 
 /// One generic type argument traced through enclosing `Param` substitutions to its first non-`Param`
 /// site (or root/malformed stop), preserving the exact substitution hop count (saturated at
-/// `UNVIEW_MAX_DEPTH`, since unread args are never rejected and read args at `>= 64` always fail).
+/// `UNVIEW_MAX_DEPTH`, since unread args are never rejected and read args at that depth always fail).
 @derive(Copy, Eq, std.Hash)
 priv struct UnviewArg {
     is_gen: bool
     frame_id: u64
     ty_idx: u64
-    hops: u8
+    hops: u16
 }
 
 @derive(Eq, std.Hash)
@@ -155,9 +155,9 @@ priv struct UnviewWalk {
     peak: u64 = 0
     work: u64 = 0
     /// True-only memo for non-generic nominals (`0` for `own`, `r + 1` for row `r`), storing relative height.
-    nom_ok: Map<u64, u8> = Map.new()
+    nom_ok: Map<u64, u16> = Map.new()
     /// True-only memo for root (`frame_id == 0`) and non-generic nominal frames (`1` for `own`, `r + 2` for row `r`), storing relative height.
-    mono_ok: Map<UnviewNodeKey, u8> = Map.new()
+    mono_ok: Map<UnviewNodeKey, u16> = Map.new()
     /// Generic frame slots (completed nominals plus referenced enclosing generic frames), capped at `UNVIEW_MEMO_CAP`.
     gen_pool: Vec<UnviewGenSlot> = []
     gen_frame_ids: Map<UnviewFrameKey, u64> = Map.new()
@@ -192,7 +192,7 @@ priv fn unview_check_hit(mut w: UnviewWalk, depth: u64, v: UnviewMemoVal) -> boo
     true
 }
 
-priv fn unview_check_pinned_hit(mut w: UnviewWalk, depth: u64, h: u8) -> bool {
+priv fn unview_check_pinned_hit(mut w: UnviewWalk, depth: u64, h: u16) -> bool {
     if !unview_check_height(mut w, depth, h.to_u64()) { return false }
     w.work = unview_sat_add(w.work, 1)
     true
@@ -216,7 +216,7 @@ priv fn unview_work_bucket(work: u64) -> u64 {
 /// Fills up to `limit` retained slots in `keep` by round-robin across non-empty `log2(work)`
 /// buckets (highest bucket first, each already sorted most-recently-used first), skipping slots
 /// older than `max_age` prune epochs and preserving transitive generic ancestor closure.
-priv fn unview_prune_band(pool: Vec<UnviewGenSlot>, fid_slot: Map<u64, u64>, all_buckets: Vec<Vec<(u64, u64, u8, u64)>>, cur_epoch: u64, max_age: u64, limit: u64, mut keep: Vec<bool>, start_kept: u64) -> u64 {
+priv fn unview_prune_band(pool: Vec<UnviewGenSlot>, fid_slot: Map<u64, u64>, all_buckets: Vec<Vec<(u64, u64, u16, u64)>>, cur_epoch: u64, max_age: u64, limit: u64, mut keep: Vec<bool>, start_kept: u64) -> u64 {
     let kept_count = start_kept
     if kept_count >= limit { return kept_count }
     let active: Vec<Vec<u64>> = []
@@ -277,7 +277,7 @@ priv fn unview_prune_band(pool: Vec<UnviewGenSlot>, fid_slot: Map<u64, u64>, all
 priv fn unview_prune_gen_memo(mut w: UnviewWalk) {
     let n = w.gen_pool.len()
     let keep_cap: u64 = UNVIEW_MEMO_CAP / 2
-    let buckets: Vec<Vec<(u64, u64, u8, u64)>> = Vec.with_capacity(65)
+    let buckets: Vec<Vec<(u64, u64, u16, u64)>> = Vec.with_capacity(65)
     for _ in 0u64..65u64 { buckets.push([]) }
     for i in 0..n {
         if w.gen_pool[i].val is Option.Some(v) {
@@ -287,7 +287,7 @@ priv fn unview_prune_gen_memo(mut w: UnviewWalk) {
     }
     for b in 0u64..65u64 {
         if buckets[b].len() <= 1 { continue }
-        buckets[b].sort_by(|a: (u64, u64, u8, u64), c: (u64, u64, u8, u64)| -> Ordering {
+        buckets[b].sort_by(|a: (u64, u64, u16, u64), c: (u64, u64, u16, u64)| -> Ordering {
             let (_, au, ah, af) = a
             let (_, cu, ch, cf) = c
             if au != cu { if au > cu { Ordering.Less } else { Ordering.Greater } }
@@ -404,7 +404,7 @@ priv fn unview_gen_frame_slot(types: blood.Types, sigs: blood.Sigs, own: Option<
                 unview_mono_frame_id(w.frames, cur_fi)
             }
             if w.gen_epoch != start_epoch { ok = false; break }
-            resolved.push(UnviewArg { is_gen, frame_id: fid, ty_idx: blood.Ordinal.index(cur_ty), hops: hops.to_u8() })
+            resolved.push(UnviewArg { is_gen, frame_id: fid, ty_idx: blood.Ordinal.index(cur_ty), hops: hops.to_u16() })
         }
         if !ok {
             if allow_insert && w.gen_epoch != start_epoch { continue }
@@ -559,7 +559,7 @@ priv fn unview_nominal_ok(types: blood.Types, sigs: blood.Sigs, own: Option<bloo
     if saved > w.peak { w.peak = saved }
     w.work = unview_sat_add(saved_work, sub_work)
     if w.steps > UNVIEW_INLINE_STEPS {
-        let h = (sub_peak - depth).to_u8()
+        let h = (sub_peak - depth).to_u16()
         if track {
             w.nom_ok.insert(key, h)
         } else if unview_gen_frame_slot(types, sigs, own, mut w, next_fi, true) is Option.Some(si) {
@@ -613,7 +613,7 @@ priv fn unview_bits_node(types: blood.Types, sigs: blood.Sigs, own: Option<blood
     }
     let is_gen = w.frames[fi].generic
     if w.steps > UNVIEW_INLINE_STEPS {
-        let hit: Option<u8> = if is_gen {
+        let hit: Option<u16> = if is_gen {
             if !w.frames[fi].local_ok.is_empty() { w.frames[fi].local_ok.get_cloned(idx) } else { Option.None }
         } else if !w.mono_ok.is_empty() {
             w.mono_ok.get_cloned(UnviewNodeKey { frame_id: unview_mono_frame_id(w.frames, fi), ty_idx: idx })
@@ -634,7 +634,7 @@ priv fn unview_bits_node(types: blood.Types, sigs: blood.Sigs, own: Option<blood
     if saved > w.peak { w.peak = saved }
     w.work = unview_sat_add(saved_work, sub_work)
     if w.steps > UNVIEW_INLINE_STEPS {
-        let h = (sub_peak - depth).to_u8()
+        let h = (sub_peak - depth).to_u16()
         if is_gen {
             w.frames[fi].local_ok.insert(idx, h)
         } else {
