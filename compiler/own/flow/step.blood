@@ -200,10 +200,9 @@ priv fn flow_copy_taint_into(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable,
 @derive(Copy, Eq)
 priv enum TextTaken {
     All
-    /// Only what a callee can move out of it without copying it (`flow_keep_movable`).
-    Movable
-    /// Of that, not what a caller of this body has stored in its own `mut` argument: every caller
-    /// takes such text for one that may leave, without being told.
+    /// Only what a callee can move out of it without copying it (`flow_keep_movable`), and not what
+    /// a caller of this body has stored in its own `mut` argument: every caller takes such text for
+    /// one that may leave, without being told.
     StoredHere
 }
 /// The `CopiedStrParam` loans of every parameter whose text `taken` lets out of `path`.
@@ -212,8 +211,10 @@ priv fn flow_copy_taint_bits(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable,
     let source = flow_path_words(d, cur.origins, path, true)
     let inherited = flow_inherited_words(d, cur.origins, path)
     live_or(mut source, 0, inherited, 0, source.len())
-    if taken != .All { flow_keep_movable(loans, mut source) }
-    if taken == .StoredHere { flow_drop_own_mut(g, loans, mut source) }
+    if taken == .StoredHere {
+        flow_keep_movable(loans, mut source)
+        flow_drop_own_mut(g, loans, mut source)
+    }
     if !source.any(|x| x != 0) { return source }
     if cur.discover {
         let n = loans.metas.len()
@@ -253,8 +254,10 @@ priv fn flow_keep_movable(loans: LoanTable, mut words: Vec<u64>) {
         if !(meta.source is LoanSource.CopiedStrParam || meta.kind is blood.LoanKind.Mut) { own_clear(mut words, 0, li) }
     }
 }
-/// Drops the loans that a `mut` parameter of this body itself is.
+/// Drops the loans that a `mut` parameter of this body itself is. A closure's captures are formals
+/// too, but nobody who calls it knows them, so it has to say that it moves their text out.
 priv fn flow_drop_own_mut(g: blood.cfg.Cfg, loans: LoanTable, mut words: Vec<u64>) {
+    if g.header.self_formals is .Some { return () }
     for li in own_bits(words, loans.metas.len()) {
         if loans.metas[li].source is LoanSource.External { origin: blood.OriginSource.Storage { input, .. } } && input < g.header.param_count && g.locals.rows[input.to_u64()].binder is blood.Binder.Mut { own_clear(mut words, 0, li) }
     }
@@ -446,7 +449,7 @@ priv fn flow_call(g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult, loans: Loa
             }
             let is_lost = landings.is_empty() && (!sig.deterministic || opaque)
             if landings.is_empty() && !is_lost { continue }
-            let bits = flow_copy_taint_bits(g, d, loans, mut cur, path, if !movable_only { .All } else if is_lost { .StoredHere } else { .Movable })
+            let bits = flow_copy_taint_bits(g, d, loans, mut cur, path, if movable_only { .StoredHere } else { .All })
             for into in landings { flow_path_add_tree(d, mut cur.origins, into, bits) }
             if is_lost { flow_lose(mut cur.origins, bits) }
         }
