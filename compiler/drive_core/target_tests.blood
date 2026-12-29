@@ -1,5 +1,5 @@
 /// Tests for `target.blood`: projection parity with `compiler/codegen/target_profile.blood` across
-/// all eighteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
+/// all nineteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
 /// round-trips, negative parsing refusals, and platform-specific manifest native inputs.
 namespace blood.drive_core;
 
@@ -74,6 +74,7 @@ priv fn target_test_cases() -> Vec<TargetSpecCase> {
             triple: "arm64-apple-watchos10.4-simulator",
         },
         TargetSpecCase { target: ANDROID_ARM64, llvm_target: compiler.LlvmTarget.Aarch64Android, arch: compiler.TargetArch.Aarch64, os: compiler.TargetOsKind.Android, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Android, short: "android-arm64", triple: "aarch64-unknown-linux-android28" },
+        TargetSpecCase { target: ANDROID_ARMV7, llvm_target: compiler.LlvmTarget.Armv7Android, arch: compiler.TargetArch.Arm, os: compiler.TargetOsKind.Android, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Android, short: "android-armv7", triple: "armv7-unknown-linux-androideabi25" },
     ]
 }
 
@@ -142,6 +143,10 @@ test "every target's short name and canonical triple parse back to the same targ
     assert ANDROID_ARM64.triple() == "aarch64-unknown-linux-android28"
     assert ANDROID_ARM64.is_elf() && !ANDROID_ARM64.is_apple() && !ANDROID_ARM64.is_windows() && !ANDROID_ARM64.is_wasm() && !ANDROID_ARM64.is_musl()
     assert ANDROID_ARM64.is_android() && !LINUX_ARM64.is_android()
+    for spell in ["android-armv7", "armv7a-linux-androideabi", "armv7a-linux-androideabi25", "armv7-unknown-linux-androideabi25"] {
+        assert Target.parse(spell)? == ANDROID_ARMV7
+    }
+    assert ANDROID_ARMV7.is_elf() && ANDROID_ARMV7.is_android() && !ANDROID_ARMV7.is_wasm() && !ANDROID_ARMV7.is_linux()
 }
 
 @budget(max_heap_allocs: 0)
@@ -469,7 +474,7 @@ test "invalid names, bare architectures and unsupported combinations fail Target
     }
 }
 
-test "all twenty canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
+test "all twenty-one canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
     let a: Target = Target.parse("macos-arm64")?
     let b: Target = Target.parse("aarch64-apple-darwin")?
     assert a == b
@@ -481,7 +486,7 @@ test "all twenty canonical targets differ in equality, ordering, hash, Show, tri
     assert !(MACOS_ARM64 == MACOS_X64)
 
     let all = target_test_all_canonical()
-    assert all.len() == 20
+    assert all.len() == 21
     for i in 0..all.len() {
         let ti = all[i]
         assert Target.parse(ti.triple())? == ti

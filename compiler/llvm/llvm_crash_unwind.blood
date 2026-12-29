@@ -77,7 +77,9 @@ priv fn posix_crash_target_layout(target: LlvmTarget) -> Option<CrashTargetLayou
         LlvmTarget.X86_64Windows
         | LlvmTarget.Aarch64Windows
         | LlvmTarget.Wasm32Unknown
-        | LlvmTarget.Wasm32Wasi => .None
+        | LlvmTarget.Wasm32Wasi
+        // The crash writers read 64-bit `ucontext_t`, `stack_t` and ELF records.
+        | .Armv7Android => .None
     }
 }
 
@@ -98,7 +100,7 @@ pub fn crash_target_layout(target: LlvmTarget) -> CrashTargetLayout {
         .Some(layout) => layout
         .None => {
             let ret_sub: u64 = match target_profile(target).arch {
-                TargetArch.Aarch64 => 4
+                TargetArch.Aarch64 | .Arm => 4
                 TargetArch.X86_64 | TargetArch.Wasm32 => 1
             }
             CrashTargetLayout {
@@ -599,7 +601,7 @@ priv fn push_crash_handler(mut out: str, link: str, layout: CrashTargetLayout) {
 }
 
 /// Minimal WASM runtime unwind stubs: keeps `RT_SIGS` defined without POSIX `sigaltstack`/`sigaction`.
-priv fn push_wasm_crash_stubs(mut out: str, link: str) {
+priv fn push_crash_stubs(mut out: str, link: str) {
     out.push("define ${link}void @__blood_unwind_write(i32 %signo, i64 %addr, i64 %pc, i64 %fp, i64 %sp, i64 %leaf) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
     out.push("define ${link}void @__blood_crash_handler(i32 %signo, ptr %info, ptr %uc) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
     out.push("define ${link}void @__blood_rt_thread_init() cold noinline #0 {\nentry:\n  ret void\n}\n\n")
@@ -1275,14 +1277,14 @@ priv fn push_windows_crash_runtime(mut out: str, link: str, target: LlvmTarget, 
 }
 
 /// Emit the crash unwinder runtime into `rt.ll`: Windows SEH/`dbghelp.dll`/RVA unwinder,
-/// WebAssembly stubs, or POSIX `sigaltstack`/`sigaction`/FP unwinder.
+/// WebAssembly and 32-bit ARM stubs (Android's own `debuggerd` reports a crash there), or POSIX `sigaltstack`/`sigaction`/FP unwinder.
 pub fn push_crash_unwind_runtime(mut out: str, link: str, target: LlvmTarget, library: bool, mode: RtMode, image: CrashImage) {
     if target_is_windows(target) {
         push_windows_crash_runtime(mut out, link, target, library, mode)
         return
     }
-    if target_is_wasm(target) {
-        push_wasm_crash_stubs(mut out, link)
+    if target_is_wasm(target) || target is .Armv7Android {
+        push_crash_stubs(mut out, link)
         return
     }
     let layout = crash_target_layout(target)

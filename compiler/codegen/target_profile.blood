@@ -1,8 +1,8 @@
-/// Single source of truth for Blood's eighteen machine profiles.
+/// Single source of truth for Blood's nineteen machine profiles.
 ///
-/// `TargetSpec` closes Blood's twenty supported targets, and `TargetSpec.profile` projects every
+/// `TargetSpec` closes Blood's twenty-one supported targets, and `TargetSpec.profile` projects every
 /// `TargetProfile` using pure `Copy` enum fields (zero `str` fields, zero heap allocation).
-/// `TARGET_PROFILES` lists the eighteen machine profiles in canonical order; both `compiler` and
+/// `TARGET_PROFILES` lists the nineteen machine profiles in canonical order; both `compiler` and
 /// `blood.drive_core` project from here instead of repeating OS or triple switches.
 ///
 /// The ten Apple arm64 destinations (macOS, iOS, Mac Catalyst, tvOS, visionOS and watchOS, each
@@ -202,6 +202,7 @@ pub enum LlvmTarget {
     Aarch64Watchos,
     Aarch64WatchosSimulator,
     Aarch64Android,
+    Armv7Android,
 }
 
 /// The instruction set a target's emitted code runs on.
@@ -210,14 +211,17 @@ pub enum TargetArch {
     Aarch64,
     X86_64,
     Wasm32,
+    /// 32-bit ARMv7-A with VFPv3 and NEON.
+    Arm,
 }
 
-/// The canonical LLVM architecture token (`aarch64`, `x86_64`, `wasm32`).
+/// The canonical LLVM architecture token (`aarch64`, `x86_64`, `wasm32`, `arm`).
 pub fn TargetArch.llvm_name(a: TargetArch) -> str {
     match a {
         TargetArch.Aarch64 => "aarch64",
         TargetArch.X86_64 => "x86_64",
         TargetArch.Wasm32 => "wasm32",
+        TargetArch.Arm => "arm",
     }
 }
 
@@ -292,8 +296,8 @@ pub enum Endian {
 /// fieldless enum tags of those widths) in LLVM IR.
 ///
 /// Apple Darwin (every macOS and arm64 app row in `TARGET_PROFILES`), x86-64 System V
-/// (`X86_64Linux`), and WebAssembly (`Wasm32Unknown`, `Wasm32Wasi`) require `signext`/`zeroext`
-/// to 32 bits; standard AAPCS64 (`Aarch64Linux`, `Aarch64Android`, `Aarch64Windows`) and Win64
+/// (`X86_64Linux`), AAPCS32 (`Armv7Android`), and WebAssembly (`Wasm32Unknown`, `Wasm32Wasi`)
+/// require `signext`/`zeroext` to 32 bits; standard AAPCS64 (`Aarch64Linux`, `Aarch64Android`, `Aarch64Windows`) and Win64
 /// (`X86_64Windows`) leave upper register bits unspecified (`None`). On WebAssembly,
 /// `compiler/llvm/runtime/libc.blood` keeps `signext`/`zeroext` on outgoing values and leaves
 /// incoming values bare because hosts pass full `i32` values.
@@ -306,8 +310,8 @@ pub enum CNarrowIntExt {
 /// How a target's C ABI passes and returns `_Bool` (`i1`) in LLVM IR.
 ///
 /// Standard AAPCS64 (`Aarch64Linux`, `Aarch64Android`, `Aarch64Windows`) passes/returns bare `i1`
-/// with bits `8..31` unspecified (`None`); Darwin, x86-64 System V, Win64 (`X86_64Windows`), and
-/// WebAssembly emit `zeroext` (WebAssembly keeps `zeroext` outgoing and leaves incoming `i1` bare
+/// with bits `8..31` unspecified (`None`); Darwin, x86-64 System V, Win64 (`X86_64Windows`),
+/// AAPCS32 (`Armv7Android`), and WebAssembly emit `zeroext` (WebAssembly keeps `zeroext` outgoing and leaves incoming `i1` bare
 /// in `compiler/llvm/runtime/libc.blood`).
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub enum CBoolExt {
@@ -332,8 +336,8 @@ pub struct TargetProfile {
     endian: Endian,
 }
 
-/// All eighteen machine profiles in canonical order, projected from [[TargetSpec.profile]].
-pub const TARGET_PROFILES: [TargetProfile; 18] = [
+/// All nineteen machine profiles in canonical order, projected from [[TargetSpec.profile]].
+pub const TARGET_PROFILES: [TargetProfile; 19] = [
     target_profile(.Aarch64MacOs), target_profile(.X86_64MacOs),
     target_profile(.X86_64Linux), target_profile(.Aarch64Linux),
     target_profile(.X86_64Windows), target_profile(.Aarch64Windows),
@@ -343,6 +347,7 @@ pub const TARGET_PROFILES: [TargetProfile; 18] = [
     target_profile(.Aarch64TvosSimulator), target_profile(.Aarch64Xros),
     target_profile(.Aarch64XrosSimulator), target_profile(.Aarch64Watchos),
     target_profile(.Aarch64WatchosSimulator), target_profile(.Aarch64Android),
+    target_profile(.Armv7Android),
 ]
 
 /// The `TargetProfile` for `t`, projected via [[TargetSpec.profile]] with zero heap allocation.
@@ -372,6 +377,7 @@ priv fn target_names(t: LlvmTarget) -> (str, str) {
         LlvmTarget.Aarch64WatchosSimulator =>
             ("watchos-sim-arm64", "arm64-apple-watchos10.4-simulator"),
         LlvmTarget.Aarch64Android => ("android-arm64", "aarch64-unknown-linux-android28"),
+        LlvmTarget.Armv7Android => ("android-armv7", "armv7-unknown-linux-androideabi25"),
     }
 }
 
@@ -412,12 +418,15 @@ pub fn TargetProfile.test_bin_ext(p: TargetProfile) -> str {
 /// The `std.os.Os` / `@target(os = ...)` tag bit index: `0` Linux (including Android), `1` Darwin
 /// (macOS and every Apple app destination), `2` Windows, `3` WASM. Android shares the Linux tag
 /// (matching Apple's app platforms sharing the Darwin tag), so no new `Os` variant or mask bit is
-/// introduced. The match names every `TargetOsKind`, so a new OS states its tag instead of
-/// inheriting Darwin's.
+/// introduced. 32-bit Android takes the WASM tag instead: `std`'s Linux branches pass pointers and
+/// `size_t` as `u64`, which is the wrong C ABI there, while its WASM branches are written for
+/// 32-bit pointers and refuse the operating-system services they do not have. The match names
+/// every `TargetOsKind`, so a new OS states its tag instead of inheriting Darwin's.
 @budget(max_heap_allocs: 0)
 pub fn TargetProfile.os_tag(p: TargetProfile) -> u8 {
     match p.os {
-        .Linux | .Android => 0,
+        .Linux => 0,
+        .Android => match p.ptr_width { .B64 => 0, .B32 => 3 },
         .MacOs | .Ios | .IosSimulator | .MacCatalyst
         | .Tvos | .TvosSimulator | .VisionOs | .VisionOsSimulator
         | .WatchOs | .WatchOsSimulator => 1,
@@ -555,24 +564,28 @@ pub enum AppleApp {
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub enum DarwinTarget { MacOs(NativeArch), App(AppleApp) }
 
+/// Android CPU ABIs: `arm64-v8a` and the 32-bit `armeabi-v7a`.
+@derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
+pub enum AndroidArch { Arm64, Armv7 }
+
 /// 32-bit WebAssembly runtime environment.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub enum WasmEnv { Freestanding, WasiP1 }
 
 /// Closed, valid-by-construction compilation target.
-/// Exact cardinality: 2 macOS + 9 Apple app + 4 Linux + 2 Windows + 1 Android + 2 Wasm32 = 20.
+/// Exact cardinality: 2 macOS + 9 Apple app + 4 Linux + 2 Windows + 2 Android + 2 Wasm32 = 21.
 @derive(std.Eq, std.Ord, std.Show, bind.Pack, Copy)
 pub enum TargetSpec {
     Darwin(DarwinTarget),
     Linux { arch: NativeArch, libc: LinuxLibc },
     Windows(NativeArch),
-    Android,
+    Android(AndroidArch),
     Wasm32(WasmEnv),
 }
 
 impl std.Hash for TargetSpec {
     fn hash(s: TargetSpec) -> u64 {
-        // Hash the flat (llvm_target, env) pair so all 20 targets stay distinct.
+        // Hash the flat (llvm_target, env) pair so all 21 targets stay distinct.
         std.Hash.hash((s.llvm_target(), s.env()))
     }
 }
@@ -609,7 +622,8 @@ pub fn TargetSpec.from_llvm(t: LlvmTarget) -> TargetSpec {
         .Aarch64XrosSimulator => TargetSpec.apple_app(.VisionOs(.Simulator)),
         .Aarch64Watchos => TargetSpec.apple_app(.WatchOs(.Device)),
         .Aarch64WatchosSimulator => TargetSpec.apple_app(.WatchOs(.Simulator)),
-        .Aarch64Android => .Android,
+        .Aarch64Android => .Android(.Arm64),
+        .Armv7Android => .Android(.Armv7),
     }
 }
 
@@ -631,7 +645,8 @@ pub fn TargetSpec.llvm_target(s: TargetSpec) -> LlvmTarget {
         .Linux { arch: .Aarch64, .. } => .Aarch64Linux,
         .Windows(.X86_64) => .X86_64Windows,
         .Windows(.Aarch64) => .Aarch64Windows,
-        .Android => .Aarch64Android,
+        .Android(.Arm64) => .Aarch64Android,
+        .Android(.Armv7) => .Armv7Android,
         .Wasm32(.Freestanding) => .Wasm32Unknown,
         .Wasm32(.WasiP1) => .Wasm32Wasi,
     }
@@ -644,7 +659,8 @@ pub fn TargetSpec.arch(s: TargetSpec) -> TargetArch {
             .Aarch64 => .Aarch64,
             .X86_64 => .X86_64,
         },
-        .Darwin(.App) | .Android => .Aarch64,
+        .Darwin(.App) | .Android(.Arm64) => .Aarch64,
+        .Android(.Armv7) => .Arm,
         .Wasm32 => .Wasm32,
     }
 }
@@ -684,7 +700,8 @@ pub fn TargetSpec.env(s: TargetSpec) -> ParsedEnv {
 }
 
 /// The default Clang CPU or baseline-feature flag for `s`, or `None` when the toolchain's
-/// generic baseline applies (Apple device slices and Android `arm64-v8a`).
+/// generic baseline applies (Apple device slices and both Android ABIs; the NDK's
+/// `armeabi-v7a` baseline already has NEON).
 pub fn TargetSpec.default_cpu_flag(s: TargetSpec) -> Option<str> {
     match s {
         .Darwin(.MacOs(.X86_64)) | .Linux { arch: .X86_64, .. } | .Windows(.X86_64) =>
@@ -694,7 +711,7 @@ pub fn TargetSpec.default_cpu_flag(s: TargetSpec) -> Option<str> {
             if apple_os_runs_on_mac(apple_app_os(app)) { .Some("-mcpu=apple-m1") } else { .None },
         .Linux { arch: .Aarch64, .. } => .Some("-march=armv8.2-a+dotprod+lse"),
         .Windows(.Aarch64) => .Some("-march=armv8-a+lse+crypto"),
-        .Android => .None,
+        .Android(_) => .None,
         .Wasm32 => .Some("-msimd128"),
     }
 }
@@ -717,7 +734,7 @@ priv fn apple_app_os(app: AppleApp) -> TargetOsKind {
 /// The `TargetProfile` for `s`, projected directly with zero heap allocation.
 pub fn TargetSpec.profile(s: TargetSpec) -> TargetProfile {
     let arch = s.arch()
-    let ptr_width: PtrWidth = match arch { .Aarch64 | .X86_64 => .B64, .Wasm32 => .B32 }
+    let ptr_width: PtrWidth = match arch { .Aarch64 | .X86_64 => .B64, .Wasm32 | .Arm => .B32 }
     let (os, c_abi, c_narrow_int_ext, c_bool_ext, weak_strategy, blame_section): (
         TargetOsKind, CAbi, CNarrowIntExt, CBoolExt, WeakStrategy, BlameSection,
     ) = match s {
@@ -735,8 +752,10 @@ pub fn TargetSpec.profile(s: TargetSpec) -> TargetProfile {
             (.Windows, .Win64, .None, .ZeroExt, .CoffComdat, .Omitted),
         .Windows(.Aarch64) =>
             (.Windows, .Aapcs64, .None, .None, .CoffComdat, .Omitted),
-        .Android =>
+        .Android(.Arm64) =>
             (.Android, .Aapcs64, .None, .None, .ElfComdat, .DotBloodBlame),
+        .Android(.Armv7) =>
+            (.Android, .Aapcs32, .SignZeroExt, .ZeroExt, .ElfComdat, .DotBloodBlame),
         .Wasm32(.Freestanding) =>
             (.Unknown, .Wasm32, .SignZeroExt, .ZeroExt, .WasmWeak, .Omitted),
         .Wasm32(.WasiP1) =>
@@ -799,6 +818,8 @@ priv fn triple_arch_named(part: str) -> Option<TargetArch> {
         .Some(TargetArch.X86_64)
     } else if part == "wasm32" {
         .Some(TargetArch.Wasm32)
+    } else if part == "armv7" || part == "armv7a" {
+        .Some(TargetArch.Arm)
     } else {
         .None
     }
@@ -860,23 +881,35 @@ priv fn triple_os_with_unknown(part: str) -> Option<TargetOsKind> {
     if part == "unknown" { .Some(TargetOsKind.Unknown) } else { triple_os_named(part) }
 }
 
-/// Minimum supported Android API level.
+/// Minimum supported Android API level on arm64.
 priv const ANDROID_MIN_API: u32 = 28u32
 
-/// Whether `part` is `"android"` (defaulting to API 28) or `"android<digits>"` with an integer
-/// API level fitting in `u32` and meeting [[ANDROID_MIN_API]] (no dotted suffixes).
+/// Minimum supported Android API level on armv7 (Android 7.1).
+priv const ANDROID_ARMV7_MIN_API: u32 = 25u32
+
+/// Whether `part` spells the 32-bit ARM EABI flavor of the Android environment.
+priv fn triple_is_androideabi(part: str) -> bool { part.starts_with("androideabi") }
+
+/// Whether `part` is `"android"` / `"androideabi"` (defaulting to its minimum API) or that word
+/// followed by an integer API level fitting in `u32` and meeting [[ANDROID_MIN_API]] or
+/// [[ANDROID_ARMV7_MIN_API]] (no dotted suffixes).
 priv fn triple_is_android_env(part: str) -> bool {
     if !part.starts_with("android") { return false }
-    if part.len == 7u64 { return true }
+    let (at, floor) = if triple_is_androideabi(part) {
+        (11u64, ANDROID_ARMV7_MIN_API)
+    } else {
+        (7u64, ANDROID_MIN_API)
+    }
+    if part.len == at { return true }
     let api: u32 = 0u32
-    for i in 7u64..part.len {
+    for i in at..part.len {
         let c: u8 = part.byte(i)
         if c < '0' || c > '9' { return false }
         let digit: u32 = c.to_u32() - 48u32
         if api > (std.u32.MAX - digit) / 10u32 { return false }
         api = api * 10u32 + digit
     }
-    api >= ANDROID_MIN_API
+    api >= floor
 }
 
 priv fn triple_env_named(part: str) -> Option<ParsedEnv> {
@@ -1035,6 +1068,8 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
     }
     if os is TargetOsKind.Linux && env is .Some(ParsedEnv.Android) {
         os = TargetOsKind.Android
+        // `androideabi` names the 32-bit ARM calling convention, so it goes with that CPU alone.
+        if triple_is_androideabi(parts[n - 1]) != (arch is .Arm) { return .Err(.Unrecognized) }
     }
     if vendor is ParsedVendor.Apple && !triple_os_is_apple(os) { return .Err(.Unrecognized) }
     if apple_os_is_app(os) && !(vendor is ParsedVendor.Apple) { return .Err(.Unrecognized) }

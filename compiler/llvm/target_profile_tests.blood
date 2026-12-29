@@ -1,4 +1,4 @@
-/// Tests for `target_profile.blood`: all 18 `TARGET_PROFILES` rows and their pinned answers, the
+/// Tests for `target_profile.blood`: all 19 `TARGET_PROFILES` rows and their pinned answers, the
 /// ten Apple arm64 destinations' SDK/triple/floor facts, unified triple parsing (versioned and unversioned Apple
 /// spellings), `CAbi`, `ObjFormat`, `BlameSection`, `ErrnoKind`, artifact extensions, and
 /// `bind.Pack` roundtrip.
@@ -14,9 +14,9 @@ priv fn tp_pack_roundtrip(p: TargetProfile) -> TargetProfile fails { std.Malform
     out
 }
 
-test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
-    assert TARGET_PROFILES.len == 18
-    for i in 0..18 {
+test "all 19 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
+    assert TARGET_PROFILES.len == 19
+    for i in 0..19 {
         let p = TARGET_PROFILES[i]
         assert target_profile(p.target) == p
         assert target_from_name_or_triple(p.spelling()) == .Some(TargetSpec.from_llvm(p.target))
@@ -36,7 +36,7 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert p.spelling().len > 0u64
         assert p.triple().len > 0u64
         assert tp_pack_roundtrip(p)? == p
-        for j in (i + 1)..18 {
+        for j in (i + 1)..19 {
             let q = TARGET_PROFILES[j]
             assert p.target != q.target
             assert p.spelling() != q.spelling()
@@ -116,15 +116,25 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Size) == 64u64
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Nfds) == 32u64
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Off) == 64u64
+
+    // 32-bit Android (API 25+, Bionic libc, AAPCS32, 32-bit words with std's 32-bit os_tag 3)
+    let a7 = target_profile(.Armv7Android)
+    assert a7.arch == .Arm && a7.arch.llvm_name() == "arm" && a7.os == .Android && a7.ptr_width == .B32
+    assert a7.c_abi == .Aapcs32 && a7.c_narrow_int_ext == .SignZeroExt && a7.c_bool_ext == .ZeroExt
+    assert a7.obj_format == .Elf && a7.uses_comdat() && a7.endian == .Little && a7.errno == .BionicErrno
+    assert a7.dylib_ext() == ".so" && a7.os_tag() == 3 && !a7.is_wasm() && !a7.is_freestanding()
+    assert !target_is_arm64(.Armv7Android) && !target_is_wasm(.Armv7Android)
+    for kind in [CTargetIntKind.Long, CTargetIntKind.Size, CTargetIntKind.Nfds, CTargetIntKind.Off] { assert c_target_int_bits(.Armv7Android, kind) == 32 }
 }
 
 priv const LAYOUT_APPLE_ARM64: str = "e-m:o-i64:64-i128:128-n32:64-S128"
 priv const LAYOUT_ELF_ARM64: str = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+priv const LAYOUT_ARMV7: str = "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
 priv const LAYOUT_WASM32: str = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
 
 /// Every target's OS tag, default environment, `is_windows`, `is_coff`, C `long` and `off_t` bits,
 /// and data layout, spelled out so no derived rule can move one silently.
-priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 18] = [
+priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 19] = [
     (.Aarch64MacOs, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.X86_64MacOs, 1, .Darwin, false, false, 64, 64, "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
     (.X86_64Linux, 0, .Gnu, false, false, 64, 64, "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
@@ -143,6 +153,7 @@ priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64,
     (.Aarch64Watchos, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64WatchosSimulator, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64Android, 0, .Android, false, false, 64, 64, LAYOUT_ELF_ARM64),
+    (.Armv7Android, 3, .Android, false, false, 32, 32, LAYOUT_ARMV7),
 ]
 
 @budget(max_heap_allocs: 0)
@@ -393,7 +404,7 @@ test "unified target_from_triple accepts versioned and unversioned Apple app tri
     assert target_from_triple("wasm32") == Option.Some(LlvmTarget.Wasm32Unknown)
     assert target_from_triple("wasi") == Option.Some(LlvmTarget.Wasm32Wasi)
 
-    let want_android = TargetSpec.Android
+    let want_android = TargetSpec.Android(.Arm64)
     assert target_from_name_or_triple("android-arm64") == Option.Some(want_android)
     assert target_from_triple("android-arm64") is Option.None
     for ok in [
@@ -405,6 +416,17 @@ test "unified target_from_triple accepts versioned and unversioned Apple app tri
         assert target_from_name_or_triple(ok) == Option.Some(want_android)
     }
     assert want_android.triple() == "aarch64-unknown-linux-android28"
+
+    let want_armv7 = TargetSpec.Android(.Armv7)
+    assert target_from_name_or_triple("android-armv7") == .Some(want_armv7)
+    for ok in [
+        "armv7-linux-androideabi", "armv7a-linux-androideabi", "armv7a-linux-androideabi25",
+        "armv7-unknown-linux-androideabi25", "armv7a-unknown-linux-androideabi35",
+    ] {
+        assert target_from_triple(ok) == .Some(LlvmTarget.Armv7Android)
+        assert target_from_name_or_triple(ok) == .Some(want_armv7)
+    }
+    assert want_armv7.triple() == "armv7-unknown-linux-androideabi25"
 
     for bad in [
         "", " ", "x86_64-apple-linux", "wasm32-pc-unknown", "aarch64-apple-darwin.", "aarch64-windows-gnu",
@@ -420,6 +442,8 @@ test "unified target_from_triple accepts versioned and unversioned Apple app tri
         "aarch64-linux-android0", "aarch64-linux-android21", "aarch64-linux-android27",
         "aarch64-linux-android28.1", "aarch64-linux-android.", "aarch64-linux-android99999999999999",
         "aarch64-linux-androidabc", "x86_64-linux-android28", "wasm32-linux-android28",
+        "armv7-linux-android25", "aarch64-linux-androideabi28", "armv7-linux-androideabi24",
+        "armv7-linux-androideabi25x", "armv7-unknown-linux-gnueabihf", "arm-linux-androideabi25",
     ] {
         assert target_from_triple(bad) is Option.None
     }

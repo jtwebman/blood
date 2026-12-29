@@ -333,6 +333,7 @@ priv const STACK_PROBE_APPLE_ARM64_ATTRS: str = " \"probe-stack\"=\"inline-asm\"
 ///   `"probe-stack"="inline-asm"` so LLVM emits its native COFF stack probe (`__chkstk`; LLVM 23
 ///   lowers `"probe-stack"="inline-asm"` on `x86_64-pc-windows-msvc` as a call to a literal
 ///   `"inline-asm"` symbol).
+/// - 32-bit ARM has no inline stack probes in LLVM, so it emits `"warn-stack-size"` alone.
 /// - Apple ARM64 ([[target_is_apple_arm64]]) emits inline 16 KiB stack probes
 ///   (`"stack-probe-size"="16384"`) matching its 16 KiB VM and thread guard pages; `X86_64MacOs`
 ///   and all other native targets (Linux/Android) stay at 4 KiB (`"stack-probe-size"="4096"`).
@@ -341,6 +342,7 @@ priv const STACK_PROBE_APPLE_ARM64_ATTRS: str = " \"probe-stack\"=\"inline-asm\"
 ///   AArch64 inline probing requires LLVM 18+.
 pub fn unit_stack_probe_attrs(target: LlvmTarget) -> str {
     if target_is_wasm(target) { "" }
+    else if target is .Armv7Android { " \"warn-stack-size\"=\"${MAX_STACK_FRAME_BYTES}\"" }
     else if target_is_coff(target) { STACK_PROBE_WIN_ATTRS }
     else if target_is_apple_arm64(target) { STACK_PROBE_APPLE_ARM64_ATTRS }
     else { STACK_PROBE_NATIVE_ATTRS }
@@ -364,7 +366,7 @@ pub fn unit_attrs_for(u: UnitUnwind, target: LlvmTarget, attrs: TargetCpuAttrs) 
 /// - `Aarch64Linux`: 1-arg `i32 @_setjmp(ptr) returns_twice` (320 B, align 16; covers glibc/musl
 ///   312 B `sizeof(jmp_buf)`), restore via `@_longjmp(ptr, i32)`.
 /// - Other Unix / Wasm: 1-arg `i32 @_setjmp(ptr) returns_twice` (256 B, align 16; covers Bionic
-///   arm64 256 B, glibc x86_64 200 B, Darwin arm64 192 B / x86_64 148 B, wasi-libc 164 B),
+///   arm64 and armv7 256 B, glibc x86_64 200 B, Darwin arm64 192 B / x86_64 148 B, wasi-libc 164 B),
 ///   restore via `@_longjmp(ptr, i32)`.
 pub struct TargetSetjmpAbi {
     setjmp_sym: str,
@@ -411,6 +413,7 @@ pub fn target_setjmp_abi(t: LlvmTarget) -> TargetSetjmpAbi {
         LlvmTarget.Aarch64Linux
         | LlvmTarget.X86_64Linux
         | LlvmTarget.Aarch64Android
+        | .Armv7Android
         | LlvmTarget.Aarch64MacOs
         | LlvmTarget.X86_64MacOs
         | LlvmTarget.Aarch64Ios

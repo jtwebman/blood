@@ -78,7 +78,7 @@ priv fn ca_class(m: BirModule, abi: CAbi, def: u32, ptr: PtrWidth) -> str {
     let memo: EmitMemo = emit_memo_at(m, ptr)
     try {
         let a = c_aggregate_abi_with(m, mut memo, abi, def, AapcsHfa.Allow, AapcsAlign.Declared)?
-        let pass = match a.pass { CPass.Hfa => "hfa", CPass.Word => "word", CPass.Pair => "pair", CPass.Wide => "wide", CPass.Eightbytes => "eightbytes", CPass.Scalar => "scalar", CPass.Memory => "memory", CPass.ByVal => "byval", CPass.ZeroSized => "zero" }
+        let pass = match a.pass { CPass.Hfa => "hfa", CPass.Word => "word", CPass.Pair => "pair", CPass.Wide => "wide", CPass.Eightbytes => "eightbytes", CPass.Words => "words", CPass.Scalar => "scalar", CPass.Memory => "memory", CPass.ByVal => "byval", CPass.ZeroSized => "zero" }
         "$pass ${a.ty} | ${a.ret} | ${a.arg}"
     } catch { BodyGap { reason } => reason }
 }

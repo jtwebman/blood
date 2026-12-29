@@ -288,6 +288,7 @@ test "c_agg_result pre-zeroes sret and partial C struct returns" {
     assert !c_agg_needs_prezero(po_cagg(.Hfa, 12, 16, 0))
     assert !c_agg_needs_prezero(po_cagg(.Word, 8, 8, 0))
     assert !c_agg_needs_prezero(po_cagg(.Scalar, 4, 4, 0))
+    assert !c_agg_needs_prezero(po_cagg(.Words, 12, 12, 0))
 
     let m = po_base(0xF800)
     let (big, big_ty) = po_add_struct(mut m, 0xF800, fields([("a", 3), ("b", 3), ("c", 3)]), .C { nopad: false }, 0)

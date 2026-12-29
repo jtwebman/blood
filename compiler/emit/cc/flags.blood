@@ -25,7 +25,7 @@ priv fn emit_cc_profile_identity(cc: CcIdentity) -> CcIdentity {
 
 /// Optional target CPU flag for builds: honors `cpu_override` (`BLOOD_CPU`: `"generic"`/
 /// `"none"` omits, a leading `"-"` passes verbatim, else `-march=` on x86_64, `-mcpu=` on
-/// arm64, or `-m<feature>` on WebAssembly), otherwise `-march=x86-64-v3` on every x86-64
+/// ARM, or `-m<feature>` on WebAssembly), otherwise `-march=x86-64-v3` on every x86-64
 /// target (Linux, Windows and macOS, the one AVX2 baseline the three share),
 /// `-march=armv8.2-a+dotprod+lse` on Linux arm64 (dot-product and LSE atomics are the one
 /// post-8.0 step the distribution kernels already assume, and `std.simd`'s dot products lower
@@ -41,7 +41,7 @@ priv fn emit_cc_cpu_flag_for(target: str, cpu_override: str) -> Option<str> {
         if ov == "" { return spec.default_cpu_flag() }
         return match spec.arch() {
             .X86_64 => .Some("-march=$ov"),
-            .Aarch64 => .Some("-mcpu=$ov"),
+            .Aarch64 | .Arm => .Some("-mcpu=$ov"),
             .Wasm32 => .Some("-m$ov"),
         }
     }
@@ -192,7 +192,7 @@ priv fn emit_cc_cpu_flags(target: str, resolved: ResolvedCpu, mut out: Vec<str>)
                     out.push(if is_gen { "-march=x86-64" } else { "-march=$cpu" })
                 }
                 .Aarch64 => out.push(if is_none { "-mcpu=generic" } else { "-mcpu=$cpu" }),
-                .Wasm32 => return,
+                .Wasm32 | .Arm => return,
             }
             for feat: str in spec.features {
                 out.push("-Xclang")

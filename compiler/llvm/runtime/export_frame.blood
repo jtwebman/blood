@@ -573,6 +573,8 @@ priv fn scope_unwind_cleanup_ir(call_pre: str, call_post: str) -> str {
     ], "\n")
 }
 
+/// Bionic's `long syscall(long, ...)` on 32-bit ARM, where `SYS_futex` is `240`.
+priv const DECL_FUTEX_SYSCALL_ARM32: str = "declare i32 @syscall(i32, ...) nounwind"
 /// Each includes the trailing `"\n"` from [[base_c_decl_line]].
 priv const DECL_FUTEX_SYSCALL_LINE: str = base_c_decl_line("syscall", PtrWidth.B64)
 priv const DECL_FUTEX_SYSCALL_LINE_NONLAZY: str = base_c_decl_line_nonlazy("syscall")
@@ -628,6 +630,11 @@ priv fn write_mutex_unwind(mut out: str, link: str, target: LlvmTarget) {
         }
         .Aarch64Linux | .Aarch64Android => push_futex_syscall_wake_all(mut out, target, "98")
         .X86_64Linux => push_futex_syscall_wake_all(mut out, target, "202")
+        // The 32-bit ARM `syscall` takes `long`s, so the number, address and `timespec` are `i32`.
+        .Armv7Android => {
+            ensure_rt_decl(mut out, "@syscall", DECL_FUTEX_SYSCALL_ARM32)
+            out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  %p = trunc i64 %a to i32\n  %r = call i32 (i32, ...) @syscall(i32 240, i32 %p, i32 129, i32 2147483647, i32 0, i32 0, i32 0)\n  ret void\n}\n\n")
+        }
     }
     let head_w = std.sync.TLS_HELD_MUTEX / 8u64
     let depth_w = std.sync.TLS_EXPORT_DEPTH / 8u64

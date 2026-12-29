@@ -7,11 +7,11 @@ pub struct FnCtx { f: BirFunction, target: LlvmTarget, abi: FnAbi, ownership: Fn
 pub fn body_reg_ty(c: FnCtx, r: u32) -> u32 { c.f.reg_types[r.to_u64()] }
 
 /// Emits `std.rt.frame_address()` directly at its LLVM call site into `dst_ssa` so it reads
-/// the caller's own live frame on x86-64/AArch64 (and `0` on `wasm32`), even when the caller
+/// the caller's own live frame on x86-64/ARM (and `0` on `wasm32`), even when the caller
 /// is cold or counted and skips leaf mirroring.
 priv fn emit_frame_address(mut e: Emit, mut fe: FnEmitter, target: LlvmTarget, dst_ssa: str) {
     match target_profile(target).arch {
-        .X86_64 | .Aarch64 => {
+        .X86_64 | .Aarch64 | .Arm => {
             let n = fresh_tmp(mut fe)
             let fa_ir = "  %fa_~n = call ptr @llvm.frameaddress.p0(i32 0)\n"
             fe.traps.sites.push(decl_row("@llvm.frameaddress.p0", DECL_FRAMEADDRESS.clone()))
@@ -256,6 +256,7 @@ pub fn push_scalar_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, op
                         fe.traps.sites.push(decl_row("@llvm.aarch64.isb", "declare void @llvm.aarch64.isb(i32) nounwind"))
                         inst_push(mut e.out, fe, "  call void @llvm.aarch64.isb(i32 15)")
                     }
+                    .Arm => inst_push(mut e.out, fe, "  call void asm sideeffect \"yield\", \"\"()")
                     .Wasm32 => ()
                 }
                 let t = llvm_ty(m, mut e.memo, ty)

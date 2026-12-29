@@ -1762,7 +1762,9 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
                 LinkLld.Versioned { ver } => { out.push("-fuse-ld=lld-$ver"); out.push("-Wl,--no-dependent-libraries") }
                 LinkLld.Lld => { out.push("-fuse-ld=lld"); out.push("-Wl,--no-dependent-libraries") }
                 LinkLld.At { path } => { out.push("--ld-path=$path"); out.push("-Wl,--no-dependent-libraries") }
-                LinkLld.Absent => ()
+                // The NDK's own linker is lld, and `.deplibs` of ELF32 objects go unread
+                // ([[link_inputs_scan_elf_deplibs]]).
+                LinkLld.Absent => if target.arch() is .Arm { out.push("-Wl,--no-dependent-libraries") }
             }
             if !skip_gc { out.push("-Wl,--gc-sections") }
             out.push(if debug_symbols { "-Wl,--build-id=sha1" } else { "-Wl,--build-id=none" })
@@ -1770,8 +1772,9 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
             // same flag for both PIE and shared images, regardless of clang's defaults.
             if link_is_image(kind) {
                 out.push("-Wl,-z,relro,-z,now")
-                // Android 15+ requires 16 KiB PT_LOAD alignment; NDK r27 defaults to 4096.
-                if target.is_android() { out.push("-Wl,-z,max-page-size=16384") }
+                // Android 15+ requires 16 KiB PT_LOAD alignment of 64-bit images; NDK r27 defaults
+                // to 4096.
+                if target.is_android() && target.arch() is .Aarch64 { out.push("-Wl,-z,max-page-size=16384") }
             }
             // Scope as-needed to our implicit base libraries. Package libraries may run
             // constructors without exporting any referenced symbol, and the caller owns their
@@ -1781,6 +1784,8 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
                 out.push("-Wl,--push-state")
                 out.push("-Wl,--as-needed")
                 out.push("-lm")
+                // The 32-bit Android runtime reports a trap through `__android_log_print`.
+                if target.is_android() && target.arch() is .Arm { out.push("-llog") }
                 if target.os() is compiler.TargetOsKind.Linux && target.env() is compiler.ParsedEnv.Gnu {
                     out.push("-ldl")
                     out.push("-lpthread")

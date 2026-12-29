@@ -17,9 +17,12 @@ priv fn zero_sized_agg(l: TypeLayout) -> CAgg {
 }
 
 /// The one place a C record is classified for `t`; every call, declaration and trampoline reads it.
+/// AAPCS32 is the one ABI that returns a record differently from how it passes it, so a result is
+/// classified here and a parameter by [[c_aggregate_param]].
 pub fn c_aggregate(m: BirModule, mut memo: EmitMemo, t: LlvmTarget, def: u32) -> CAgg fails { BodyGap } {
     check_c_def_target_int(m, t, def)?
-    c_aggregate_abi_with(m, mut memo, c_abi(t), def, AapcsHfa.Allow, aapcs_align_for(t))?
+    let a = c_aggregate_abi_with(m, mut memo, c_abi(t), def, AapcsHfa.Allow, aapcs_align_for(t))?
+    if c_abi(t) is .Aapcs32 { aapcs32_result(m, mut memo.abi, def, move a) } else { a }
 }
 
 /// Parameter classification for `t` with explicit AAPCS64 HFA policy (used by ARM64 Windows variadic calls).
@@ -59,7 +62,57 @@ pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u3
         CAbi.SysV64 => sysv_agg(m, mut memo.abi, def, tname, l)
         CAbi.Win64 => win64_agg(l)
         CAbi.Wasm32 => wasm32_agg(m, mut memo.abi, def, tname, l, is_struct)
+        CAbi.Aapcs32 => aapcs32_agg(m, mut memo.abi, def, tname, l)?
     }
+}
+
+/// The largest record AAPCS32 passes as words; clang copies a larger one behind `byval`.
+priv const AAPCS32_MAX_WORDS_BYTES: u64 = 64
+
+/// AAPCS32 `softfp` parameter classification (`clang/lib/CodeGen/Targets/ARM.cpp`): a record of up
+/// to 64 bytes crosses as whole words, `[N x i64]` when its members need 8-byte alignment and
+/// `[N x i32]` otherwise, and LLVM splits the array across the core registers and the stack. The
+/// record's own `@align` does not count, only its members'. No float member changes this: a
+/// homogeneous float aggregate uses VFP registers under the hard-float variant alone.
+///
+/// A member aligned past 8 bytes is refused, since no AAPCS32 fundamental type is, and so is a
+/// larger over-aligned record, whose `byval` copy the caller only aligns to 8.
+priv fn aapcs32_agg(m: BirModule, mut memo: AbiMemo, def: u32, tname: str, l: TypeLayout) -> CAgg fails { BodyGap } {
+    if l.size == 0 { return zero_sized_agg(l) }
+    let inner = aapcs_unadjusted_align(m, mut memo, def)
+    if inner > 8 || (l.align > 8 && l.size > AAPCS32_MAX_WORDS_BYTES) {
+        fail BodyGap { reason: "32-bit ARM cannot pass a C record aligned to ${l.align} bytes by value; pass a pointer to it" }
+    }
+    if l.size > AAPCS32_MAX_WORDS_BYTES { return byval_agg(tname, l, 4) }
+    let word: u64 = if inner > 4 { 8 } else { 4 }
+    let n = (l.size + word - 1) / word
+    let ty: str = "[$n x i${8 * word}]"
+    CAgg { pass: CPass.Words, ty: ty.clone(), ret: ty.clone(), arg: ty, size: l.size, align: l.align, regs: n * word }
+}
+
+/// The AAPCS32 result classification of the record [[aapcs32_agg]] classified as `a`: up to 4
+/// bytes come back in `r0`, as the smallest integer that holds them, and anything larger through
+/// `sret`. A `@repr(transparent)` wrapper of an 8-byte scalar is that scalar, back in `r0:r1`.
+priv fn aapcs32_result(m: BirModule, mut memo: AbiMemo, def: u32, move a: CAgg) -> CAgg {
+    if a.pass is CPass.ZeroSized { return a }
+    if a.size == 8 && aapcs32_transparent_scalar(m, memo, def) is .Some(scalar) {
+        let ty = llvm_scalar(scalar)
+        return CAgg { pass: CPass.Scalar, ty: ty.clone(), ret: ty.clone(), arg: ty, size: 8, align: a.align, regs: 8 }
+    }
+    if a.size > 4 {
+        return CAgg { pass: CPass.Memory, ty: "ptr", ret: "ptr", arg: "ptr noalias nonnull align ${a.align}", size: a.size, align: a.align, regs: 0 }
+    }
+    let bytes: u64 = if a.size == 3 { 4 } else { a.size }
+    let ty: str = "i${8 * bytes}"
+    CAgg { pass: CPass.Scalar, ty: ty.clone(), ret: ty.clone(), arg: ty, size: a.size, align: a.align, regs: bytes }
+}
+
+/// The scalar a chain of `@repr(transparent)` records wraps, when it wraps one.
+priv fn aapcs32_transparent_scalar(m: BirModule, memo: AbiMemo, def: u32) -> Option<BirScalar> {
+    let inner = bir_unwrap_transparent_record(m, memo, def)?
+    let index = memo_struct_row(memo, inner)?
+    let ty = bir_transparent_single_field(m, m.structs[index.to_u64()])?
+    match m.types[ty.to_u64()] { BirTypeNode.Scalar { scalar } => .Some(scalar), _ => .None }
 }
 
 /// A record passed as a caller copy the callee reads in place through `byval`, whose copy sits at
@@ -391,7 +444,7 @@ priv fn c_agg_needs_prezero(a: CAgg) -> bool {
     match a.pass {
         CPass.Memory | CPass.ByVal | CPass.ZeroSized => true
         CPass.Hfa | CPass.Word | CPass.Scalar => false
-        CPass.Wide | CPass.Pair | CPass.Eightbytes => a.skip > 0 || c_agg_fit(a) < a.size
+        CPass.Wide | CPass.Pair | CPass.Eightbytes | CPass.Words => a.skip > 0 || c_agg_fit(a) < a.size
     }
 }
 

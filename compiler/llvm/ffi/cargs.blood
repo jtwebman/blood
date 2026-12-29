@@ -383,6 +383,7 @@ priv fn c_arg_slice_ptr(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
 }
 
 priv fn c_arg_iovecs(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, mut s: CSite, place: BirPlace) fails { BodyGap } {
+    if c.target is .Armv7Android { fail BodyGap { reason: "a `[[u8]]` is not an `iovec` array on 32-bit ARM, whose `iovec` is two 32-bit words; write the slices one at a time" } }
     let (p, len_s): (str, str) = slice_slot_parts(mut out, mut fe, c, m, mut memo, place)?
     let n = fresh_tmp(mut fe)
     let nid = ir_id("", n)
@@ -653,7 +654,7 @@ priv fn c_option_inner_ty_row(m: BirModule, row: Option<u32>) -> u32 fails { Bod
 }
 
 /// Indexed counterpart to [[c_option_inner_ty]] using `memo`'s enum-row lookup.
-priv fn c_option_inner_ty_in(m: BirModule, memo: AbiMemo, def: u32) -> u32 fails { BodyGap } {
+pub fn c_option_inner_ty_in(m: BirModule, memo: AbiMemo, def: u32) -> u32 fails { BodyGap } {
     c_option_inner_ty_row(m, memo_enum_row(memo, def))?
 }
 
