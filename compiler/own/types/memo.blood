@@ -363,45 +363,47 @@ priv struct BasicWalkPos {
     priv depth: u32
 }
 
-/// 128-bit set of active `stack` indices reached by a cached open walk (any `uses_open_cache`
-/// basic query or crossing walk; `MAX_TYPE_DEPTH = 64` keeps normal stacks within `0..=64`;
-/// `overflow` disables open-cache insertion if exceeded).
+/// Active `stack` indices reached by a cached open walk (any `uses_open_cache` basic query or
+/// crossing walk): exact below 128, and one upper bound `top` for all indices from 128 on
+/// (0 = none). `top` may be too high, never too low, so an entry can only be evicted early.
 @derive(Copy)
-priv struct AncMask {
+pub struct AncMask {
     priv lo: u64
     priv hi: u64
-    priv overflow: bool
+    priv top: u64
 }
 
 @inline
-priv fn anc_empty() -> AncMask { AncMask { lo: 0u64, hi: 0u64, overflow: false } }
+pub fn anc_empty() -> AncMask { AncMask { lo: 0u64, hi: 0u64, top: 0u64 } }
 
 @inline
-priv fn anc_single(si: u64) -> AncMask {
-    if si < 64u64 { AncMask { lo: 1u64 << si, hi: 0u64, overflow: false } }
-    else if si < 128u64 { AncMask { lo: 0u64, hi: 1u64 << (si - 64u64), overflow: false } }
-    else { AncMask { lo: 0u64, hi: 0u64, overflow: true } }
+pub fn anc_single(si: u64) -> AncMask {
+    if si < 64u64 { AncMask { lo: 1u64 << si, hi: 0u64, top: 0u64 } }
+    else if si < 128u64 { AncMask { lo: 0u64, hi: 1u64 << (si - 64u64), top: 0u64 } }
+    else { AncMask { lo: 0u64, hi: 0u64, top: si } }
 }
 
 @inline
-priv fn anc_or(a: AncMask, b: AncMask) -> AncMask {
-    AncMask { lo: a.lo | b.lo, hi: a.hi | b.hi, overflow: a.overflow || b.overflow }
+pub fn anc_or(a: AncMask, b: AncMask) -> AncMask {
+    AncMask { lo: a.lo | b.lo, hi: a.hi | b.hi, top: if b.top > a.top { b.top } else { a.top } }
+}
+
+/// Removes `si`, the frame being popped, so no index above it is left in `a`.
+@inline
+pub fn anc_clear(a: AncMask, si: u64) -> AncMask {
+    if si < 64u64 { AncMask { lo: a.lo & ~(1u64 << si), hi: a.hi, top: a.top } }
+    else if si < 128u64 { AncMask { lo: a.lo, hi: a.hi & ~(1u64 << (si - 64u64)), top: a.top } }
+    else if a.top < si { a }
+    else { AncMask { lo: a.lo, hi: a.hi, top: if si == 128u64 { 0u64 } else { si - 1u64 } } }
 }
 
 @inline
-priv fn anc_clear(a: AncMask, si: u64) -> AncMask {
-    if si < 64u64 { AncMask { lo: a.lo & ~(1u64 << si), hi: a.hi, overflow: a.overflow } }
-    else if si < 128u64 { AncMask { lo: a.lo, hi: a.hi & ~(1u64 << (si - 64u64)), overflow: a.overflow } }
-    else { a }
-}
+pub fn anc_is_empty(a: AncMask) -> bool { a.lo == 0u64 && a.hi == 0u64 && a.top == 0u64 }
 
+/// Highest index in a non-empty `AncMask`.
 @inline
-priv fn anc_is_empty(a: AncMask) -> bool { a.lo == 0u64 && a.hi == 0u64 && !a.overflow }
-
-/// Highest set bit index in a non-empty `AncMask` (caller checks `!a.overflow && !anc_is_empty(a)`).
-@inline
-priv fn anc_highest(a: AncMask) -> u64 {
-    if a.hi != 0u64 { 127u64 - a.hi.leading_zeros() } else { 63u64 - a.lo.leading_zeros() }
+pub fn anc_highest(a: AncMask) -> u64 {
+    if a.top != 0u64 { a.top } else if a.hi != 0u64 { 127u64 - a.hi.leading_zeros() } else { 63u64 - a.lo.leading_zeros() }
 }
 
 /// Call-local cache entry for `uses_open_cache` basic queries and crossing walks whose result
@@ -432,7 +434,7 @@ priv enum OpenKindKey {
 /// graphs whose back-edges target distinct sibling wrappers (so branch pops must evict
 /// `OpenKindCache`), failing closed with `Feature.Budget` rather than hanging or masking an
 /// unresolved walk behind another refusal.
-priv const MAX_KIND_WALK_STEPS: u64 = 65536u64
+priv const MAX_KIND_WALK_STEPS: u64 = 1_048_576u64
 
 /// Non-crossing `TypeQ` queries whose cycle edge returns below `stop` reuse the call-local
 /// `OpenKindCache` and `MAX_KIND_WALK_STEPS` budget (`OwnsNonText`, `ImplicitCopy`, and `Packet`
@@ -512,7 +514,7 @@ priv fn open_kind_get(mut open: OpenKindCache, key: OpenKindKey, guards: u32, de
 }
 
 priv fn open_kind_put(mut open: OpenKindCache, key: OpenKindKey, depth: u32, size: u64, guards: u32, w: Walked, anc: AncMask) {
-    if w.low >= size || anc.overflow || anc_is_empty(anc) { return }
+    if w.low >= size || anc_is_empty(anc) { return }
     let owner = anc_highest(anc)
     if owner >= size || w.high < depth { return }
     let height = w.high - depth
@@ -585,10 +587,16 @@ priv fn walk_basic_in(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: 
     let pos = BasicWalkPos { guards, depth }
     let prev_anc = open.cur_anc
     open.cur_anc = anc_empty()
-    let w = match m.keys[a.home.to_u64()].table {
+    // A nominal goes straight on, past the large frame of `tm_walk_node`, so that a type
+    // `MAX_TYPE_DEPTH` deep leaves room on a worker's stack.
+    let named = match m.keys[a.home.to_u64()].table {
+        TypeTable.Body => i < types.nodes.len() && types.nodes[i] is .Named
+        TypeTable.Sig { row } => { let sig = env.sig_view(row.to_u64()); i < sig.types.nodes.len() && sig.types.nodes[i] is .Named }
+    }
+    let w = if named { tm_walk_nominal(ctx, mut m, mut stack, mut open, a, pos)? } else { match m.keys[a.home.to_u64()].table {
         TypeTable.Body => tm_walk_node(ctx, mut m, mut stack, mut open, a, pos, types.nodes, i)?
         TypeTable.Sig { row } => { let sig = env.sig_view(row.to_u64()); tm_walk_node(ctx, mut m, mut stack, mut open, a, pos, sig.types.nodes, i)? }
-    }
+    } }
     let child_anc = open.cur_anc
     open.cur_anc = anc_or(prev_anc, child_anc)
     tm_keep(mut m, types, env, q, a, depth, stack.len(), w)

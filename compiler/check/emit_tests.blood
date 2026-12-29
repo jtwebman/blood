@@ -2404,8 +2404,8 @@ test "unview_allowed memoizes true outcomes with exact subtree height across DAG
     let buf_root = em_tuple_diamond(mut buf_nodes, blood.Ordinal.of(1), 32)
     assert !unview_allowed(blood.Types { nodes: buf_nodes }, empty_sigs, Option.None, buf_root)
 
-    // 2. Exact depth-64 boundary after memoizing a tuple diamond (height 20, > 16 steps).
-    for (pad, want_ok) in [(42u64, true), (43u64, false)] {
+    // 2. Exact boundary of the depth limit after memoizing a tuple diamond (height 20, > 16 steps).
+    for (pad, want_ok) in [(UNVIEW_MAX_DEPTH - 22, true), (UNVIEW_MAX_DEPTH - 21, false)] {
         let nodes: Vec<blood.TyNode> = [i64_ty.clone()]
         let d = em_tuple_diamond(mut nodes, blood.Ordinal.of(0), 20)
         let deep = em_wrap_arrays(mut nodes, d, pad)
@@ -2414,7 +2414,7 @@ test "unview_allowed memoizes true outcomes with exact subtree height across DAG
         assert unview_allowed(blood.Types { nodes }, empty_sigs, Option.None, root) == want_ok
     }
 
-    // 3. 31-level generic Copy struct diamond (Wrap<T> { a: T, b: T }, height 2 per level).
+    // 3. Generic Copy struct diamond, two below the limit (Wrap<T> { a: T, b: T }, height 2 per level).
     let wrap_sig = blood.Sig {
         hash: blood.Hash { a: 950, b: 0, c: 0, d: 0 },
         generics: [blood.SigGeneric { bounds: [] }],
@@ -2431,16 +2431,16 @@ test "unview_allowed memoizes true outcomes with exact subtree height across DAG
     let wrap_sigs = blood.Sigs { slot: [0], defs: [wrap_sig.hash], sigs: [wrap_sig], edges: [[]] }
     let gnodes: Vec<blood.TyNode> = [i64_ty.clone()]
     let gcur: blood.TyId = blood.Ordinal.of(0)
-    for _ in 0..31 {
+    for _ in 0..UNVIEW_MAX_DEPTH / 2 - 1 {
         gnodes.push(blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [gcur] })
         gcur = blood.Ordinal.of(gnodes.len() - 1)
     }
-    // Depth 62 -> true, 63 -> true, 64 -> false.
+    // Two below the limit and one below fit, the limit itself does not.
     assert unview_allowed(blood.Types { nodes: gnodes.clone() }, wrap_sigs, Option.None, gcur)
-    let g63 = em_wrap_arrays(mut gnodes, gcur, 1)
-    assert unview_allowed(blood.Types { nodes: gnodes.clone() }, wrap_sigs, Option.None, g63)
-    let g64 = em_wrap_arrays(mut gnodes, g63, 1)
-    assert !unview_allowed(blood.Types { nodes: gnodes }, wrap_sigs, Option.None, g64)
+    let g_edge = em_wrap_arrays(mut gnodes, gcur, 1)
+    assert unview_allowed(blood.Types { nodes: gnodes.clone() }, wrap_sigs, Option.None, g_edge)
+    let g_past = em_wrap_arrays(mut gnodes, g_edge, 1)
+    assert !unview_allowed(blood.Types { nodes: gnodes }, wrap_sigs, Option.None, g_past)
 
     // 4. 40-level non-generic Copy struct diamond (reached via aliased slots 0 and 1 -> row 40) + height check.
     let d_sigs = blood.Sigs.empty()
@@ -2475,7 +2475,7 @@ test "unview_allowed memoizes true outcomes with exact subtree height across DAG
     }
     // Row 40 has height 41 (40 struct hops + 1 leaf i64). Two distinct slots alias row 40.
     d_sigs.slot = [40, 40]
-    for (pad, want_ok) in [(21u64, true), (22u64, false)] {
+    for (pad, want_ok) in [(UNVIEW_MAX_DEPTH - 43, true), (UNVIEW_MAX_DEPTH - 42, false)] {
         let s0 = blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] }
         let s1 = blood.TyNode.Named { slot: blood.SlotPath { slots: [1] }, args: [] }
         let nodes: Vec<blood.TyNode> = [s0, s1]
@@ -2501,7 +2501,7 @@ test "unview_allowed memoizes true outcomes with exact subtree height across DAG
         edges: [[], []],
         shells: [Option.Some(shell_ok), Option.Some(shell_bad)],
     }
-    for (pad, want_ok) in [(32u64, true), (33u64, false)] {
+    for (pad, want_ok) in [(UNVIEW_MAX_DEPTH - 32, true), (UNVIEW_MAX_DEPTH - 31, false)] {
         let nodes: Vec<blood.TyNode> = [blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] }]
         let d = em_tuple_diamond(mut nodes, blood.Ordinal.of(0), 20)
         let deep = em_wrap_arrays(mut nodes, d, pad)
@@ -2533,15 +2533,15 @@ test "unview_allowed memoizes true outcomes with exact subtree height across DAG
     let cr_nodes: Vec<blood.TyNode> = [blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] }]
     assert !unview_allowed(blood.Types { nodes: cr_nodes }, cyc_sigs, Option.None, blood.Ordinal.of(0))
 
-    // 7. Empty Copy struct has exact relative height 0 (passes at depth 63, fails at depth 64).
+    // 7. Empty Copy struct has exact relative height 0 (passes one below the limit, fails at it).
     let es_nodes: Vec<blood.TyNode> = [blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] }]
-    let es63 = em_wrap_arrays(mut es_nodes, blood.Ordinal.of(0), 63)
+    let es_edge = em_wrap_arrays(mut es_nodes, blood.Ordinal.of(0), UNVIEW_MAX_DEPTH - 1)
     let es_sigs = blood.Sigs { slot: [0], defs: [sh_sigs.defs[0]], sigs: [sh_sigs.sig_view(0).to_owned()], edges: [[]] }
-    assert unview_allowed(blood.Types { nodes: es_nodes.clone() }, es_sigs, Option.None, es63)
-    let es64 = em_wrap_arrays(mut es_nodes, es63, 1)
-    assert !unview_allowed(blood.Types { nodes: es_nodes }, es_sigs, Option.None, es64)
-    // Also re-hit the cached height-0 empty struct in the same walk past 16 steps (depth 63 ok, 64 fails).
-    for (pad, want_ok) in [(62u64, true), (63u64, false)] {
+    assert unview_allowed(blood.Types { nodes: es_nodes.clone() }, es_sigs, Option.None, es_edge)
+    let es_past = em_wrap_arrays(mut es_nodes, es_edge, 1)
+    assert !unview_allowed(blood.Types { nodes: es_nodes }, es_sigs, Option.None, es_past)
+    // Also re-hit the cached height-0 empty struct in the same walk past 16 steps, at the same two depths.
+    for (pad, want_ok) in [(UNVIEW_MAX_DEPTH - 2, true), (UNVIEW_MAX_DEPTH - 1, false)] {
         let rn: Vec<blood.TyNode> = [i64_ty.clone(), blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] }]
         let warm = em_tuple_diamond(mut rn, blood.Ordinal.of(0), 18)
         let first_e: blood.TyId = blood.Ordinal.of(1)
@@ -2594,10 +2594,10 @@ test "unview_allowed memoizes true outcomes with exact subtree height across DAG
     }
     sw_sigs.slot = [24]
     let sw_ok: Vec<blood.TyNode> = [i64_ty.clone(), blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(0), blood.Ordinal.of(0)] }]
-    let sw63 = em_wrap_arrays(mut sw_ok, blood.Ordinal.of(1), 13)
-    assert unview_allowed(blood.Types { nodes: sw_ok.clone() }, sw_sigs, Option.None, sw63)
-    let sw64 = em_wrap_arrays(mut sw_ok, sw63, 1)
-    assert !unview_allowed(blood.Types { nodes: sw_ok }, sw_sigs, Option.None, sw64)
+    let sw_edge = em_wrap_arrays(mut sw_ok, blood.Ordinal.of(1), UNVIEW_MAX_DEPTH - 51)
+    assert unview_allowed(blood.Types { nodes: sw_ok.clone() }, sw_sigs, Option.None, sw_edge)
+    let sw_past = em_wrap_arrays(mut sw_ok, sw_edge, 1)
+    assert !unview_allowed(blood.Types { nodes: sw_ok }, sw_sigs, Option.None, sw_past)
     for swap in [false, true] {
         let a0: blood.TyId = blood.Ordinal.of(if swap { 1 } else { 0 })
         let a1: blood.TyId = blood.Ordinal.of(if swap { 0 } else { 1 })
@@ -2632,7 +2632,7 @@ test "unview_allowed memoizes true outcomes with exact subtree height across DAG
         }
     }
     // d_sigs slot 0 -> row 40 (height 41), so own_sig has height 42.
-    for (pad, want_ok) in [(20u64, true), (21u64, false)] {
+    for (pad, want_ok) in [(UNVIEW_MAX_DEPTH - 44, true), (UNVIEW_MAX_DEPTH - 43, false)] {
         let on: Vec<blood.TyNode> = [
             blood.TyNode.Named { slot: blood.SlotPath { slots: [] }, args: [] },
             blood.TyNode.Named { slot: blood.SlotPath { slots: [] }, args: [] },
@@ -2667,7 +2667,7 @@ test "unview_allowed memoizes true outcomes with exact subtree height across DAG
         }
     }
     let hop_sigs = blood.Sigs { slot: [0, 1], defs: [leaf_sig.hash, one_sig.hash], sigs: [leaf_sig, one_sig], edges: [[], [Option.Some(0)]] }
-    for (pad, want_ok) in [(58u64, true), (59u64, false)] {
+    for (pad, want_ok) in [(UNVIEW_MAX_DEPTH - 6, true), (UNVIEW_MAX_DEPTH - 5, false)] {
         let hn: Vec<blood.TyNode> = [i64_ty.clone()]
         let hwarm = em_tuple_diamond(mut hn, blood.Ordinal.of(0), 18)
         let leaf_i: blood.TyId = blood.Ordinal.of(hn.len())

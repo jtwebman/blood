@@ -15,6 +15,9 @@ namespace blood.check;
 @derive(Copy)
 pub enum CallTypeRule { PlainBits, Bits, NoReferences, CopiedArgument, Cloneable, LinearArgument, Discardable, NoInteriorMut }
 
+/// Types nested deeper than `blood.own.MAX_TYPE_DEPTH`.
+priv const TYPE_TOO_DEEP: blood.Feature = blood.Feature.Link { stop: .NominalDepth }
+
 /// Whether `rule` admits only values copied as one load (no heap owner, no reference).
 pub fn call_rule_bitwise(rule: CallTypeRule) -> bool { rule is .PlainBits | .Bits }
 
@@ -134,7 +137,7 @@ priv fn blocker_sig(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, sig
     // A negative field witness needs its path. Such rows (and any with a
     // reference, linear child or open argument) are never installed as shells.
     if bc.frames[fi].row is .Some(row) && env.sigs.shell(row.to_u64()) is .Some(facts) {
-        if bc.active.len() + facts.height().to_u64() > 128 { fail gap(bc.at, blood.Feature.Ownership) }
+        if bc.active.len() + facts.height().to_u64() > blood.own.MAX_TYPE_DEPTH.to_u64() { fail gap(bc.at, TYPE_TOO_DEEP) }
         if facts.has(blood.SHELL_LINEAR) && !(bc.rule is CallTypeRule.LinearArgument) && !(bc.rule is CallTypeRule.NoReferences) && !(bc.rule is CallTypeRule.NoInteriorMut) {
             return Option.Some(CopyBlocker.Linear)
         }
@@ -189,7 +192,7 @@ priv fn blocker_nominal(env: Env, mut s: State, mut bc: BlockerContext, t: blood
     }
     // Polymorphic recursion (`struct T<A> { next: Vec<T<Vec<A>>> }`) mints a new instance at every
     // level, so no key repeats: it is refused here, never walked forever.
-    if bc.active.len() >= 128 { fail gap(bc.at, blood.Feature.Ownership) }
+    if bc.active.len() >= blood.own.MAX_TYPE_DEPTH.to_u64() { fail gap(bc.at, TYPE_TOO_DEEP) }
     let row: Option<u32> = match resolved_row { .Some(r) => .Some(r.to_u32()), .None => .None }
     let generics = match row { Option.Some(r) => { let sig = env.sigs.sig_view(r.to_u64()); sig.generics.len() }, Option.None => env.own.generics.len() }
     if args.len() != generics { fail gap(bc.at, blood.Feature.Generics) }
@@ -351,6 +354,7 @@ priv fn blocker_walk(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, t:
             return .None
         }
         let node = s.b.g.types.nodes[idx].clone()
+        if node is .Named | .Variant { return blocker_named(env, mut s, mut bc, t)? }
         blocker_walk_node(env, mut s, mut bc, fi, t, node)?
     } else {
         match bc.frames[fi].row {
@@ -358,16 +362,31 @@ priv fn blocker_walk(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, t:
                 let ru = r.to_u64()
                 let sig = env.sigs.sig_view(ru)
                 if idx >= sig.types.nodes.len() { fail missing(bc.at, blood.Construct.Malformed) }
+                if sig.types.nodes[idx] is .Named | .Variant { let inst = blocker_import(env, mut s, bc, fi, t)?; return blocker_named(env, mut s, mut bc, inst)? }
                 blocker_walk_node(env, mut s, mut bc, fi, t, sig.types.nodes[idx])?
             }
             Option.None => {
                 if idx >= env.own.types.nodes.len() { fail missing(bc.at, blood.Construct.Malformed) }
+                if env.own.types.nodes[idx] is .Named | .Variant { let inst = blocker_import(env, mut s, bc, fi, t)?; return blocker_named(env, mut s, mut bc, inst)? }
                 blocker_walk_node(env, mut s, mut bc, fi, t, env.own.types.nodes[idx])?
             }
         }
     }
 }
 
+/// A nominal of the body's table. `blocker_walk` comes straight here, past the large frame of
+/// `blocker_walk_node`, so that a type `MAX_TYPE_DEPTH` deep leaves room on a worker's stack.
+priv fn blocker_named(env: Env, mut s: State, mut bc: BlockerContext, t: blood.TyId) -> Option<CopyBlocker> fails { blood.Unsupported } {
+    let idx = blood.Ordinal.index(t)
+    if idx >= s.b.g.types.nodes.len() { fail missing(bc.at, blood.Construct.Malformed) }
+    match s.b.g.types.nodes[idx].clone() {
+        .Named { slot, args } => blocker_nominal(env, mut s, mut bc, t, slot, args)?
+        .Variant { slot, .. } => blocker_nominal(env, mut s, mut bc, t, slot, [])?
+        _ => blocker_walk(env, mut s, mut bc, 0, t)?
+    }
+}
+
+/// Any type but a nominal, which `blocker_walk` hands to `blocker_named`.
 priv fn blocker_walk_node(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, t: blood.TyId, node: blood.TyNode) -> Option<CopyBlocker> fails { blood.Unsupported } {
     let bitwise = call_rule_bitwise(bc.rule)
     match node {
@@ -436,8 +455,6 @@ priv fn blocker_walk_node(env: Env, mut s: State, mut bc: BlockerContext, fi: u6
             if can_memo && bc.tuple_steps > TY_SAME_INLINE_STEPS { let _ = bc.cleared_tuples.insert(key) }
             Option.None
         }
-        blood.TyNode.Named { slot, args } => if fi != 0 { let inst = blocker_import(env, mut s, bc, fi, t)?; blocker_walk(env, mut s, mut bc, 0, inst)? } else { blocker_nominal(env, mut s, mut bc, t, slot, args)? }
-        blood.TyNode.Variant { slot, .. } => if fi != 0 { let inst = blocker_import(env, mut s, bc, fi, t)?; blocker_walk(env, mut s, mut bc, 0, inst)? } else { blocker_nominal(env, mut s, mut bc, t, slot, [])? }
         _ => Option.Some(CopyBlocker.Part)
     }
 }

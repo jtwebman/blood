@@ -185,7 +185,7 @@ pub fn closed_path(mut k: CanonInstKey, slots: Vec<u32>, env: blood.Sigs, p: blo
     blood.SlotPath { slots: [id.to_u16()] }
 }
 
-priv const CLOSE_TYPE_MAX_DEPTH: u32 = 256
+priv const CLOSE_TYPE_MAX_DEPTH: u32 = blood.own.MAX_TYPE_DEPTH
 priv const CLOSE_MEMO_INLINE: u64 = 4
 
 @derive(Copy)

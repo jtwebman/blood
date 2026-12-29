@@ -30,7 +30,7 @@ priv struct WfWrapContext {
     priv env_ix: view Map<blood.Hash, u64>
 }
 
-priv const SIG_WF_CLOSURE_DEPTH: u32 = 128
+priv const SIG_WF_CLOSURE_DEPTH: u32 = blood.own.MAX_TYPE_DEPTH
 
 priv fn WfWrapContext.resolve(ctx: WfWrapContext, home: WfHome, slot: blood.SlotPath) -> Option<WfHome> {
     match home {
