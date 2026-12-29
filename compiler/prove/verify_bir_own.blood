@@ -1608,6 +1608,16 @@ priv fn lt_or_word(mut lt: LoanTable, holder: u32, wi: u64, bits: u64) {
     lt_mark_active(mut lt, holder, hu)
 }
 priv fn lt_set(mut lt: LoanTable, holder: u32, sid: u32) { lt_or_word(mut lt, holder, sid.to_u64() >> 6, 1u64 << (sid.to_u64() & 63)) }
+priv fn lt_unset(mut lt: LoanTable, holder: u32, sid: u32) {
+    let hu = holder.to_u64()
+    if hu >= lt.w0.len() || lt.active_pos.get(hu) == std.u32.MAX { return () }
+    let wi = sid.to_u64() >> 6
+    let keep = ~(1u64 << (sid.to_u64() & 63))
+    if wi == 0 { lt.w0.set(hu, lt.w0.get(hu) & keep) } else if lt.has_overflow && wi - 1 < lt.rows[hu].len() { lt.rows[hu][wi - 1] = lt.rows[hu][wi - 1] & keep }
+    if lt.w0.get(hu) != 0u64 { return () }
+    if lt.has_overflow { for w in lt.rows[hu] { if w != 0u64 { return () } } }
+    lt_clear(mut lt, holder)
+}
 priv fn lt_clear(mut lt: LoanTable, holder: u32) {
     let hu = holder.to_u64(); if hu >= lt.w0.len() { return () }
     let pos = lt.active_pos.get(hu)
@@ -3098,6 +3108,73 @@ priv fn own_check_leaving(
     }
 }
 
+/// The place that a slot shows for as long as the slot lives, and the kind of loan that reading or
+/// lending it began, or none if it's a copy of what the slot `place` holds. Only for a slot that one
+/// store of a whole view fills and nothing else changes.
+priv struct OwnShown { place: compiler.BirPlace, kind: Option<LoanKind> }
+
+priv fn own_shown_places(f: compiler.BirFunction, pl: OwnPlaces) -> Vec<Option<OwnShown>> {
+    let (nr, ns) = (f.reg_types.len(), f.slots.len())
+    let regs: Vec<Option<OwnShown>> = Vec.filled(nr, Option<OwnShown>.None)
+    let filled_by: Vec<u32> = Vec.filled(ns, std.u32.MAX)
+    let changes: Vec<u32> = Vec.filled(ns, 0u32)
+    for bi: u64 in 0..f.blocks.len() {
+        let insts = f.blocks[bi].insts
+        for ii: u64 in 0..insts.len() {
+            let inst = insts[ii]
+            if inst.ownership is Option.Some { value: compiler.OwnershipOp.Read { dst, access } } && inst.op is compiler.BirOp.LoadPlace && dst.to_u64() < nr {
+                match access {
+                    compiler.BirMem.Root { at } | compiler.BirMem.Through { at, .. } => {
+                        regs[dst.to_u64()] = .Some(OwnShown { place: at.clone(), kind: .Some(.Place { exclusive: false, storage: false, forwarded: false }) })
+                    }
+                }
+            }
+            match inst.op {
+                compiler.BirOp.LendPlace { dst, place } if dst.to_u64() < nr => {
+                    regs[dst.to_u64()] = .Some(OwnShown { place: place.clone(), kind: .Some(.StackPlace { forwarded: false }) })
+                }
+                compiler.BirOp.LoadPlace { dst, place } if dst.to_u64() < nr && place.projections.len() == 0 && inst.ownership is Option.Some { value: compiler.OwnershipOp.Copy } => {
+                    regs[dst.to_u64()] = .Some(OwnShown { place: place.clone(), kind: .None })
+                }
+                compiler.BirOp.StorePlace { place, src } if place.projections.len() == 0 && place.root.to_u64() < ns => {
+                    filled_by[place.root.to_u64()] = src
+                }
+                compiler.BirOp.DropSlot => continue
+                _ => ()
+            }
+            let k = pl.k0[bi] + ii
+            for pi: u64 in pl.at[k]..pl.at[k + 1] {
+                let u = pl.uses[pi]
+                if !(u.kind is OwnPlaceKind.Read) && u.place.root.to_u64() < ns { changes[u.place.root.to_u64()] += 1u32 }
+            }
+        }
+    }
+    let out: Vec<Option<OwnShown>> = []
+    for si: u64 in 0..ns {
+        let by = filled_by[si].to_u64()
+        out.push(if by < nr && changes[si] == 1u32 && f.slots[si].kind is (compiler.BirSlotKind.Local | compiler.BirSlotKind.Temp) { regs[by].clone() } else { .None })
+    }
+    out
+}
+
+/// A view or slice copied out of what `root` shows points where the shown value points, never into
+/// that value itself, so it doesn't need the places it was read through.
+priv fn own_forget_shown(mut rloans: LoanTable, arena: LoanArena, shown: Vec<Option<OwnShown>>, root: u32, dlo: u64, dhi: u64) {
+    let at = root.to_u64()
+    for _: u64 in 0..shown.len() {
+        if at >= shown.len() { return () }
+        let Option.Some { value: x } = shown[at] else { return () }
+        if x.kind is .Some(kind) {
+            for i: u64 in 0..arena.specs.len() {
+                if arena.specs[i].kind == kind && own_place_eq(arena.specs[i].lender, x.place) {
+                    for d: u64 in dlo..dhi { lt_unset(mut rloans, d.to_u32(), i.to_u32()) }
+                }
+            }
+        }
+        at = x.place.root.to_u64()
+    }
+}
+
 priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, cfg: BirCfg, own: compiler.FnOwnership, tracked: Vec<bool>, pl: OwnPlaces, slot_flags: buf<u8>, move live_in: Vec<u64>, reg_words: u64, move die_vals: Vec<u32>, move die_start: Vec<u64>, move die_end: Vec<u64>, mut om: OwnMemo) fails { OwnInvalid } {
     let nr = f.reg_types.len(); let ns = f.slots.len(); let nb = f.blocks.len()
     if om.plain_types.len() == 0 && m.types.len() > 0 { om.plain_types = own_plain_types(m, om.abi) }
@@ -3165,6 +3242,7 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
         }
     }
     let copied_out: Vec<bool> = []
+    let shown: Vec<Option<OwnShown>> = []
     loop {
         let ch = false
         for bi: u64 in 0..nb {
@@ -3352,6 +3430,11 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                         let all = place.projections.len() == 0 || own_dst_all_loans(f, own, bt, nr, dst)
                         let align = exact && (dhi - dlo) == (shi - slo) && ((dhi - dlo == 1u64) || compiler.same_bir_ty(m, own_reg_ty_at(f, dst), pty))
                         own_lt_copy_part_range(mut rloans, sloans, arena, dlo, dhi, slo, shi, align, all)
+                        if place.projections.len() > 0 && inst_cur.ownership is Option.Some { value: compiler.OwnershipOp.Copy } && !own_is_tracked(tracked, dst.to_u64())
+                            && own_ty_borrows(tb, own_reg_ty_at(f, dst)) && compiler.same_bir_ty(m, own_reg_ty_at(f, dst), compiler.place_ty(f, place)) {
+                            if shown.len() == 0 { shown = own_shown_places(f, pl) }
+                            own_forget_shown(mut rloans, arena, shown, place.root, dlo, dhi)
+                        }
                     }
                     compiler.BirOp.TakeSlot { dst, slot } if sloans.active.len() > 0 && own_reg_carries(m, f, own, bt, nums, tracked, dst) => {
                         let (slo, shi) = own_slot_range(lay, slot)
