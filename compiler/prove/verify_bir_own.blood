@@ -2113,6 +2113,11 @@ priv fn own_reg_carries(m: compiler.BirModule, f: compiler.BirFunction, own: com
     (tracked.len() == 0 || (i < tracked.len() && !tracked[i])) && tu < m.types.len()
         && !(compiler.reads_by_value_immediate(m, ty) is .Some(true) || own_ty_plain(nums, ty))
 }
+/// Whether a register is of a type that holds only numbers but is passed by its address.
+priv fn own_parks_address(m: compiler.BirModule, f: compiler.BirFunction, nums: Vec<bool>, tracked: Vec<bool>, r: u32) -> bool {
+    let i = r.to_u64()
+    i < f.reg_types.len() && !own_is_tracked(tracked, i) && own_ty_plain(nums, f.reg_types[i]) && !(compiler.reads_by_value_immediate(m, f.reg_types[i]) is .Some(true))
+}
 priv fn own_cap0_str_regs(m: compiler.BirModule, f: compiler.BirFunction, cfg: BirCfg, own: compiler.FnOwnership) -> Vec<bool> {
     let nr = f.reg_types.len(); let cap0 = Vec.filled(nr, false); let any_c0 = false
     for blk in f.blocks { for inst in blk.insts {
@@ -3435,6 +3440,13 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                             if shown.len() == 0 { shown = own_shown_places(f, pl) }
                             own_forget_shown(mut rloans, arena, shown, place.root, dlo, dhi)
                         }
+                    }
+                    // A value of only numbers carries nothing, but the address of a frame slot can be parked in
+                    // a slot of its type too: read back whole and not copied, it's still that address.
+                    compiler.BirOp.LoadPlace { dst, place } if sloans.active.len() > 0 && inst_cur.ownership is Option.None && place.projections.len() == 0 && place.root.to_u64() < ns && own_parks_address(m, f, nums, tracked, dst) => {
+                        let (slo, shi) = own_slot_range(lay, place.root)
+                        let (dlo, dhi) = own_reg_range(lay, dst)
+                        own_lt_copy_part_range(mut rloans, sloans, arena, dlo, dhi, slo, shi, false, false)
                     }
                     compiler.BirOp.TakeSlot { dst, slot } if sloans.active.len() > 0 && own_reg_carries(m, f, own, bt, nums, tracked, dst) => {
                         let (slo, shi) = own_slot_range(lay, slot)
