@@ -1629,31 +1629,53 @@ pub fn std.os.port_of(fd: std.os.Fd) -> u16 needs { std.os.Libc } fails { std.os
     }
 }
 
-/// The IPv4 peer address `fd` is connected to, in host byte order: `getpeername`'s `sin_addr`,
-/// which a reverse proxy puts in `X-Forwarded-For`. Fails `EAFNOSUPPORT` if `getpeername` returns
-/// a non-`AF_INET` address or fewer than `16` address bytes.
-pub fn std.os.peer_addr(fd: std.os.Fd) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
+/// The IPv4 or IPv6 address and port `fd` is bound to, as `getsockname` answers them: for an accepted
+/// connection, the address its client dialed. Fails `EAFNOSUPPORT` for any other family, such as a
+/// Unix-domain socket. An unbound socket answers the unspecified address and port `0`, except on
+/// Windows, where it fails `EINVAL`.
+pub fn std.os.local_socket_addr(fd: std.os.Fd) -> std.sys.SocketAddr needs { std.os.Libc } fails { std.os.Errno } {
+    socket_name_of(fd, false)?
+}
+
+/// The IPv4 or IPv6 address and port at the other end of `fd`, as `getpeername` answers them. Fails
+/// `ENOTCONN` when `fd` isn't connected, and `EAFNOSUPPORT` for any other family, such as a
+/// Unix-domain socket.
+pub fn std.os.peer_socket_addr(fd: std.os.Fd) -> std.sys.SocketAddr needs { std.os.Libc } fails { std.os.Errno } {
+    socket_name_of(fd, true)?
+}
+
+priv fn socket_name_of(fd: std.os.Fd, of_peer: bool) -> std.sys.SocketAddr needs { std.os.Libc } fails { std.os.Errno } {
     if std.os.target() is .Windows {
-        return std.sys.win_net_peer_addr(fd.raw)?
+        return std.sys.win_net_socket_name(fd.raw, of_peer)?
     }
     let raw: i32 = fd.raw
     loop {
-        let got: std.os.Attempt<u32> = {
-            let sin: std.os.SockAddrIn = std.os.SockAddrIn { len: 0u8, family: 0u8, port: 0u16, addr: 0u32, zero: [0u8; 120] }
-            let len: std.os.SockLen = std.os.SockLen { len: SOCKADDR_STORAGE_LEN }
-            try {
-                std.os.Libc.getpeername(raw, mut sin, mut len)?
-                match std.os.sockaddr_decode(sin, len.len)? {
-                    .V4 { ip, .. } => std.os.Attempt.Done { value: ip.bits() },
-                    .V6 { .. } => std.os.Attempt.Err { code: std.os.EAFNOSUPPORT },
-                }
-            } catch {
-                std.os.Errno { code } => std.os.interrupted<u32>(code)
+        let name: std.os.SockAddrIn = std.os.sockaddr_in(0, 0)
+        let len: std.os.SockLen = std.os.SockLen { len: SOCKADDR_STORAGE_LEN }
+        let got: std.os.Attempt<()> = try {
+            if of_peer {
+                std.os.Libc.getpeername(raw, mut name, mut len)?
+            } else {
+                std.os.Libc.getsockname(raw, mut name, mut len)?
             }
+            std.os.Attempt.Done { value: () }
+        } catch {
+            std.os.Errno { code } => std.os.interrupted(code),
         }
-        if std.os.settle(got)? is .Some(value) { break value } else { continue }
+        if std.os.settle(got)? is .Some(_) { return std.os.sockaddr_decode(name, len.len)? }
     }
 }
+
+/// The IPv4 peer address `fd` is connected to, in host byte order: `getpeername`'s `sin_addr`,
+/// which a reverse proxy puts in `X-Forwarded-For`. Fails `EAFNOSUPPORT` for a peer of any other
+/// family; [[std.os.peer_socket_addr]] answers IPv6 too, with the port.
+pub fn std.os.peer_addr(fd: std.os.Fd) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
+    match std.os.peer_socket_addr(fd)? {
+        .V4 { ip, .. } => ip.bits(),
+        .V6 { .. } => fail std.os.Errno { code: std.os.EAFNOSUPPORT },
+    }
+}
+
 /// Outcome of starting a non-blocking TCP dial ([[std.os.tcp_connect_start]]).
 ///
 /// Both variants carry an owned, non-blocking, close-on-exec stream socket (`O_NONBLOCK` /

@@ -1114,6 +1114,29 @@ priv fn simnet_local_port_op(st: NetState, fd: i32) -> u16 fails { std.sys.IoErr
     }
 }
 
+/// The address `fd` is bound to, or with `of_peer` the one it's connected to.
+priv fn simnet_socket_name_op(st: NetState, fd: i32, of_peer: bool) -> std.sys.SocketAddr fails { std.sys.IoError } {
+    let .Some(idx) = simnet_slot(fd, st.sockets.len()) else { fail simnet_badf() }
+    let .Some(sock) = st.sockets[idx] else { fail simnet_badf() }
+    let peer: Option<std.sys.SocketAddr> = match sock.role {
+        .Connected { conn } if !conn.connect_pending && conn.connect_err == 0 && !conn.reset => .Some(
+            if conn.is_v6 { std.sys.SocketAddr.v6_scoped(conn.peer_addr_v6, conn.peer_port, conn.peer_scope_v6) } else { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(conn.peer_addr), conn.peer_port) }
+        ),
+        .Datagram { dgram } => dgram.peer,
+        _ => .None,
+    }
+    if of_peer { return peer ?? fail std.sys.io_of(std.os.ENOTCONN, "") }
+    match sock.role {
+        .Unbound { family, .. } => match family {
+            .V4 => std.sys.SocketAddr.unspecified(0),
+            .V6 => std.sys.SocketAddr.unspecified_v6(0),
+        },
+        .Listening { state } => state.local,
+        .Connected { conn } => if conn.is_v6 { std.sys.SocketAddr.v6_scoped(conn.local_addr_v6, conn.local_port, conn.local_scope_v6) } else { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(conn.local_addr), conn.local_port) },
+        .Datagram { dgram } => dgram.local,
+    }
+}
+
 priv fn simnet_bind_op(mut st: NetState, fd: i32, addr: std.sys.SocketAddr) fails { std.sys.IoError } {
     let .Some(idx) = simnet_slot(fd, st.sockets.len()) else { fail simnet_badf() }
     let .Some(SimSocket { gen, role, nonblocking, read_rev }) = simnet_take_slot(mut st, idx) else {
@@ -2147,6 +2170,9 @@ pub shareable service NetCtrl {
     fn set_nonblocking(fd: i32, on: bool) fails { std.sys.IoError };
     fn is_nonblocking(fd: i32) -> bool;
     fn local_port(fd: i32) -> u16 fails { std.sys.IoError };
+    fn socket_name(_fd: i32, _of_peer: bool) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
     fn send_chunk(fd: i32, bytes: Vec<u8>, now_ns: u64, dec: NetDecision) -> u64 fails { std.sys.IoError };
     fn recv_chunk(fd: i32, max_len: u64, now_ns: u64, dec: NetDecision) -> Vec<u8> fails { std.sys.IoError };
     fn readable(fd: i32, now_ns: u64) -> u64 fails { std.sys.IoError };
@@ -2221,6 +2247,9 @@ pub layer SimNetStore(): NetCtrl {
     }
     fn local_port(fd: i32) -> u16 fails { std.sys.IoError } {
         simnet_unwrap_io<u16>(std.sync.Shared.with_mutex<NetState, Result<u16, std.sys.IoError>>(state, |mut st: NetState| -> Result<u16, std.sys.IoError> { try { .Ok(simnet_local_port_op(st, fd)?) } catch { e => .Err(e) } }))?
+    }
+    fn socket_name(fd: i32, of_peer: bool) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        simnet_unwrap_io<std.sys.SocketAddr>(std.sync.Shared.with_mutex<NetState, Result<std.sys.SocketAddr, std.sys.IoError>>(state, |mut st: NetState| -> Result<std.sys.SocketAddr, std.sys.IoError> { try { .Ok(simnet_socket_name_op(st, fd, of_peer)?) } catch { e => .Err(e) } }))?
     }
     fn send_chunk(fd: i32, bytes: Vec<u8>, now_ns: u64, dec: NetDecision) -> u64 fails { std.sys.IoError } {
         simnet_unwrap_io<u64>(std.sync.Shared.with_mutex<NetState, Result<u64, std.sys.IoError>>(state, |mut st: NetState| -> Result<u64, std.sys.IoError> { try { .Ok(simnet_send_chunk_op(mut st, fd, bytes, now_ns, dec)?) } catch { e => .Err(e) } }))?
@@ -2547,6 +2576,12 @@ pub layer SimNet: std.sys.Net needs { NetCtrl, ClockCtrl, TapeCtrl } {
     }
     fn local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError } {
         NetCtrl.local_port(fd.raw)?
+    }
+    fn local_addr(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        NetCtrl.socket_name(fd.raw, false)?
+    }
+    fn peer_addr(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        NetCtrl.socket_name(fd.raw, true)?
     }
     fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
         if bytes.len() == 0 { return }
