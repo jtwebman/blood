@@ -1882,19 +1882,16 @@ test "Net.Live IPv6 TCP listen, connect, connect_fd, dial_udp, and error paths" 
         let cli_nodelay: i32 = provide { std.os.Libc } { std.os.get_option(cli, std.os.IPPROTO_TCP, std.os.TCP_NODELAY)? }
         let srv_nodelay: i32 = provide { std.os.Libc } { std.os.get_option(srv, std.os.IPPROTO_TCP, std.os.TCP_NODELAY)? }
         assert cli_nodelay != 0 && srv_nodelay != 0
-        // IPv4-only std.os.peer_addr rejects a connected IPv6 socket with EAFNOSUPPORT on POSIX
-        // (Windows win_net_peer_addr passes a 16-byte buffer and may surface EINVAL).
-        if !(std.os.target() is .Windows) {
-            let peer_err: i32 = provide { std.os.Libc } {
-                try {
-                    let _ = std.os.peer_addr(cli)?
-                    0i32
-                } catch {
-                    std.os.Errno { code } => code,
-                }
+        // IPv4-only std.os.peer_addr rejects a connected IPv6 socket.
+        let peer_err: i32 = provide { std.os.Libc } {
+            try {
+                let _ = std.os.peer_addr(cli)?
+                0i32
+            } catch {
+                std.os.Errno { code } => code,
             }
-            assert peer_err == std.os.EAFNOSUPPORT
         }
+        assert peer_err == std.os.EAFNOSUPPORT
 
         std.sys.Net.send(cli, b"tcp-v6-hi")?
         std.sys.Net.shutdown_write(cli)?
@@ -3416,5 +3413,116 @@ test "Net.Live: tasks receiving from one datagram socket each keep its receive t
         assert std.rt.monotonic_ns() - start < 1_500_000_000
         net_wait_set_rcvtimeo(udp, 0)?
         assert net_wait_receive_all(udp, 0, 4)? == 4
+    }
+}
+
+/// The errno `std.sys.Net.peer_addr(fd)` fails with, or `0`.
+priv fn peer_addr_errno(fd: std.os.Fd) -> i32 needs { std.sys.Net } {
+    try {
+        let _ = std.sys.Net.peer_addr(fd)?
+        0i32
+    } catch {
+        e => v6_io_errno(e),
+    }
+}
+
+/// Connects to a listener on `home` and checks that both ends name the same two addresses.
+priv fn check_socket_names(home: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener: std.os.Fd = std.sys.Net.listen(home, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let served: std.sys.SocketAddr = std.sys.Net.local_addr(listener)?
+    assert served.port() != 0u16 && served.port() == std.sys.Net.local_port(listener)?
+    assert served == home.with_port(served.port())
+    assert peer_addr_errno(listener) == std.os.ENOTCONN
+
+    let cli: std.os.Fd = std.sys.Net.connect(served, .None)?
+    defer std.sys.Net.close_quiet(move cli)
+    let srv: std.os.Fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move srv)
+    let dialed_from: std.sys.SocketAddr = std.sys.Net.local_addr(cli)?
+    assert dialed_from == home.with_port(dialed_from.port()) && dialed_from.port() != served.port()
+    assert std.sys.Net.peer_addr(cli)? == served
+    assert std.sys.Net.local_addr(srv)? == served
+    assert std.sys.Net.peer_addr(srv)? == dialed_from
+
+    // The address outlives the peer's half of the connection.
+    std.sys.Net.shutdown_write(cli)?
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert std.sys.Net.recv_upto(srv, mut rx, 8u64)? == 0u64
+    assert std.sys.Net.peer_addr(srv)? == dialed_from
+
+    let server: std.os.Fd = std.sys.bind_udp(home)?
+    defer std.sys.Net.close_quiet(move server)
+    let serves: std.sys.SocketAddr = std.sys.Net.local_addr(server)?
+    assert serves.port() != 0u16 && peer_addr_errno(server) == std.os.ENOTCONN
+    let asker: std.os.Fd = std.sys.dial_udp(serves)?
+    defer std.sys.Net.close_quiet(move asker)
+    assert std.sys.Net.peer_addr(asker)? == serves
+}
+
+/// Whether this host has no IPv6 loopback.
+priv fn lacks_v6() -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    match move (try std.sys.Net.listen(std.sys.SocketAddr.localhost_v6(0u16), std.sys.ListenOptions {})) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            false
+        },
+        .Err(e) => {
+            let code: i32 = v6_io_errno(e)
+            if code != std.os.EAFNOSUPPORT && code != std.os.EADDRNOTAVAIL { fail e }
+            true
+        },
+    }
+}
+
+test "Net.Live local_addr and peer_addr name both ends of IPv4 and IPv6 sockets" {
+    if std.os.target() is .Wasm { return }
+    provide { std.sys.Net.Live } {
+        check_socket_names(std.sys.SocketAddr.localhost(0u16))?
+        if !lacks_v6()? { check_socket_names(std.sys.SocketAddr.localhost_v6(0u16))? }
+    }
+}
+
+test "SimNet local_addr and peer_addr name both ends of IPv4 and IPv6 sockets" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimNet } {
+        check_socket_names(std.sys.SocketAddr.localhost(0u16))?
+        check_socket_names(std.sys.SocketAddr.localhost_v6(0u16))?
+        let unbound: std.os.Fd = std.sys.Net.socket(.V6, .Stream)?
+        defer std.sys.Net.close_quiet(move unbound)
+        assert std.sys.Net.local_addr(unbound)? == std.sys.SocketAddr.unspecified_v6(0u16)
+        assert peer_addr_errno(unbound) == std.os.ENOTCONN
+    }
+}
+
+test "Net.Live local_addr of an unbound socket is unspecified, and Invalid on Windows" {
+    if std.os.target() is .Wasm { return }
+    provide { std.sys.Net.Live } {
+        let unbound: std.os.Fd = std.sys.Net.socket(.V4, .Stream)?
+        defer std.sys.Net.close_quiet(move unbound)
+        match try std.sys.Net.local_addr(unbound) {
+            .Ok(a) => { assert !(std.os.target() is .Windows) && a == std.sys.SocketAddr.unspecified(0u16) },
+            .Err(e) => { assert std.os.target() is .Windows && v6_io_errno(e) == std.os.EINVAL },
+        }
+        assert peer_addr_errno(unbound) == std.os.ENOTCONN
+    }
+}
+
+test "Net.Live local_addr and peer_addr refuse Unix sockets with EAFNOSUPPORT" {
+    if !(std.os.target() is .Linux | .MacOs) { return }
+    provide { std.os.Libc, std.sys.Net.Live } {
+        let (a, b) = std.os.unix_pair()?
+        defer std.os.close_quiet(move a)
+        defer std.os.close_quiet(move b)
+        assert peer_addr_errno(a) == std.os.EAFNOSUPPORT
+        assert (try std.sys.Net.local_addr(b)) is .Err(e) && v6_io_errno(e) == std.os.EAFNOSUPPORT
+    }
+}
+
+test "local_addr and peer_addr fail ENOTSUP in a layer that leaves them out" {
+    provide { std.sys.net_tests.CustomMulticastNet } {
+        let fd: std.os.Fd = std.sys.Net.socket(.V4, .Stream)?
+        defer std.sys.Net.close_quiet(move fd)
+        assert peer_addr_errno(fd) == std.os.ENOTSUP
+        assert (try std.sys.Net.local_addr(fd)) is .Err(e) && v6_io_errno(e) == std.os.ENOTSUP
     }
 }

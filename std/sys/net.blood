@@ -139,6 +139,20 @@ pub shareable service std.sys.Net default std.sys.Net.Live {
     fn local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
     }
+    /// The IPv4 or IPv6 address and port `fd` is bound to: for an accepted connection, the address its
+    /// client dialed. Fails `std.os.EAFNOSUPPORT` for a Unix-domain socket. An unbound socket answers
+    /// the unspecified address and port `0`, except on Windows, where it fails `.Invalid`. Layers that
+    /// do not override this op fail `std.os.ENOTSUP`; WASM fails `std.os.ENOSYS`.
+    fn local_addr(_fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    /// The IPv4 or IPv6 address and port at the other end of `fd`: for an accepted connection, its
+    /// client's. Fails `std.os.ENOTCONN` when `fd` is not connected, or no longer is after a reset, and
+    /// `std.os.EAFNOSUPPORT` for a Unix-domain socket. Layers that do not override this op fail
+    /// `std.os.ENOTSUP`; WASM fails `std.os.ENOSYS`.
+    fn peer_addr(_fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
     /// Joins IPv4 socket `fd` to multicast group `multiaddr` (`224.0.0.0/4`) on local interface
     /// `interface` (`Ipv4Addr.UNSPECIFIED` selects the OS default interface). Rejects
     /// non-multicast `multiaddr` with `IoKind.Invalid` and negative descriptors with
@@ -999,6 +1013,22 @@ pub layer std.sys.Net.Live: std.sys.Net {
             } catch {
                 std.os.Errno { code } => fail std.sys.io_of(code, ""),
             }
+        }
+    }
+    fn local_addr(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        if std.os.target() is .Wasm { fail std.sys.io_of(std.os.ENOSYS, "") }
+        try {
+            provide { std.os.Libc } { std.os.local_socket_addr(fd)? }
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, ""),
+        }
+    }
+    fn peer_addr(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
+        if std.os.target() is .Wasm { fail std.sys.io_of(std.os.ENOSYS, "") }
+        try {
+            provide { std.os.Libc } { std.os.peer_socket_addr(fd)? }
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, ""),
         }
     }
     fn local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } {

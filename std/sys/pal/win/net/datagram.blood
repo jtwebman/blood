@@ -175,8 +175,9 @@ pub fn std.rt.win_net_port_of(raw: i32) -> u16 fails { std.os.Errno } {
     }
 }
 
-/// Reads the host-byte-order IPv4 peer address of connected Windows socket `raw` via `getpeername`.
-pub fn std.sys.win_net_peer_addr(raw: i32) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
+/// Reads the IPv4 or IPv6 address and port of Windows socket `raw`: its peer's via `getpeername` when
+/// `of_peer`, else its own via `getsockname`, which fails `EINVAL` while `raw` is unbound.
+pub fn std.sys.win_net_socket_name(raw: i32, of_peer: bool) -> std.sys.SocketAddr fails { std.os.Errno } {
     if !(std.os.target() is .Windows) {
         fail std.os.Errno { code: std.os.ENOSYS }
     }
@@ -184,13 +185,13 @@ pub fn std.sys.win_net_peer_addr(raw: i32) -> u32 needs { std.os.Libc } fails { 
     let sock: u64 = pin.handle
     defer win_fd_unpin(move pin)
     loop {
-        let sin: std.os.SockAddrIn = std.os.sockaddr_in(0u16, 0u32)
-        let len: std.os.SockLen = std.os.SockLen { len: 16u32 }
+        let name: std.os.SockAddrIn = std.os.sockaddr_in(0u16, 0u32)
+        let len: std.os.SockLen = std.os.SockLen { len: 128u32 }
         let rc: i32 = provide { WinNetSys } {
-            WinNetSys.getpeername(sock, mut sin, mut len)
+            if of_peer { WinNetSys.getpeername(sock, mut name, mut len) } else { WinNetSys.getsockname(sock, mut name, mut len) }
         }
         if rc != std.sys.WIN_SOCKET_ERROR {
-            break std.os.htonl(sin.addr)
+            return std.os.sockaddr_decode(name, len.len)?
         }
         let code: i32 = win_last_wsa_errno()
         if code != std.os.EINTR {
