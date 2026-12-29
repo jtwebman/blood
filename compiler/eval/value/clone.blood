@@ -383,7 +383,7 @@ priv fn heap_clone_node(m: compiler.BirModule, h: Heap, id: CellId, ty: u32, mod
 }
 
 priv fn heap_clone_cost_enter(m: compiler.BirModule, h: Heap, wv: WalkVal, ty: u32, depth: u64, mode: u8, mut stack: Vec<CloneCostFrame>, mut visiting: Set<u32>, mut memo: Map<u64, StrCloneCost>) -> Option<StrCloneCost> fails { Gap } {
-    if depth > 64 { fail Gap { what: "value clone nesting limit" } }
+    if depth > EVAL_TREE_STACK_LIMIT { fail Gap { what: "value clone nesting limit" } }
     if heap_clone_leaf_cost(m, wv, ty, mode) is .Some(c) { return .Some(c) }
     let .Cell(id) = wv else { return .Some(StrCloneCost {}) }
     if heap_ty_no_str(m, ty) {
@@ -395,7 +395,7 @@ priv fn heap_clone_cost_enter(m: compiler.BirModule, h: Heap, wv: WalkVal, ty: u
     let key = (id.raw.to_u64() << 32) | ty.to_u64()
     if visiting.contains(id.raw) { fail Gap { what: "cyclic value in clone" } }
     if memo.get_cloned(key) is .Some(cached) {
-        if cached.height.to_u64() > 64 - depth { fail Gap { what: "value clone nesting limit" } }
+        if cached.height.to_u64() > EVAL_TREE_STACK_LIMIT - depth { fail Gap { what: "value clone nesting limit" } }
         return .Some(cached)
     }
     let _ = heap_check_id(h, id)?
@@ -752,7 +752,7 @@ priv struct ReservedFrame {
 }
 
 priv fn heap_clone_reserved_enter(m: compiler.BirModule, mut h: Heap, wv: WalkVal, ty: u32, trim: StrCapTrim, depth: u64, mut diff_cache: Map<u32, bool>, mut stack: Vec<ReservedFrame>, mut visiting: Set<u32>) -> Option<Val> fails { Gap } {
-    if depth > 64 { fail Gap { what: "buf_filled element nesting limit" } }
+    if depth > EVAL_TREE_STACK_LIMIT { fail Gap { what: "buf_filled element nesting limit" } }
     let .Cell(id) = wv else { fail Gap { what: "expected heap cell for reserved clone" } }
     if visiting.contains(id.raw) { fail Gap { what: "cyclic value in clone" } }
     match heap_reserved_classify(m, h, id, ty, trim, depth, mut diff_cache)? {

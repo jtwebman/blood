@@ -2866,31 +2866,31 @@ test "R18: cut catch-all level truncation, relaxed slotless cut lenders, multi-l
     let d_p = ps_r18_domains(move tree_p, [], [], [])
     let loans_p = LoanTable { metas: [], lender_pool: [], parent_words: [], entry_param_loans: [], use_loan: [], read_loan: [] }
     let cur_p = StateCursor { discover: false, leaves: [], origins: origin_scratch_new(0, 1), vacancies: [] }
-    let deep_elem: Vec<blood.PathStep> = Vec.filled(65, blood.PathStep.Field { index: 0 })
+    let deep_elem: Vec<blood.PathStep> = Vec.filled(MAX_TYPE_DEPTH.to_u64() + 1, blood.PathStep.Field { index: 0 })
     deep_elem.push(blood.PathStep.Element)
     deep_elem.push(blood.PathStep.Field { index: 1 })
     deep_elem.push(blood.PathStep.Element)
     assert ps_note_write_is_budget(g_syn, env_syn, d_p, loans_p, cur_p, p0, deep_elem, true)
-    let deep_deref: Vec<blood.PathStep> = Vec.filled(64, blood.PathStep.Field { index: 0 })
+    let deep_deref: Vec<blood.PathStep> = Vec.filled(MAX_TYPE_DEPTH.to_u64(), blood.PathStep.Field { index: 0 })
     deep_deref.push(blood.PathStep.Deref)
     deep_deref.push(blood.PathStep.Field { index: 0 })
     deep_deref.push(blood.PathStep.Element)
     assert ps_note_write_is_budget(g_syn, env_syn, d_p, loans_p, cur_p, p0, deep_deref, true)
-    let deep_fields: Vec<blood.PathStep> = Vec.filled(68, blood.PathStep.Field { index: 0 })
+    let deep_fields: Vec<blood.PathStep> = Vec.filled(MAX_TYPE_DEPTH.to_u64() + 4, blood.PathStep.Field { index: 0 })
     let rows_f: Vec<Vec<blood.ParamPath>> = [Vec.new<blood.ParamPath>()]
     flow_note_write(g_syn, env_syn, d_p, loans_p, cur_p, 7u32, p0, deep_fields, true, mut rows_f)?
-    let want_64 = blood.ParamPath { input: 0, steps: Vec.filled(64, blood.PathStep.Field { index: 0 }) }
-    assert rows_f[0].len() == 1 && rows_f[0].contains(want_64)
+    let want_cut = blood.ParamPath { input: 0, steps: Vec.filled(MAX_TYPE_DEPTH.to_u64(), blood.PathStep.Field { index: 0 }) }
+    assert rows_f[0].len() == 1 && rows_f[0].contains(want_cut)
 
     // Deep materialized tree path (> `MAX_TYPE_DEPTH`): `flow_extend_deepest` advances `dlen`
-    // before capping so the full 71-step path (including nested `Element`s) is preserved.
+    // before capping so the full path (including nested `Element`s) is preserved.
     let tree_d = own_path_tree_new()
     let pd0 = own_path_intern(mut tree_d, blood.cfg.Root.Local { local: blood.Ordinal.of(0) }, [])
     let at_d = pd0
-    for _ in 0..68 { at_d = own_path_child(mut tree_d, at_d, blood.PathStep.Field { index: 0 }) }
+    for _ in 0u32..MAX_TYPE_DEPTH + 4 { at_d = own_path_child(mut tree_d, at_d, blood.PathStep.Field { index: 0 }) }
     own_path_finish_euler(mut tree_d)
     let d_deep = ps_r18_domains(move tree_d, [], [], [])
-    let long_steps: Vec<blood.PathStep> = Vec.filled(68, blood.PathStep.Field { index: 0 })
+    let long_steps: Vec<blood.PathStep> = Vec.filled(MAX_TYPE_DEPTH.to_u64() + 4, blood.PathStep.Field { index: 0 })
     long_steps.push(blood.PathStep.Element)
     long_steps.push(blood.PathStep.Field { index: 1 })
     long_steps.push(blood.PathStep.Element)

@@ -818,25 +818,27 @@ test "pat view binds: diamond DAGs, depth cap, mutual recursion, and owned gener
         "}",
     ]), ".f"), "accepted")
 
-    let deep_ok_chain = pv_struct_chain("CDepthOk", 61, "str")
-    pv_chk(mut errs, "depth_63_accepted", pv_or_reject(pv_join_lines([
+    let ok_links = MAX_TYPE_DEPTH.to_u64() - 3
+    let deep_ok_chain = pv_struct_chain("CDepthOk", ok_links, "str")
+    pv_chk(mut errs, "below_the_limit_accepted", pv_or_reject(pv_join_lines([
         deep_ok_chain,
-        "enum DeepOkSlot { Empty, Full(CDepthOk61) }",
-        "fn f(slot: DeepOkSlot) -> std.Option<view CDepthOk61> from { slot } {",
+        "enum DeepOkSlot { Empty, Full(CDepthOk$ok_links) }",
+        "fn f(slot: DeepOkSlot) -> std.Option<view CDepthOk$ok_links> from { slot } {",
         "    if slot is .Full(v) { .Some { value: v } } else { .None }",
         "}",
     ]), ".f"), "accepted")
 
-    let deep_chain = pv_struct_chain("CDepth", 62, "str")
+    let deep_links = ok_links + 1
+    let deep_chain = pv_struct_chain("CDepth", deep_links, "str")
     let deep_src = pv_join_lines([
         deep_chain,
-        "enum DeepSlot { Empty, Full(CDepth62) }",
-        "fn f(slot: DeepSlot) -> std.Option<view CDepth62> from { slot } {",
+        "enum DeepSlot { Empty, Full(CDepth$deep_links) }",
+        "fn f(slot: DeepSlot) -> std.Option<view CDepth$deep_links> from { slot } {",
         "    if slot is .Full(v) { .Some { value: v } } else { .None }",
         "}",
     ])
     let deep_probe = compile_probe("${PAT_VIEW_STD}${deep_src}", ".f")?
-    pv_chk(mut errs, "depth_64_fail_closed", deep_probe.verdict, "not_copyable")
+    pv_chk(mut errs, "at_the_limit_fail_closed", deep_probe.verdict, "unsupported:link: nominal_depth")
     assert !pv_has_variant_lend(deep_probe.cfg)
 
     let nested_deep = pv_struct_chain("ND", 19, "str")

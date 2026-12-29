@@ -2021,7 +2021,7 @@ test "VolatileZero in VM zeroes typed scalars, bools, subslices, empty/ZST slice
     let bnc = heap_put(mut h, Cell.Buf { items: [nc0] })
     assert try { let _ = seq_test_run_vz(m, 21u32, bnc, 0u64, 1u64, mut h)?; false } catch { Gap { what } => what.contains("volatile_zero"), Trap { .. } => false }
 
-    // Repeated 40-deep tuple DAGs stay linear (both ZST and non-ZST); depth 63 ok, depth 64 rejected.
+    // Repeated 40-deep tuple DAGs stay linear (both ZST and non-ZST); one level below the stack limit ok, one more rejected.
     let md = compiler.empty_module()
     md.types = [compiler.BirTypeNode.Unit, compiler.BirTypeNode.Scalar { scalar: compiler.BirScalar.U64 }]
     for _: u64 in 0u64..40u64 {
@@ -2031,7 +2031,7 @@ test "VolatileZero in VM zeroes typed scalars, bools, subslices, empty/ZST slice
     let sl_dag = md.types.len().to_u32()
     md.types.push(compiler.BirTypeNode.Slice { elem: 41u32 })
     let z_prev = 0u32
-    for _: u64 in 0u64..63u64 {
+    for _: u64 in 0u64..EVAL_TREE_STACK_LIMIT - 1 {
         md.types.push(compiler.BirTypeNode.Tuple { items: [z_prev, z_prev] })
         z_prev = (md.types.len() - 1u64).to_u32()
     }
@@ -4022,11 +4022,12 @@ test "iterative clone handles a 200-node boxed List across clone, repeat, and Bu
     assert heap_id(bf0)?.raw != root_id && heap_id(bf1)?.raw != root_id && heap_id(bf0)?.raw != heap_id(bf1)?.raw
 }
 
-test "iterative clone rejects List<Rec65> chains at the nesting limit atomically" {
+test "iterative clone rejects a List of records too deep at the nesting limit atomically" {
     let m = interp_module([])
     m.types.push(compiler.BirTypeNode.Str)
     let prev = 3u32
-    for i in 0..65u64 {
+    let links = EVAL_TREE_STACK_LIMIT + 1
+    for i in 0..links {
         m.types.push(compiler.BirTypeNode.Struct { def: i.to_u32() })
         let st_ty = (m.types.len() - 1u64).to_u32()
         m.structs.push(compiler.BirStructDef { def: i.to_u32(), fields: [compiler.BirField { name: "x", ty: prev }], field_ranges: [Option.None] })
@@ -4049,7 +4050,7 @@ test "iterative clone rejects List<Rec65> chains at the nesting limit atomically
 
     let h = heap_new()
     let rec: Val = Val.Str { s: str_repeat_x(24u64), cap: 384u64 }
-    for _i in 0..65u64 {
+    for _i in 0..links {
         rec = heap_put(mut h, Cell.Record { fields: [rec] })
     }
     let root = heap_put(mut h, Cell.Enum { variant: 0u32, fields: [] })
