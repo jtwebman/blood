@@ -160,8 +160,9 @@ impl std.Json for HostileToJson {
             .RebindOut => {
                 if out.len() >= 300 {
                     out[0] = 0xff
-                    let clean: [u8] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                    out = clean
+                    // Text with something in it is read-only, so a method can't leave it in `out`.
+                    // `encode` must still check the buffer it gave, not the slice it gets back.
+                    out = b""
                 }
                 at = 300
             },
