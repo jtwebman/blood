@@ -137,7 +137,7 @@ pub fn requires_intrinsic_ok(s: State, dst: blood.cfg.TempId, row: blood.intrins
 // `sig_wf_has_closure_node` in sig/type_wf/wrap.blood).
 priv const PRED_ROOT_ROW: u32 = std.u32.MAX
 priv const PRED_OWN_ROW: u32 = std.u32.MAX - 1u32
-priv const PRED_MAX_DEPTH: u32 = 128u32
+priv const PRED_MAX_DEPTH: u32 = blood.own.MAX_TYPE_DEPTH
 
 pub fn predicate_sig_row(env: Env, path: blood.SlotPath, at: blood.Site) -> Option<u32> fails { blood.Unsupported } {
     if path.slots.len() == 0 { Option<u32>.None } else { Option.Some(row_of(env, path, at)?.to_u32()) }

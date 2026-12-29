@@ -69,11 +69,11 @@ priv fn sn_step_param_ref(d: blood.Def, e: std.meta.Expr, sig_params: Vec<blood.
     Option.Some((values.len() - 1).to_u32())
 }
 
-/// Per-branch depth cap matching `blood.own`'s private `MAX_TYPE_DEPTH`.
-priv const SN_PLAIN_BITS_DEPTH_MAX: u32 = 64u32
+/// Per-branch depth cap.
+priv const SN_PLAIN_BITS_DEPTH_MAX: u32 = blood.own.MAX_TYPE_DEPTH
 
-/// Total step cap matching `blood.own`'s private `MAX_KIND_WALK_STEPS`.
-priv const SN_PLAIN_BITS_STEP_MAX: u64 = 65536u64
+/// Total step cap.
+priv const SN_PLAIN_BITS_STEP_MAX: u64 = blood.own.MAX_KIND_WALK_STEPS
 
 /// One generic argument captured at a `TyNode.Named` instantiation, substituted lazily when
 /// a `TyNode.Param` inside the generic row is reached. `ty` indexes `src_row`'s own type table

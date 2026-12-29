@@ -343,7 +343,7 @@ priv enum ClosureHome {
 }
 
 @derive(Copy)
-priv enum ClosureHit { No, Yes, Malformed }
+priv enum ClosureHit { No, Yes, Malformed, TooDeep }
 
 /// Shared inputs for `sig_ty_has_closure_in` and `blocker_contains_closure_*`.
 @derive(Copy)
@@ -384,21 +384,25 @@ priv fn sig_ty_closure_node_at(sc: ClosureScope, home: ClosureHome, idx: u64) ->
 /// Whether `id` in `table` (when `cur_row == u32.MAX`) or `deps[cur_row]` reaches a
 /// `TyNode.Closure` through data-carrying types or referenced nominal signatures.
 pub fn sig_ty_has_closure_in(deps: blood.Sigs, table: blood.Types, cur_row: u32, id: blood.TyId, depth: u32, mut seen: Vec<u32>) -> bool {
+    sig_ty_closure_hit(deps, table, cur_row, id, depth, mut seen) is .Yes | .TooDeep
+}
+
+priv fn sig_ty_closure_hit(deps: blood.Sigs, table: blood.Types, cur_row: u32, id: blood.TyId, depth: u32, mut seen: Vec<u32>) -> ClosureHit {
     let sc = ClosureScope { deps, root: table, own: .None, frame_row: .None, frame_args: [], strict_root: false }
     let home: ClosureHome = if cur_row == std.u32.MAX { .Root } else { .Row { row: cur_row } }
     let idx = blood.Ordinal.index(id)
-    let .Some(n) = sig_ty_closure_node_at(sc, home, idx) else { return false }
-    if depth >= 128u32 { return true }
-    if sig_ty_closure_leaf(n) is .Some(hit) { return hit }
+    let .Some(n) = sig_ty_closure_node_at(sc, home, idx) else { return .No }
+    if depth >= blood.own.MAX_TYPE_DEPTH { return .TooDeep }
+    if sig_ty_closure_leaf(n) is .Some(hit) { return if hit { .Yes } else { .No } }
     let memo = ClosureMemo { small: [sig_ty_closure_key(home, idx)] }
-    sig_ty_has_closure_node(sc, home, idx, n, depth, mut seen, mut memo) is .Yes
+    sig_ty_has_closure_node(sc, home, idx, n, depth, mut seen, mut memo)
 }
 
 priv fn sig_ty_has_closure_step(sc: ClosureScope, home: ClosureHome, id: blood.TyId, depth: u32, mut seen: Vec<u32>, mut memo: ClosureMemo) -> ClosureHit {
     let idx = blood.Ordinal.index(id)
     if !sig_ty_memo_visit(mut memo, sig_ty_closure_key(home, idx)) { return .No }
     let .Some(n) = sig_ty_closure_node_at(sc, home, idx) else { return .No }
-    if depth >= 128u32 { return .Yes }
+    if depth >= blood.own.MAX_TYPE_DEPTH { return .TooDeep }
     sig_ty_has_closure_node(sc, home, idx, n, depth, mut seen, mut memo)
 }
 
@@ -480,8 +484,9 @@ priv fn sig_ty_forbid_closure_at(deps: blood.Sigs, table: blood.Types, id: blood
         }
     }
     let seen: Vec<u32> = []
-    if sig_ty_has_closure_in(deps, table, std.u32.MAX, id, 0u32, mut seen) {
-        fail blood.Unsupported { feature: .Closure, site }
+    let hit = sig_ty_closure_hit(deps, table, std.u32.MAX, id, 0u32, mut seen)
+    if hit is .Yes | .TooDeep {
+        fail blood.Unsupported { feature: if hit is .TooDeep { TYPE_TOO_DEEP } else { .Closure }, site }
     }
 }
 

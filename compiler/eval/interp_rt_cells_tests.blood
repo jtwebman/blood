@@ -1460,14 +1460,14 @@ test "vm: str.with_capacity banked array, inline vec fill, depth memo, rollback,
     r4_check_buf_filled_vec(m_vec, mut hv, inner_v, 1u64, 3u64)?
     r4_check_buf_filled_vec(m_vec, mut hv, inner_v, 2u64, 5u64)?
 
-    // 3. Depth-check parity: 65-record chain (depths 0..=64) ending in a reserved string at depth 65,
-    // and a shared cell memoized at depth 1 (height 1) then reached at depth 64.
+    // 3. Depth-check parity: a chain of records down to the limit, ending in a reserved string one deeper,
+    // and a shared cell memoized at depth 1 (height 1) then reached at the limit.
     let hd = heap_new()
     let cur_d: Val = Val.Str { s: s24.clone(), cap: 384u64 }
-    for _i in 0..65 { cur_d = heap_put(mut hd, Cell.Record { fields: [cur_d] }) }
+    for _i in 0..EVAL_TREE_STACK_LIMIT + 1 { cur_d = heap_put(mut hd, Cell.Record { fields: [cur_d] }) }
     let shared_d = heap_put(mut hd, Cell.Record { fields: [Val.Str { s: s24.clone(), cap: 384u64 }] })
     let deep_d = shared_d.clone()
-    for _i in 0..63 { deep_d = heap_put(mut hd, Cell.Record { fields: [deep_d] }) }
+    for _i in 0..EVAL_TREE_STACK_LIMIT - 1 { deep_d = heap_put(mut hd, Cell.Record { fields: [deep_d] }) }
     let dag_d = heap_put(mut hd, Cell.Record { fields: [shared_d, deep_d] })
     for probe in [cur_d, dag_d] {
         let mk_d = heap_mark(hd)
@@ -1493,7 +1493,7 @@ test "vm: str.with_capacity banked array, inline vec fill, depth memo, rollback,
     // Deep `cap == 0` chain on a heap with no reserved strings skips the walk in O(1).
     let hd0 = heap_new()
     let cur0: Val = Val.Str { s: s24.clone() }
-    for _i in 0..70 { cur0 = heap_put(mut hd0, Cell.Record { fields: [cur0] }) }
+    for _i in 0..EVAL_TREE_STACK_LIMIT + 6 { cur0 = heap_put(mut hd0, Cell.Record { fields: [cur0] }) }
     let mk0 = heap_mark(hd0)
     let cd0 = t_clk()
     let _ = heap_str_clone_val(compiler.empty_module(), mut hd0, move cur0, STR_CLONE_ANY_TY, mut cd0, f1)?

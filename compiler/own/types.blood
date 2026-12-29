@@ -4,7 +4,12 @@
 /// intervals (`tin..tout`).
 namespace blood.own;
 
-priv const MAX_TYPE_DEPTH: u32 = 64
+/// How deep one type may nest in another, counting each nominal, field, buffer and tuple as a
+/// level. Cycles end by themselves (`TypeMemo`), so this only stops a type whose arguments grow for
+/// ever (`struct P<T> { next: Vec<P<Vec<T>>> }`) and keeps the walks within `WORKER_STACK_BYTES`:
+/// in an unoptimised compiler the largest, whether a type is `Portable`, takes 5.8 KB a level.
+/// The checker and the linker use the same limit.
+pub const MAX_TYPE_DEPTH: u32 = 640
 /// The most view slots one type interns (`collect_view_paths`); past it, its root slot holds the rest.
 priv const MAX_VIEW_PATHS: u64 = 256
 
@@ -228,9 +233,9 @@ pub struct StackFrame { id: u32, q: CrossingQ, guards: u32 }
 @derive(Copy)
 pub struct Walked { value: u8, low: u64, high: u32 }
 
-priv const TM_HEIGHT_MASK: u32 = 0x7fu32
-priv const TM_SPAN_SHIFT: u32 = 9u32
-priv const TM_MAX_SPAN_ID: u64 = 0x7f_ffffu64
+priv const TM_HEIGHT_MASK: u32 = 0x3ffu32
+priv const TM_SPAN_SHIFT: u32 = 12u32
+priv const TM_MAX_SPAN_ID: u64 = 0xf_ffffu64
 
 @derive(Copy)
 priv struct CrossingSpan { start: u32, end: u32 }

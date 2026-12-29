@@ -130,11 +130,10 @@ priv fn sig_wf_ext_has_param(types: blood.Types, root: blood.TyId, param: u64) -
 }
 
 /// Recursion depth cap for `sig_wf_ext_inline_step`, kept separate from `SIG_WF_NOMINAL_HOPS`
-/// (external `Refined` chains). `256` leaves headroom above the 80+ frame external generic
-/// diamonds in `sig_type_tests` while bounding recursion depth. Reaching it aborts the walk with
-/// `None` so `sig_wf_ext_inline_param` fails closed (`true`) without overflowing the stack or
-/// re-walking uncached truncated DAG branches.
-priv const SIG_WF_INLINE_DEPTH: u64 = 256
+/// (external `Refined` chains). Reaching it aborts the walk with `None` so `sig_wf_ext_inline_param`
+/// fails closed (`true`) without overflowing the stack or re-walking uncached truncated DAG
+/// branches.
+priv const SIG_WF_INLINE_DEPTH: u64 = blood.own.MAX_TYPE_DEPTH.to_u64()
 
 /// Maximum `sig_wf_ext_inline_step` entries (including `clean_memo` hits and cyclic fallbacks,
 /// excluding caller-side `local_memo` hits) per `sig_wf_ext_inline_param` call. Exhausting it

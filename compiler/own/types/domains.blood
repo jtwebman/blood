@@ -734,8 +734,24 @@ priv fn build_body_domains_with_memo(g: blood.cfg.Cfg, env: blood.Sigs, callee_s
     build_body_domains_in(g, env, callee_sigs, grants, move type_own, mut m)?
 }
 
+/// Refuses a body with a type past `MAX_TYPE_DEPTH`: its `TypeOwn` holds the refusing answer to
+/// every question, `linear` too, which the rules would report as the program's own mistake.
+priv fn refuse_too_deep(g: blood.cfg.Cfg, type_own: Vec<TypeOwn>) fails { blood.Unsupported } {
+    let ti = for i in 0..type_own.len() {
+        if type_own[i].kind_refused is .Some(blood.Feature.Budget) { break i }
+    } else { return }
+    let (_, _, op_def_temp) = own_build_op_touches(g)
+    let at: blood.cfg.Point = for oi in 0..op_def_temp.len() {
+        if op_def_temp[oi] != std.u32.MAX && blood.Ordinal.index(g.temp_ty(blood.Ordinal.of(op_def_temp[oi].to_u64()))) == ti {
+            break .AfterOp { op: blood.Ordinal.of(oi) }
+        }
+    } else { .BlockEntry { block: g.entry } }
+    fail blood.Unsupported { site: own_point_site(g, at), feature: .Link { stop: .NominalDepth } }
+}
+
 priv fn build_body_domains_in(g: blood.cfg.Cfg, env: blood.Sigs, callee_sigs: Vec<Option<blood.FactsSig>>, grants: TypeGrants, move type_own: Vec<TypeOwn>, mut m: TypeMemo) -> BodyDomains fails { blood.Unsupported } {
     let nt = g.types.nodes.len()
+    refuse_too_deep(g, type_own)?
     let ctx = DomainCtx { g, env, grants, type_own }
     let tree = seed_domain_path_tree(ctx, mut m)
     let locals = collect_local_domains(ctx, mut m, mut tree)?

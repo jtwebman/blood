@@ -636,14 +636,17 @@ test "PlanForeign enforces cumulative call depth across aliases and memos in eit
     }
     assert cx_deep.plan.foreign_call_depth == 0
 
-    // Named(A0) uses 1+49 + 4*(1+50) + 1 = 255 frames; Slice(A0) hits 256 (in bounds).
-    let edge_env = vec_alias_chain_env([49u64, 50, 50, 50, 50], 7_200)
+    // A0 uses 1 + first + rest * (1 + 50) + 1 frames, one below the limit; Slice(A0) hits it (in bounds).
+    let rest = (CLOSE_TYPE_MAX_DEPTH.to_u64() - 30) / 51
+    let widths: Vec<u64> = [CLOSE_TYPE_MAX_DEPTH.to_u64() - 3 - rest * 51]
+    for _ in 0..rest { widths.push(50) }
+    let edge_env = vec_alias_chain_env(widths, 7_200)
     let ok_pool = blood.Types { nodes: [a0.clone(), .Slice { elem: blood.Ordinal.of(0) }] }
     let cx_ok = cx_layouts(); let id1: blood.TyId = blood.Ordinal.of(1)
     let _ = cx_translate(mut cx_ok, .PlanForeign, edge_env, ok_pool, id1, TypeSubst {})?
     assert cx_ok.plan.foreign_call_depth == 0
 
-    // Concrete Tuple starts at BadIndex; A0 fits at 256, Slice(A0) overflows at 257.
+    // Concrete Tuple starts at BadIndex; A0 fits at the limit, Slice(A0) is one past it.
     for wrap_idx in [0u64, 1u64] {
         for (first, second) in [(0u64, 2u64), (2u64, 0u64)] {
             let pool = blood.Types { nodes: [

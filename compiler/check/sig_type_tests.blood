@@ -1325,10 +1325,10 @@ test "sig_ty_has_closure_in leaf fast path, bounds before depth cut, memo promot
         assert !sig_ty_has_closure_in(empty_deps, leaves, std.u32.MAX, blood.Ordinal.of(i), 0u32, mut seen0)
     }
     assert sig_ty_has_closure_in(empty_deps, leaves, std.u32.MAX, blood.Ordinal.of(10), 0u32, mut seen0)
-    // Out-of-bounds returns false even at depth >= 128; valid leaf at depth >= 128 fails closed.
-    assert !sig_ty_has_closure_in(empty_deps, leaves, std.u32.MAX, blood.Ordinal.of(99), 128u32, mut seen0)
-    assert !sig_ty_has_closure_in(empty_deps, leaves, 0u32, unit_id, 128u32, mut seen0)
-    assert sig_ty_has_closure_in(empty_deps, leaves, std.u32.MAX, unit_id, 128u32, mut seen0)
+    // Out-of-bounds returns false even at the depth limit; a valid leaf there fails closed.
+    assert !sig_ty_has_closure_in(empty_deps, leaves, std.u32.MAX, blood.Ordinal.of(99), blood.own.MAX_TYPE_DEPTH, mut seen0)
+    assert !sig_ty_has_closure_in(empty_deps, leaves, 0u32, unit_id, blood.own.MAX_TYPE_DEPTH, mut seen0)
+    assert sig_ty_has_closure_in(empty_deps, leaves, std.u32.MAX, unit_id, blood.own.MAX_TYPE_DEPTH, mut seen0)
 
     // Promote memo from inline Vec to Set past 16 distinct compound nodes (with a duplicate).
     let nodes: Vec<blood.TyNode> = [blood.TyNode.Unit]
@@ -1389,7 +1389,7 @@ test "sig_ty_has_closure_in leaf fast path, bounds before depth cut, memo promot
 
     // Dependency-row leaf fast path and depth cut.
     assert !sig_ty_has_closure_in(deps, leaves, 2u32, unit_id, 0u32, mut seen0)
-    assert sig_ty_has_closure_in(deps, leaves, 2u32, unit_id, 128u32, mut seen0)
+    assert sig_ty_has_closure_in(deps, leaves, 2u32, unit_id, blood.own.MAX_TYPE_DEPTH, mut seen0)
     assert sig_ty_has_closure_in(deps, leaves, 2u32, blood.Ordinal.of(1), 0u32, mut seen0)
 
     let probe_tbl = blood.Types {
@@ -1437,9 +1437,10 @@ test "sig_ty_has_closure_in checks memo before depth cutoff on shared DAG leaves
     let shared_slice: blood.TyId = blood.Ordinal.of(nodes.len())
     nodes.push(blood.TyNode.Slice { elem: unit_id })
 
-    let chain_unit = sig_wrap_tuples(mut nodes, unit_id, 127u64)
-    let chain_bool = sig_wrap_tuples(mut nodes, bool_id, 127u64)
-    let chain_slice = sig_wrap_tuples(mut nodes, shared_slice, 127u64)
+    let below_limit = blood.own.MAX_TYPE_DEPTH.to_u64() - 1
+    let chain_unit = sig_wrap_tuples(mut nodes, unit_id, below_limit)
+    let chain_bool = sig_wrap_tuples(mut nodes, bool_id, below_limit)
+    let chain_slice = sig_wrap_tuples(mut nodes, shared_slice, below_limit)
 
     let pair_unit: Vec<blood.TyId> = [unit_id, chain_unit]
     let root_unit: blood.TyId = blood.Ordinal.of(nodes.len())
@@ -1453,13 +1454,27 @@ test "sig_ty_has_closure_in checks memo before depth cutoff on shared DAG leaves
 
     let table = blood.Types { nodes }
     let seen: Vec<u32> = []
-    // Shared leaf and compound nodes seen at depth 1 remain closure-free when revisited at depth 128.
+    // Shared leaf and compound nodes seen at depth 1 remain closure-free when revisited at the limit.
     assert !sig_ty_has_closure_in(empty_deps, table, std.u32.MAX, root_unit, 0u32, mut seen)
     assert !sig_ty_has_closure_in(empty_deps, table, std.u32.MAX, root_slice, 0u32, mut seen)
-    // Unseen leaf at depth 128 and unshared 127-chain starting at depth 1 still fail closed.
+    // An unseen leaf at the limit and an unshared chain that reaches it still fail closed.
     assert sig_ty_has_closure_in(empty_deps, table, std.u32.MAX, root_bool, 0u32, mut seen)
     assert !sig_ty_has_closure_in(empty_deps, table, std.u32.MAX, chain_unit, 0u32, mut seen)
     assert sig_ty_has_closure_in(empty_deps, table, std.u32.MAX, chain_unit, 1u32, mut seen)
+}
+
+test "a type past the depth limit is refused as too deep, and one with a closure as a closure" {
+    let nodes: Vec<blood.TyNode> = [blood.TyNode.Unit, blood.TyNode.Closure { params: [], ret: blood.Ordinal.of(0), forwards_fails: false }]
+    let limit = blood.own.MAX_TYPE_DEPTH.to_u64()
+    let fits = sig_wrap_tuples(mut nodes, blood.Ordinal.of(0), limit - 1)
+    let too_deep = sig_wrap_tuples(mut nodes, blood.Ordinal.of(0), limit)
+    let closure = sig_wrap_tuples(mut nodes, blood.Ordinal.of(1), 3)
+    let table = blood.Types { nodes }
+    let cases: Vec<(str, blood.TyId, str)> = [("fits", fits, "ok"), ("too deep", too_deep, "link: nominal_depth"), ("closure", closure, blood.feature_name(blood.Feature.Closure))]
+    for (label, id, want) in cases {
+        let got = try { sig_ty_forbid_closure_at(sig_type_no_deps(), table, id, .Whole)?; "ok" } catch { blood.Unsupported { feature, .. } => blood.feature_name(feature).clone() }
+        std.test.assert_eq_str(label, got, want)
+    }
 }
 
 test "sig_fill_named_slot_args and ty_ix_import_path preserve sibling defaults and collapse_self" {

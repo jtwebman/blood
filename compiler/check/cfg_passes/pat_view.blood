@@ -218,7 +218,7 @@ priv struct PatSubst {
 priv enum TrackedOutcome { Tracked, Untracked, Cut }
 
 /// Per-branch depth cap matching `blood.own`'s `MAX_TYPE_DEPTH`.
-priv const PAT_VIEW_TRACKED_MAX_DEPTH: u64 = 64
+priv const PAT_VIEW_TRACKED_MAX_DEPTH: u64 = blood.own.MAX_TYPE_DEPTH.to_u64()
 
 /// Cap on uncached nominal and compound expansions in `pat_view_ty_tracked`.
 /// Primitive leaves and memoized hits do not consume this budget.
