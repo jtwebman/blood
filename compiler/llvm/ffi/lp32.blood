@@ -1,0 +1,108 @@
+/// Bionic's 32-bit C prototypes, checked against each declaration of them.
+///
+/// 32-bit ARM passes a 64-bit integer in an even-odd register pair, so an `extern` that gives a
+/// 32-bit `off_t`, `size_t` or pointer as `i64` moves every later argument and widens the result
+/// from a register C never wrote. Parts of `std` state 64-bit words, so a call to one of these
+/// functions through a declaration of the wrong width is refused at compile time, never emitted.
+namespace compiler;
+
+/// A C function's shape on 32-bit Android: the result, `:`, then one letter per C argument.
+/// `w` is 32 bits or fewer, or a pointer; `q` is 64 bits; `W` points to one 32-bit word; `R` points
+/// to a record of `record` bytes; a closing `+` is a variadic tail of `w`.
+priv struct Lp32Row { name: str, shape: str, record: u64 = 0 }
+
+/// The `libc.so` functions whose 32-bit prototypes hold a word that is 64 bits on every other target,
+/// or a record of another size. `read`, `write`, `malloc` and the other rows of [[c_b32_narrow]]
+/// are absent: a 64-bit declaration of those is narrowed instead.
+priv const LP32_ROWS: [Lp32Row; 65] = [
+    Lp32Row { name: "pread", shape: "w:wwww" }, Lp32Row { name: "pwrite", shape: "w:wwww" },
+    Lp32Row { name: "pread64", shape: "w:wwwq" }, Lp32Row { name: "pwrite64", shape: "w:wwwq" },
+    Lp32Row { name: "readv", shape: "w:www" }, Lp32Row { name: "writev", shape: "w:www" },
+    Lp32Row { name: "lseek", shape: "w:www" }, Lp32Row { name: "lseek64", shape: "q:wqw" },
+    Lp32Row { name: "ftruncate", shape: "w:ww" }, Lp32Row { name: "ftruncate64", shape: "w:wq" },
+    Lp32Row { name: "truncate", shape: "w:ww" }, Lp32Row { name: "truncate64", shape: "w:wq" },
+    Lp32Row { name: "posix_fallocate", shape: "w:www" }, Lp32Row { name: "posix_fallocate64", shape: "w:wqq" },
+    Lp32Row { name: "copy_file_range", shape: "w:wwwwww" }, Lp32Row { name: "sendfile", shape: "w:wwww" },
+    Lp32Row { name: "readlink", shape: "w:www" }, Lp32Row { name: "readlinkat", shape: "w:wwww" },
+    Lp32Row { name: "getcwd", shape: "w:ww" }, Lp32Row { name: "fcntl", shape: "w:ww+" },
+    Lp32Row { name: "ioctl", shape: "w:ww+" },
+    Lp32Row { name: "send", shape: "w:wwww" }, Lp32Row { name: "recv", shape: "w:wwww" },
+    Lp32Row { name: "sendto", shape: "w:wwwwww" }, Lp32Row { name: "recvfrom", shape: "w:wwwwww" },
+    Lp32Row { name: "sendmsg", shape: "w:www" }, Lp32Row { name: "recvmsg", shape: "w:www" },
+    Lp32Row { name: "mmap", shape: "w:wwwwww" }, Lp32Row { name: "mmap64", shape: "w:wwwwwq" },
+    Lp32Row { name: "munmap", shape: "w:ww" }, Lp32Row { name: "mprotect", shape: "w:www" },
+    Lp32Row { name: "madvise", shape: "w:www" }, Lp32Row { name: "mremap", shape: "w:wwww+" },
+    Lp32Row { name: "syscall", shape: "w:w" }, Lp32Row { name: "sysconf", shape: "w:w" },
+    Lp32Row { name: "getauxval", shape: "w:w" }, Lp32Row { name: "signal", shape: "w:ww" },
+    Lp32Row { name: "dlopen", shape: "w:ww" }, Lp32Row { name: "dlsym", shape: "w:ww" },
+    Lp32Row { name: "strtol", shape: "w:www" }, Lp32Row { name: "strtoul", shape: "w:www" },
+    Lp32Row { name: "pthread_create", shape: "w:Wwww" }, Lp32Row { name: "pthread_join", shape: "w:ww" },
+    Lp32Row { name: "pthread_detach", shape: "w:w" }, Lp32Row { name: "pthread_self", shape: "w:" },
+    Lp32Row { name: "pthread_kill", shape: "w:ww" }, Lp32Row { name: "pthread_getcpuclockid", shape: "w:wW" },
+    Lp32Row { name: "pthread_attr_setstacksize", shape: "w:ww" },
+    Lp32Row { name: "pthread_attr_setguardsize", shape: "w:ww" },
+    Lp32Row { name: "sched_getaffinity", shape: "w:www" }, Lp32Row { name: "time", shape: "w:W" },
+    Lp32Row { name: "localtime_r", shape: "w:WR", record: 44 }, Lp32Row { name: "gmtime_r", shape: "w:WR", record: 44 },
+    Lp32Row { name: "clock_gettime", shape: "w:wR", record: 8 }, Lp32Row { name: "nanosleep", shape: "w:RR", record: 8 },
+    Lp32Row { name: "clock_nanosleep", shape: "w:wwRR", record: 8 },
+    Lp32Row { name: "gettimeofday", shape: "w:Rw", record: 8 },
+    Lp32Row { name: "ppoll", shape: "w:wwRw", record: 8 }, Lp32Row { name: "getrlimit", shape: "w:wR", record: 8 },
+    Lp32Row { name: "sigaction", shape: "w:wRR", record: 16 }, Lp32Row { name: "getaddrinfo", shape: "w:wwRw", record: 32 },
+    Lp32Row { name: "stat", shape: "w:wR", record: 104 }, Lp32Row { name: "lstat", shape: "w:wR", record: 104 },
+    Lp32Row { name: "fstat", shape: "w:wR", record: 104 }, Lp32Row { name: "fstatat", shape: "w:wwRw", record: 104 },
+]
+
+/// Refuses a direct call to a function of [[LP32_ROWS]] whose declaration passes or returns a word of
+/// the wrong width, or lends a record of another size, and any call to one API 25 does not have.
+pub fn c_check_lp32_call(m: BirModule, mut memo: AbiMemo, f: BirFunction, sig: CSignature, args: Vec<BirCallArg>) fails { BodyGap } {
+    if sig.symbol == "__wasi_clock_time_get" {
+        fail BodyGap { reason: "`std.sys.Clock` has no 32-bit Android implementation yet: call `clock_gettime` through an `extern service`" }
+    }
+    if sig.symbol == "getentropy" {
+        fail BodyGap { reason: "`getentropy`, which `std.sys.Random` reads, needs Android API 28: read `/dev/urandom` or call `arc4random_buf` through an `extern service`" }
+    }
+    let at_row: u64 = for i in 0..LP32_ROWS.len { if LP32_ROWS[i].name == sig.symbol { break i } } else { return }
+    let shape: view str = LP32_ROWS[at_row].shape
+    let record = LP32_ROWS[at_row].record
+    let ret_wide: Option<bool> = match sig.ret {
+        CRet.Int { scalar } | CRet.Float { scalar } => .Some(bit_width(scalar) == 64)
+        CRet.TargetInt { .. } | CRet.Handle { .. } | CRet.NullableCStr => .Some(false)
+        CRet.Void | CRet.StructVal { .. } => .None
+    }
+    if ret_wide is .Some(wide) && wide != (shape.byte(0) == 'q') { fail lp32_gap(sig.symbol, "its result", wide) }
+    let at: u64 = 2
+    for i in 0..sig.params.len() {
+        let want: u8 = if at < shape.len() { shape.byte(at) } else { return }
+        let arg = "argument ${i + 1}"
+        match sig.params[i] {
+            CParam.Int { scalar } | CParam.Float { scalar } => {
+                let wide = bit_width(scalar) == 64
+                if wide != (want == 'q') { fail lp32_gap(sig.symbol, arg, wide) }
+            }
+            CParam.TargetInt { .. } => if want == 'q' { fail lp32_gap(sig.symbol, arg, false) }
+            CParam.Slice { .. } | CParam.IoVecs => { at += 1 }
+            CParam.ScalarPtr { scalar, .. } => if want == 'W' && bit_width(scalar) == 64 {
+                fail lp32_gap(sig.symbol, "the word $arg points to", true)
+            }
+            CParam.StructPtr { nullable, .. } => if want == 'R' && i < args.len() {
+                let ty = match args[i] {
+                    BirCallArg.ByPlace { place, .. } => place_ty(f, place)
+                    BirCallArg.ByValue { reg, .. } => f.reg_types[reg.to_u64()]
+                }
+                if nullable { ty = c_option_inner_ty_in(m, memo, c_enum(m, ty)?)? }
+                let size = layout_or_gap(m, mut memo, ty, "a C record argument")?.size
+                if size != record {
+                    fail BodyGap { reason: "`${sig.symbol}` takes a record of ${record} bytes on 32-bit Android, but $arg lends one of $size bytes: declare the record as Android's 32-bit headers lay it out" }
+                }
+            }
+            CParam.StructVal { .. } => return
+            _ => ()
+        }
+        if at < shape.len() && shape.byte(at) != '+' { at += 1 }
+    }
+}
+
+priv fn lp32_gap(symbol: str, what: str, declared_wide: bool) -> BodyGap {
+    let (declared, real) = if declared_wide { ("64", "32") } else { ("32", "64") }
+    BodyGap { reason: "`$symbol` is declared for 64-bit targets: $what is $declared bits here and $real bits in 32-bit Android's C library. Declare it at that width (`std.ffi.CSize`, `CLong` and `COff` follow the target)" }
+}

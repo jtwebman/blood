@@ -1,0 +1,23 @@
+/// 32-bit Android's refusal of a C library function declared at 64-bit widths.
+namespace compiler;
+
+priv fn lp32_int(scalar: BirScalar) -> CParam { CParam.Int { scalar } }
+
+priv fn lp32_reason(symbol: str, move params: Vec<CParam>, move ret: CRet) -> str {
+    let m = hfa_align_module()
+    let memo = emit_memo_for(m, .Armv7Android)
+    let f = cg_fn(0, 0, [0], [])
+    let sig = CSignature { symbol: symbol.clone(), kind: .Plain, params: move params, ret: move ret, errno: false, variadic_from: .None, callbacks: [] }
+    try { c_check_lp32_call(m, mut memo.abi, f, sig, [])?; "" } catch { BodyGap { reason } => reason }
+}
+
+test "a C library function declared at 64-bit widths is refused on 32-bit Android" {
+    let words: Vec<CParam> = [lp32_int(.U32), lp32_int(.U32), lp32_int(.I32), lp32_int(.I32), lp32_int(.I32), lp32_int(.I32)]
+    assert lp32_reason("mmap", move words, .Int { scalar: .U32 }) == ""
+    let wide_len: Vec<CParam> = [lp32_int(.U32), lp32_int(.U64), lp32_int(.I32), lp32_int(.I32), lp32_int(.I32), lp32_int(.I32)]
+    assert lp32_reason("mmap", move wide_len, .Int { scalar: .U32 }).contains("argument 2 is 64 bits")
+    assert lp32_reason("lseek", [lp32_int(.I32), lp32_int(.I32), lp32_int(.I32)], .Int { scalar: .I64 }).contains("its result is 64 bits")
+    assert lp32_reason("lseek64", [lp32_int(.I32), lp32_int(.I32), lp32_int(.I32)], .Int { scalar: .I64 }).contains("argument 2 is 32 bits")
+    assert lp32_reason("getentropy", [lp32_int(.U32), lp32_int(.U32)], .Int { scalar: .I32 }).contains("needs Android API 28")
+    assert lp32_reason("not_libc", [lp32_int(.I64)], .Int { scalar: .I64 }) == ""
+}
