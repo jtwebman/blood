@@ -711,7 +711,7 @@ test "inst_key_spec_hash, inst_lifted_spec_hash, and inst_args_digest_with ignor
     assert !inst_lifted_spec_hash(p1, 0u32).eq(inst_lifted_spec_hash(p2, 0u32))
 }
 
-test "inst_args_digest_with hashes shared diamond type DAGs in O(N) and distinguishes binders, param counts, forwards_fails, and depth <= 256" {
+test "inst_args_digest_with hashes shared diamond type DAGs in O(N) and distinguishes binders, param counts, forwards_fails, and depth up to the limit" {
     let subj = blood.DefSubject.Definition { hi: 17u64, lo: 1u64 }
     let empty_syms: Vec<compiler.SymbolHash> = []
 
@@ -819,15 +819,15 @@ test "inst_args_digest_with hashes shared diamond type DAGs in O(N) and distingu
     assert !h_fhp.eq(h_fcr)
     assert !h_cnf.eq(h_cff) && !h_cnf.eq(h_cmv) && !h_cff.eq(h_cmv)
 
-    // 3. Depth budget matches `CLOSE_TYPE_MAX_DEPTH` (`256`), so distinct leaves at depth 70
-    // and at the exact 256-edge ceiling (`257` nodes) never truncate or collide.
-    let chain256_u8: Vec<blood.TyNode> = [blood.TyNode.Int { signed: false, bits: 8u8 }]
-    let chain256_str: Vec<blood.TyNode> = [blood.TyNode.Str]
-    let top256_u8 = inst_test_slice_chain(mut chain256_u8, t0, 256u32)
-    let top256_str = inst_test_slice_chain(mut chain256_str, t0, 256u32)
-    let k_256_u8 = CanonInstKey { def: subj, op: Option.None, types: blood.Types { nodes: chain256_u8 }, defs: [], sigs: [], args: [top256_u8], impls: [], bounds: [] }
-    let k_256_str = CanonInstKey { def: subj, op: Option.None, types: blood.Types { nodes: chain256_str }, defs: [], sigs: [], args: [top256_str], impls: [], bounds: [] }
-    assert !inst_args_digest_with(k_256_u8, empty_syms.view_of(), mut buf).eq(inst_args_digest_with(k_256_str, empty_syms.view_of(), mut buf))
+    // 3. Depth budget matches `CLOSE_TYPE_MAX_DEPTH`, so distinct leaves at exactly
+    // that many edges never truncate or collide.
+    let chain_at_u8: Vec<blood.TyNode> = [blood.TyNode.Int { signed: false, bits: 8u8 }]
+    let chain_at_str: Vec<blood.TyNode> = [blood.TyNode.Str]
+    let top_at_u8 = inst_test_slice_chain(mut chain_at_u8, t0, CLOSE_TYPE_MAX_DEPTH)
+    let top_at_str = inst_test_slice_chain(mut chain_at_str, t0, CLOSE_TYPE_MAX_DEPTH)
+    let k_at_u8 = CanonInstKey { def: subj, op: Option.None, types: blood.Types { nodes: chain_at_u8 }, defs: [], sigs: [], args: [top_at_u8], impls: [], bounds: [] }
+    let k_at_str = CanonInstKey { def: subj, op: Option.None, types: blood.Types { nodes: chain_at_str }, defs: [], sigs: [], args: [top_at_str], impls: [], bounds: [] }
+    assert !inst_args_digest_with(k_at_u8, empty_syms.view_of(), mut buf).eq(inst_args_digest_with(k_at_str, empty_syms.view_of(), mut buf))
 }
 
 test "inst_args_digest_with: shared node visited deep then shallow matches unshared digest and stays distinct" {
@@ -836,10 +836,10 @@ test "inst_args_digest_with: shared node visited deep then shallow matches unsha
     let buf: Vec<u8> = []
 
     // Shared height-2 nodes `X = Slice<Slice<i32>>` and `X' = Slice<Slice<u32>>`, plus:
-    // `deep_x`/`deep_x_prime` wrapping them in 255 `Slice` layers (entering at depth 255 so the
-    // i32/u32 leaves truncate at depth 257 > CLOSE_TYPE_MAX_DEPTH), `deep254_x`/`deep254_x_prime`
-    // wrapping them in 254 layers (exact-fit leaf at depth 256), and `asym = Tuple<X, i32>`
-    // (height 3) wrapped in 254 layers (`254 + 3 = 257 > CLOSE_TYPE_MAX_DEPTH`).
+    // with L = CLOSE_TYPE_MAX_DEPTH, `deep_x`/`deep_x_prime` wrapping them in L-1 `Slice` layers
+    // (so the i32/u32 leaves truncate at depth L+1), `fit_x`/`fit_x_prime` wrapping them in L-2
+    // layers (exact-fit leaf at depth L), and `asym = Tuple<X, i32>` (height 3) wrapped in L-2
+    // layers (one level too many).
     let shared_nodes: Vec<blood.TyNode> = []
     let i32_leaf = inst_test_push_ty(mut shared_nodes, .Int { signed: true, bits: 32 })
     let u32_leaf = inst_test_push_ty(mut shared_nodes, .Int { signed: false, bits: 32 })
@@ -847,22 +847,22 @@ test "inst_args_digest_with: shared node visited deep then shallow matches unsha
     let x = inst_test_push_ty(mut shared_nodes, .Slice(inner_i32))
     let inner_u32 = inst_test_push_ty(mut shared_nodes, .Slice(u32_leaf))
     let x_prime = inst_test_push_ty(mut shared_nodes, .Slice(inner_u32))
-    let deep_x = inst_test_slice_chain(mut shared_nodes, x, 255)
-    let deep_x_prime = inst_test_slice_chain(mut shared_nodes, x_prime, 255)
-    let deep254_x = inst_test_slice_chain(mut shared_nodes, x, 254)
-    let deep254_x_prime = inst_test_slice_chain(mut shared_nodes, x_prime, 254)
+    let deep_x = inst_test_slice_chain(mut shared_nodes, x, CLOSE_TYPE_MAX_DEPTH - 1)
+    let deep_x_prime = inst_test_slice_chain(mut shared_nodes, x_prime, CLOSE_TYPE_MAX_DEPTH - 1)
+    let fit_x = inst_test_slice_chain(mut shared_nodes, x, CLOSE_TYPE_MAX_DEPTH - 2)
+    let fit_x_prime = inst_test_slice_chain(mut shared_nodes, x_prime, CLOSE_TYPE_MAX_DEPTH - 2)
     let asym = inst_test_push_ty(mut shared_nodes, .Tuple([x, i32_leaf]))
-    let deep254_asym = inst_test_slice_chain(mut shared_nodes, asym, 254)
+    let fit_asym = inst_test_slice_chain(mut shared_nodes, asym, CLOSE_TYPE_MAX_DEPTH - 2)
 
     // Independent fresh copies with no shared arena slots between the deep and shallow arguments.
     let fresh_nodes: Vec<blood.TyNode> = []
     let fd_i32 = inst_test_push_ty(mut fresh_nodes, .Int { signed: true, bits: 32 })
     let fd_inner = inst_test_push_ty(mut fresh_nodes, .Slice(fd_i32))
     let fd_x = inst_test_push_ty(mut fresh_nodes, .Slice(fd_inner))
-    let deep_x_copy = inst_test_slice_chain(mut fresh_nodes, fd_x, 255)
-    let deep254_x_copy = inst_test_slice_chain(mut fresh_nodes, fd_x, 254)
+    let deep_x_copy = inst_test_slice_chain(mut fresh_nodes, fd_x, CLOSE_TYPE_MAX_DEPTH - 1)
+    let fit_x_copy = inst_test_slice_chain(mut fresh_nodes, fd_x, CLOSE_TYPE_MAX_DEPTH - 2)
     let fd_asym = inst_test_push_ty(mut fresh_nodes, .Tuple([fd_x, fd_i32]))
-    let deep254_asym_copy = inst_test_slice_chain(mut fresh_nodes, fd_asym, 254)
+    let fit_asym_copy = inst_test_slice_chain(mut fresh_nodes, fd_asym, CLOSE_TYPE_MAX_DEPTH - 2)
     let fs_i32 = inst_test_push_ty(mut fresh_nodes, .Int { signed: true, bits: 32 })
     let fs_inner = inst_test_push_ty(mut fresh_nodes, .Slice(fs_i32))
     let x_fresh = inst_test_push_ty(mut fresh_nodes, .Slice(fs_inner))
@@ -889,17 +889,16 @@ test "inst_args_digest_with: shared node visited deep then shallow matches unsha
     k_fresh.args = [x_fresh, deep_x_copy, x_fresh]
     assert inst_args_digest_with(k_shared, empty_syms.view_of(), mut buf).eq(inst_args_digest_with(k_fresh, empty_syms.view_of(), mut buf))
 
-    // 3. Exact-fit depth 254 (`254 + 2 = 256 <= CLOSE_TYPE_MAX_DEPTH`) matches the unshared
-    // digest and keeps `X`/`X'` distinct through depth 256; entering `X`/`X'` at depth 255
-    // truncates their i32/u32 leaves at depth 257 (> CLOSE_TYPE_MAX_DEPTH).
-    k_shared.args = [deep254_x, x]
-    k_fresh.args = [deep254_x_copy, x_fresh]
-    let h_deep254_x_then_x = inst_args_digest_with(k_shared, empty_syms.view_of(), mut buf)
-    assert h_deep254_x_then_x.eq(inst_args_digest_with(k_fresh, empty_syms.view_of(), mut buf))
-    k_shared.args = [deep254_x]
-    let h_deep254_x_only = inst_args_digest_with(k_shared, empty_syms.view_of(), mut buf)
-    k_shared.args = [deep254_x_prime]
-    assert !h_deep254_x_only.eq(inst_args_digest_with(k_shared, empty_syms.view_of(), mut buf))
+    // 3. The exact fit matches the unshared digest and keeps `X`/`X'` distinct; entering `X`/`X'`
+    // one level deeper truncates their i32/u32 leaves.
+    k_shared.args = [fit_x, x]
+    k_fresh.args = [fit_x_copy, x_fresh]
+    let h_fit_x_then_x = inst_args_digest_with(k_shared, empty_syms.view_of(), mut buf)
+    assert h_fit_x_then_x.eq(inst_args_digest_with(k_fresh, empty_syms.view_of(), mut buf))
+    k_shared.args = [fit_x]
+    let h_fit_x_only = inst_args_digest_with(k_shared, empty_syms.view_of(), mut buf)
+    k_shared.args = [fit_x_prime]
+    assert !h_fit_x_only.eq(inst_args_digest_with(k_shared, empty_syms.view_of(), mut buf))
     k_shared.args = [deep_x]
     let h_deep_x_only = inst_args_digest_with(k_shared, empty_syms.view_of(), mut buf)
     k_shared.args = [deep_x_prime]
@@ -909,11 +908,11 @@ test "inst_args_digest_with: shared node visited deep then shallow matches unsha
     k_shared.args = [deep_x_prime, x_prime]
     assert !h_deep_x_then_x.eq(inst_args_digest_with(k_shared, empty_syms.view_of(), mut buf))
 
-    // 4. Asymmetric multi-child height: `asym = Tuple<X, i32>` has height 3, so entering it at
-    // depth 254 (`254 + 3 = 257 > CLOSE_TYPE_MAX_DEPTH`) must recompute rather than reuse its
+    // 4. Asymmetric multi-child height: `asym = Tuple<X, i32>` has height 3, so entering it
+    // where `X` just fits must recompute rather than reuse its
     // shallow `Done` entry, matching the unshared deep copy.
-    k_shared.args = [asym, deep254_asym]
-    k_fresh.args = [asym_fresh, deep254_asym_copy]
+    k_shared.args = [asym, fit_asym]
+    k_fresh.args = [asym_fresh, fit_asym_copy]
     assert inst_args_digest_with(k_shared, empty_syms.view_of(), mut buf).eq(inst_args_digest_with(k_fresh, empty_syms.view_of(), mut buf))
 
     // 5. Cyclic nodes are not cached or left `Visiting` across sibling arguments: `[a, b]` on one
@@ -961,87 +960,87 @@ priv fn inst_test_push_slice_cycle(mut nodes: Vec<blood.TyNode>, len: u64) -> Ve
     ids
 }
 
-test "inst_args_digest_with: truncated, depth-256 OOB, and cyclic shared diamonds stay bounded" {
+test "inst_args_digest_with: truncated, OOB at the limit, and cyclic shared diamonds stay bounded" {
     let subj = blood.DefSubject.Definition { hi: 31, lo: 1 }
     let empty_syms: Vec<compiler.SymbolHash> = []
     let buf: Vec<u8> = []
 
-    // 1. Truncated acyclic diamonds: a 258-node diamond deeper than the cap (leaf at depth 257
-    // truncates so i32 and u32 leaves agree while differing from depth 256), and a 41-node diamond
-    // entered at depth 217 (`217 + 40 = 257 > CLOSE_TYPE_MAX_DEPTH`).
-    let (dag257, root257) = inst_test_tuple_dag(257)
-    let (dag256, root256) = inst_test_tuple_dag(256)
-    let (dag257_u32, root257_u32) = inst_test_tuple_dag_of(257, .Int { signed: false, bits: 32 })
-    let k_dag257 = CanonInstKey {
-        def: subj, op: .None, types: dag257,
-        defs: [], sigs: [], args: [root257], impls: [], bounds: [],
+    // 1. Truncated acyclic diamonds: a diamond one level deeper than the cap (its leaf truncates, so
+    // i32 and u32 leaves agree while differing from the one that fits), and a 41-node diamond
+    // entered 39 levels above the cap.
+    let (dag_over, root_over) = inst_test_tuple_dag(CLOSE_TYPE_MAX_DEPTH + 1)
+    let (dag_at, root_at) = inst_test_tuple_dag(CLOSE_TYPE_MAX_DEPTH)
+    let (dag_over_u32, root_over_u32) = inst_test_tuple_dag_of(CLOSE_TYPE_MAX_DEPTH + 1, .Int { signed: false, bits: 32 })
+    let k_dag_over = CanonInstKey {
+        def: subj, op: .None, types: dag_over,
+        defs: [], sigs: [], args: [root_over], impls: [], bounds: [],
     }
-    let k_dag257_u32 = CanonInstKey {
-        def: subj, op: .None, types: dag257_u32,
-        defs: [], sigs: [], args: [root257_u32], impls: [], bounds: [],
+    let k_dag_over_u32 = CanonInstKey {
+        def: subj, op: .None, types: dag_over_u32,
+        defs: [], sigs: [], args: [root_over_u32], impls: [], bounds: [],
     }
-    let k_dag256 = CanonInstKey {
-        def: subj, op: .None, types: dag256,
-        defs: [], sigs: [], args: [root256], impls: [], bounds: [],
+    let k_dag_at = CanonInstKey {
+        def: subj, op: .None, types: dag_at,
+        defs: [], sigs: [], args: [root_at], impls: [], bounds: [],
     }
-    let h_dag257 = inst_args_digest_with(k_dag257, empty_syms.view_of(), mut buf)
-    assert h_dag257.eq(inst_args_digest_with(k_dag257_u32, empty_syms.view_of(), mut buf))
-    assert !h_dag257.eq(inst_args_digest_with(k_dag256, empty_syms.view_of(), mut buf))
+    let h_dag_over = inst_args_digest_with(k_dag_over, empty_syms.view_of(), mut buf)
+    assert h_dag_over.eq(inst_args_digest_with(k_dag_over_u32, empty_syms.view_of(), mut buf))
+    assert !h_dag_over.eq(inst_args_digest_with(k_dag_at, empty_syms.view_of(), mut buf))
 
     let (dag40_deep_types, root40_deep) = inst_test_tuple_dag(40)
-    let deep217_dag40 = inst_test_slice_chain(mut dag40_deep_types.nodes, root40_deep, 217)
+    let cut_dag40 = inst_test_slice_chain(mut dag40_deep_types.nodes, root40_deep, CLOSE_TYPE_MAX_DEPTH - 39)
     let (dag40_u32_types, root40_u32) = inst_test_tuple_dag_of(40, .Int { signed: false, bits: 32 })
-    let deep217_dag40_u32 = inst_test_slice_chain(mut dag40_u32_types.nodes, root40_u32, 217)
+    let cut_dag40_u32 = inst_test_slice_chain(mut dag40_u32_types.nodes, root40_u32, CLOSE_TYPE_MAX_DEPTH - 39)
     let k_dag40_deep = CanonInstKey {
         def: subj, op: .None, types: dag40_deep_types,
-        defs: [], sigs: [], args: [deep217_dag40], impls: [], bounds: [],
+        defs: [], sigs: [], args: [cut_dag40], impls: [], bounds: [],
     }
     let k_dag40_u32 = CanonInstKey {
         def: subj, op: .None, types: dag40_u32_types,
-        defs: [], sigs: [], args: [deep217_dag40_u32], impls: [], bounds: [],
+        defs: [], sigs: [], args: [cut_dag40_u32], impls: [], bounds: [],
     }
     assert inst_args_digest_with(k_dag40_deep, empty_syms.view_of(), mut buf).eq(inst_args_digest_with(k_dag40_u32, empty_syms.view_of(), mut buf))
-    // Append an unshared u32-leaf 40-level diamond to verify `[root40_i32, deep217_i32]` truncates
+    // Append an unshared u32-leaf 40-level diamond to verify `[root40_i32, cut_i32]` truncates
     // the second argument rather than reusing `root40_i32`'s exact `Done` entry.
     let (dag40_ref_types, ref_root40_i32) = inst_test_tuple_dag(40)
     let ref_cur = inst_test_push_ty(mut dag40_ref_types.nodes, .Int { signed: false, bits: 32 })
     for _ in 0..40 {
         ref_cur = inst_test_push_ty(mut dag40_ref_types.nodes, .Tuple([ref_cur, ref_cur]))
     }
-    let ref_deep217_u32 = inst_test_slice_chain(mut dag40_ref_types.nodes, ref_cur, 217)
+    let ref_cut_u32 = inst_test_slice_chain(mut dag40_ref_types.nodes, ref_cur, CLOSE_TYPE_MAX_DEPTH - 39)
     let k_dag40_ref = CanonInstKey {
         def: subj, op: .None, types: dag40_ref_types,
-        defs: [], sigs: [], args: [ref_root40_i32, ref_deep217_u32], impls: [], bounds: [],
+        defs: [], sigs: [], args: [ref_root40_i32, ref_cut_u32], impls: [], bounds: [],
     }
-    k_dag40_deep.args = [root40_deep, deep217_dag40]
-    k_dag40_u32.args = [root40_u32, deep217_dag40_u32]
+    k_dag40_deep.args = [root40_deep, cut_dag40]
+    k_dag40_u32.args = [root40_u32, cut_dag40_u32]
     let h_trunc_dag40 = inst_args_digest_with(k_dag40_deep, empty_syms.view_of(), mut buf)
     assert h_trunc_dag40.eq(inst_args_digest_with(k_dag40_ref, empty_syms.view_of(), mut buf))
     assert !h_trunc_dag40.eq(inst_args_digest_with(k_dag40_u32, empty_syms.view_of(), mut buf))
 
-    // 2. Depth-256 OOB diamond: out-of-range leaves emit `0xff` at any depth and contribute no
-    // truncatable height, so 257 nodes share a leaf without exponential recomputation; adding one
-    // extra `Slice` pushes the in-bounds tuple parent to depth 257 where both truncate identically.
-    let oob999: blood.TyId = blood.Ordinal.of(999)
-    let (oob999_types, cur_oob999) = inst_test_tuple_dag_of(256, .Tuple([oob999, oob999]))
-    let wrap_oob999 = inst_test_push_ty(mut oob999_types.nodes, .Slice(cur_oob999))
-    let k_oob999 = CanonInstKey {
-        def: subj, op: .None, types: oob999_types,
-        defs: [], sigs: [], args: [cur_oob999], impls: [], bounds: [],
+    // 2. OOB diamond at the limit: out-of-range leaves emit `0xff` at any depth and contribute no
+    // truncatable height, so its nodes share a leaf without exponential recomputation; adding one
+    // extra `Slice` pushes the in-bounds tuple parent past the limit where both truncate identically.
+    let oob_a: blood.TyId = blood.Ordinal.of(9_999)
+    let (oob_a_types, cur_oob_a) = inst_test_tuple_dag_of(CLOSE_TYPE_MAX_DEPTH, .Tuple([oob_a, oob_a]))
+    let wrap_oob_a = inst_test_push_ty(mut oob_a_types.nodes, .Slice(cur_oob_a))
+    let k_oob_a = CanonInstKey {
+        def: subj, op: .None, types: oob_a_types,
+        defs: [], sigs: [], args: [cur_oob_a], impls: [], bounds: [],
     }
-    let h_oob999 = inst_args_digest_with(k_oob999, empty_syms.view_of(), mut buf)
+    let h_oob_a = inst_args_digest_with(k_oob_a, empty_syms.view_of(), mut buf)
 
-    let oob1000: blood.TyId = blood.Ordinal.of(1000)
-    let (oob1000_types, cur_oob1000) = inst_test_tuple_dag_of(256, .Tuple([oob1000, oob1000]))
-    let wrap_oob1000 = inst_test_push_ty(mut oob1000_types.nodes, .Slice(cur_oob1000))
-    let k_oob1000 = CanonInstKey {
-        def: subj, op: .None, types: oob1000_types,
-        defs: [], sigs: [], args: [cur_oob1000], impls: [], bounds: [],
+    let oob_b: blood.TyId = blood.Ordinal.of(10_000)
+    let (oob_b_types, cur_oob_b) = inst_test_tuple_dag_of(CLOSE_TYPE_MAX_DEPTH, .Tuple([oob_b, oob_b]))
+    let wrap_oob_b = inst_test_push_ty(mut oob_b_types.nodes, .Slice(cur_oob_b))
+    let k_oob_b = CanonInstKey {
+        def: subj, op: .None, types: oob_b_types,
+        defs: [], sigs: [], args: [cur_oob_b], impls: [], bounds: [],
     }
-    assert !h_oob999.eq(inst_args_digest_with(k_oob1000, empty_syms.view_of(), mut buf))
-    k_oob999.args = [wrap_oob999]
-    k_oob1000.args = [wrap_oob1000]
-    assert inst_args_digest_with(k_oob999, empty_syms.view_of(), mut buf).eq(inst_args_digest_with(k_oob1000, empty_syms.view_of(), mut buf))
+    assert !h_oob_a.eq(inst_args_digest_with(k_oob_b, empty_syms.view_of(), mut buf))
+    k_oob_a.args = [wrap_oob_a]
+    k_oob_b.args = [wrap_oob_b]
+    assert inst_args_digest_with(k_oob_a, empty_syms.view_of(), mut buf).eq(inst_args_digest_with(k_oob_b, empty_syms.view_of(), mut buf))
 
     // 3. 40-level cyclic diamond: a single root argument sharing `top` through 41 cyclic nodes
     // finishes bounded, matches a repeat call, and differs when its i32 leaf becomes i64.
@@ -1078,13 +1077,13 @@ test "inst_args_digest_with: truncated, depth-256 OOB, and cyclic shared diamond
 
     // 4. Truncated cycles do not leak across root arguments: clearing `by_depth` between roots
     // prevents an earlier root that truncates a cycle before closing it from masking a `Visiting`
-    // back-edge in a later root (both at depth 257 on a 2-cycle and at depth 256 on a 3-cycle).
+    // back-edge in a later root (both past the limit on a 2-cycle and at it on a 3-cycle).
     let tc2_nodes: Vec<blood.TyNode> = []
     let tc2 = inst_test_push_slice_cycle(mut tc2_nodes, 2)
     let tc2_dup = inst_test_push_slice_cycle(mut tc2_nodes, 2)
-    let tc2_r0 = inst_test_slice_chain(mut tc2_nodes, tc2[0], 256)
-    let tc2_r1 = inst_test_slice_chain(mut tc2_nodes, tc2[1], 255)
-    let tc2_r1_dup = inst_test_slice_chain(mut tc2_nodes, tc2_dup[1], 255)
+    let tc2_r0 = inst_test_slice_chain(mut tc2_nodes, tc2[0], CLOSE_TYPE_MAX_DEPTH)
+    let tc2_r1 = inst_test_slice_chain(mut tc2_nodes, tc2[1], CLOSE_TYPE_MAX_DEPTH - 1)
+    let tc2_r1_dup = inst_test_slice_chain(mut tc2_nodes, tc2_dup[1], CLOSE_TYPE_MAX_DEPTH - 1)
     let k_tc2 = CanonInstKey {
         def: subj, op: .None, types: blood.Types { nodes: tc2_nodes },
         defs: [], sigs: [], args: [tc2_r0, tc2_r1], impls: [], bounds: [],
@@ -1096,9 +1095,9 @@ test "inst_args_digest_with: truncated, depth-256 OOB, and cyclic shared diamond
     let tc3_nodes: Vec<blood.TyNode> = []
     let tc3 = inst_test_push_slice_cycle(mut tc3_nodes, 3)
     let tc3_dup = inst_test_push_slice_cycle(mut tc3_nodes, 3)
-    let tc3_r0 = inst_test_slice_chain(mut tc3_nodes, tc3[0], 255)
-    let tc3_r1 = inst_test_slice_chain(mut tc3_nodes, tc3[1], 253)
-    let tc3_r1_dup = inst_test_slice_chain(mut tc3_nodes, tc3_dup[1], 253)
+    let tc3_r0 = inst_test_slice_chain(mut tc3_nodes, tc3[0], CLOSE_TYPE_MAX_DEPTH - 1)
+    let tc3_r1 = inst_test_slice_chain(mut tc3_nodes, tc3[1], CLOSE_TYPE_MAX_DEPTH - 3)
+    let tc3_r1_dup = inst_test_slice_chain(mut tc3_nodes, tc3_dup[1], CLOSE_TYPE_MAX_DEPTH - 3)
     let k_tc3 = CanonInstKey {
         def: subj, op: .None, types: blood.Types { nodes: tc3_nodes },
         defs: [], sigs: [], args: [tc3_r0, tc3_r1], impls: [], bounds: [],

@@ -201,7 +201,7 @@ priv fn nominal_materialize_canonical(move key: CanonInstKey, id: blood.Hash, ro
 }
 
 /// Memo entry for [[nominal_field_keys_with]]: records subtree height so revisiting a shared DAG
-/// node at a greater depth keeps the `depth > 256` bound exact, and `Visiting` catches cycles.
+/// node at a greater depth keeps the `MAX_TYPE_DEPTH` bound exact, and `Visiting` catches cycles.
 @derive(Copy)
 priv enum FieldVisit {
     Visiting
@@ -244,12 +244,12 @@ priv fn nominal_field_keys_with(
     let idx = blood.Ordinal.index(id)
     if idx >= types.nodes.len() { fail link_stop(.GenericInConcrete) }
     // Leaf nodes never enter `state.visited`; skip the map probe while keeping `.Visiting` ahead
-    // of the depth check for compound nodes (so a cycle at depth > 256 stays `.GenericInConcrete`).
+    // of the depth check for compound nodes (so a cycle at depth > MAX_TYPE_DEPTH stays `.GenericInConcrete`).
     if match types.nodes[idx] {
         .Named | .Buf | .Slice | .Array | .View | .Mut | .Tuple | .Fn | .Closure => false
         _ => true
     } {
-        if depth > 256 {
+        if depth > MAX_TYPE_DEPTH {
             let stop: LinkStop = if state.is_generic { .NominalDepth } else { .GenericInConcrete }
             fail link_stop(stop)
         }
@@ -260,7 +260,7 @@ priv fn nominal_field_keys_with(
         match state.visited.lookup(visit_key) {
             .Some(.Visiting) => fail link_stop(.GenericInConcrete)
             .Some(.Done { height }) => {
-                if depth > 256 || depth + height > 256 {
+                if depth > MAX_TYPE_DEPTH || depth + height > MAX_TYPE_DEPTH {
                     let stop: LinkStop = if state.is_generic { .NominalDepth } else { .GenericInConcrete }
                     fail link_stop(stop)
                 }
@@ -269,7 +269,7 @@ priv fn nominal_field_keys_with(
             .None => ()
         }
     }
-    if depth > 256 {
+    if depth > MAX_TYPE_DEPTH {
         let stop: LinkStop = if state.is_generic { .NominalDepth } else { .GenericInConcrete }
         fail link_stop(stop)
     }

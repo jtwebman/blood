@@ -864,16 +864,17 @@ test "emit_scan_file_save falls back to atomic replacement on read-only table" {
     }
 }
 
-/// A unit whose return type nests 65 arrays, one past the link's 64-deep type walk, with `op` its
+/// A unit whose return type nests one array more than the link's type walk goes down, with `op` its
 /// one instruction.
 priv fn uic_deep_ret_unit(seed: u64, move op: compiler.BirOp) -> blood.query.FinalUnit fails { std.Malformed } {
     let h = uic_hash(seed)
-    let types: Vec<compiler.BirTypeNode> = [compiler.BirTypeNode.Array { elem: (i + 1u64).to_u32(), len: 1u32 } for i in 0u64..65u64]
+    let arrays = blood.own.MAX_TYPE_DEPTH + 1u32
+    let types: Vec<compiler.BirTypeNode> = [compiler.BirTypeNode.Array { elem: i + 1u32, len: 1u32 } for i in 0u32..arrays]
     types.push(compiler.BirTypeNode.Unit)
     let own = compiler.InstOwnership { dead_uses: [], single_use_dead: [], unused_def: Option.None, changes: [] }
     let cnt = compiler.FnOwnership { regs: [compiler.RcFlags { needs_zero: false, borrowed: false }], slots: [], blocks: [compiler.BlockOwnership { dead_on_entry: [], entry: [], insts: [own] }] }
     let blk = compiler.BirBlock { id: 0, label: "entry", insts: [compiler.BirInst { origin: Option.None, op, body_start: 0, body_len: 0 }], term: compiler.BirTerminator.Return { value: 0, origin: Option.None }, loop_origin: Option.None }
-    let f = compiler.BirFunction { counted: Option.Some(cnt), def: 0, always_inline: false, budget: Option.None, overflow: Option.None, params: [], return_type: 0, slots: [], reg_types: [65], blocks: [blk], uses_arena: false, fails: Option.None, wired: [], needs: [], call_caps: [] }
+    let f = compiler.BirFunction { counted: Option.Some(cnt), def: 0, always_inline: false, budget: Option.None, overflow: Option.None, params: [], return_type: 0, slots: [], reg_types: [arrays], blocks: [blk], uses_arena: false, fails: Option.None, wired: [], needs: [], call_caps: [] }
     let strs: Vec<str> = []
     let body = blood.link.write_function(f, mut strs, compiler.WIRE_VERSION)?
     let unit = blood.Unit { hash: h, strings: strs, body, types, refs: [blood.UnitRef.Here], type_args: [] }

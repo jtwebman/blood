@@ -649,14 +649,14 @@ test "plan type memos preserve exact MAX_TYPE_DEPTH when shared subtrees are vis
     let params: Vec<blood.TyTree> = [blood.TyTree { types: blood.Types { nodes: p_nodes }, root: p_root }]
     let caller_nodes: Vec<blood.TyNode> = []
     let param0 = plan_test_push(mut caller_nodes, blood.TyNode.Param { index: 0 })
-    // `Param` substitutes in place (0 extra hops): depth 31 + 32 = 63 (ok), depth 32 + 32 = 64 (bad).
-    let p_ok_deep = put_slice_chain(mut caller_nodes, param0, 30)
+    // `Param` substitutes in place (0 extra hops), so it may sit 33 levels above the limit and no deeper.
+    let p_ok_deep = put_slice_chain(mut caller_nodes, param0, MAX_TYPE_DEPTH - 34)
     let p_bad_deep = plan_test_push(mut caller_nodes, blood.TyNode.Slice { elem: p_ok_deep })
     let p_ok_root = plan_test_push(mut caller_nodes, blood.TyNode.Tuple { items: [param0, p_ok_deep] })
     let p_bad_root = plan_test_push(mut caller_nodes, blood.TyNode.Tuple { items: [param0, p_bad_deep] })
     let caller_pool = blood.Types { nodes: caller_nodes }
     let p_detached = plan_detach_one(caller_pool, p_ok_root, empty_prefix, params)?
-    assert p_detached.types.nodes.len() == 33 + 30 + 1
+    assert p_detached.types.nodes.len() == MAX_TYPE_DEPTH.to_u64()
     assert try {
         let _ = plan_detach_one(caller_pool, p_bad_root, empty_prefix, params)?
         false

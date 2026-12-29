@@ -457,7 +457,7 @@ priv fn inst_arg_hash_child(
     }
 }
 
-/// Structural Merkle digest of `id` in `k.types` up to `D = CLOSE_TYPE_MAX_DEPTH` (`256`), using
+/// Structural Merkle digest of `id` in `k.types` up to `D = CLOSE_TYPE_MAX_DEPTH`, using
 /// `buf` as an append-and-truncate tape. Out-of-range `TyId`s emit `0xff` independent of depth and
 /// return `.Exact` with `height: .None`. Acyclic untruncated in-bounds subtrees are memoized per
 /// arena slot in `memo.nodes` with their `u32` subtree `height` and reused only when
@@ -618,7 +618,7 @@ priv fn inst_arg_node_hash(
 }
 
 /// Structural type-argument digest of `k.args` under `"b2.shard.inst.v1"`. For `N = k.types.nodes.len()`,
-/// `E` child `TyId` references, `A = k.args.len()`, and `D = CLOSE_TYPE_MAX_DEPTH` (`256`), acyclic
+/// `E` child `TyId` references, `A = k.args.len()`, and `D = CLOSE_TYPE_MAX_DEPTH`, acyclic
 /// untruncated inputs run in `O(N + E + A)` time with zero depth-map allocation; roots that truncate
 /// or reach a malformed cyclic graph reuse `Done` only when `depth + height <= D`, have expanded
 /// ancestors propagating `.DepthBound` restore their prior slot entry (`.Unvisited` or `.Done`) and

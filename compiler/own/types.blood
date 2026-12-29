@@ -4,7 +4,12 @@
 /// intervals (`tin..tout`).
 namespace blood.own;
 
-pub const MAX_TYPE_DEPTH: u32 = 64
+/// How deep one type may nest in another, counting each nominal, field, buffer and tuple as a
+/// level. Cycles end by themselves (`TypeMemo`), so this only stops a type whose arguments grow for
+/// ever (`struct P<T> { next: Vec<P<Vec<T>>> }`) and keeps the walks within `WORKER_STACK_BYTES`:
+/// in an unoptimised compiler the largest, whether a type is `Portable`, takes 5.8 KB a level.
+/// The checker and the linker use the same limit.
+pub const MAX_TYPE_DEPTH: u32 = 640
 /// The most view slots one type interns (`collect_view_paths`); past it, its root slot holds the rest.
 priv const MAX_VIEW_PATHS: u64 = 256
 /// The most distinct types a walk over everything a type reaches looks at before it gives the
@@ -233,9 +238,9 @@ pub struct StackFrame { id: u32, q: CrossingQ, guards: u32 }
 @derive(Copy)
 pub struct Walked { value: u8, low: u64, high: u32 }
 
-priv const TM_HEIGHT_MASK: u32 = 0x7fu32
-priv const TM_SPAN_SHIFT: u32 = 9u32
-priv const TM_MAX_SPAN_ID: u64 = 0x7f_ffffu64
+priv const TM_HEIGHT_MASK: u32 = 0x3ffu32
+priv const TM_SPAN_SHIFT: u32 = 12u32
+priv const TM_MAX_SPAN_ID: u64 = 0xf_ffffu64
 
 @derive(Copy)
 priv struct CrossingSpan { start: u32, end: u32 }
@@ -244,7 +249,7 @@ priv struct CrossingSpan { start: u32, end: u32 }
 /// Dense per-frame answer table: one slot per `TypeQ` per node, packed `((height + 1) << 2) | value`
 /// (0 = Open), plus one trailing `u32` per `TypeTable.Sig` frame for its closed `Kind` word (so a
 /// closed nominal without per-node slots yet may have `frame_base != u32.MAX` with
-/// `frame_len == 0`). Bits 9..31 hold fused
+/// `frame_len == 0`). Bits 12..31 hold fused
 /// basic-query `BF_*` flags on `Kind` slots and trailing frame words, and a 1-based `CrossingSpan`
 /// index (0 = no slot bounds) into `crossing_bounds` on crossing slots (`Portable`, `Shareable`,
 /// `Scoped`, accessed only via `tm_crossing_find`/`tm_crossing_keep`).

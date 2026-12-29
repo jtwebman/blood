@@ -277,31 +277,31 @@ test "flow folds open: MAX_TYPE_DEPTH cutoff rolls back and cached closed subgra
     let memo = type_memo_new()
     let cache = folds_open_memo_new()
 
-    // Uncached first visit at depth 53 (53 + 11 == 64) fails closed and rolls back VISITING -> UNKNOWN.
-    assert ffo_pure(g, env, mut memo, mut cache, 0u64, 53u32)
+    // An uncached first visit 11 levels below the limit fails closed and rolls back VISITING -> UNKNOWN.
+    assert ffo_pure(g, env, mut memo, mut cache, 0u64, MAX_TYPE_DEPTH - 11u32)
     assert ffo_no_visiting(cache, []) && ffo_all_frames_state(cache, ClosedState.Unknown)
 
-    // Shallow visit at depth 52 (52 + 11 == 63 < 64) succeeds and commits the closed subgraph to ABSENT.
-    assert !ffo_pure(g, env, mut memo, mut cache, 0u64, 52u32)
+    // One a level shallower succeeds and commits the closed subgraph to ABSENT.
+    assert !ffo_pure(g, env, mut memo, mut cache, 0u64, MAX_TYPE_DEPTH - 12u32)
     assert ffo_no_visiting(cache, [])
     let Option.Some(n10_id) = ffo_open_id(g, env, mut memo, 0u64) else { assert false; return }
     assert ffo_frame_state(cache, n10_id) == ClosedState.Absent
 
-    // Revisiting a proven-absent closed subgraph at depth 53 or 63 returns false with zero extra visits.
+    // Revisiting a proven-absent closed subgraph at any depth below the limit returns false with zero extra visits.
     let v_after = cache.total_visits
-    assert !ffo_pure(g, env, mut memo, mut cache, 0u64, 53u32)
-    assert !ffo_pure(g, env, mut memo, mut cache, 0u64, 63u32)
+    assert !ffo_pure(g, env, mut memo, mut cache, 0u64, MAX_TYPE_DEPTH - 11u32)
+    assert !ffo_pure(g, env, mut memo, mut cache, 0u64, MAX_TYPE_DEPTH - 1u32)
     assert cache.total_visits == v_after
-    assert ffo_pure(g, env, mut memo, mut cache, 0u64, 64u32)
+    assert ffo_pure(g, env, mut memo, mut cache, 0u64, MAX_TYPE_DEPTH)
 
-    // Same for compound Tuple chain (ty 12, height 10): 54 cuts and rolls back, 53 commits, 54 reuses ABSENT.
+    // Same for compound Tuple chain (ty 12, height 10): it cuts and rolls back, commits a level shallower, and then reuses ABSENT.
     let t12 = ArgKey { home: 0u32, ty: blood.Ordinal.of(12u64) }
-    assert ffo_pure(g, env, mut memo, mut cache, 12u64, 54u32)
+    assert ffo_pure(g, env, mut memo, mut cache, 12u64, MAX_TYPE_DEPTH - 10u32)
     assert closed_memo_get_node(cache.nodes, t12) == ClosedState.Unknown
-    assert !ffo_pure(g, env, mut memo, mut cache, 12u64, 53u32)
+    assert !ffo_pure(g, env, mut memo, mut cache, 12u64, MAX_TYPE_DEPTH - 11u32)
     assert closed_memo_get_node(cache.nodes, t12) == ClosedState.Absent
     let v_tup = cache.total_visits
-    assert !ffo_pure(g, env, mut memo, mut cache, 12u64, 54u32)
+    assert !ffo_pure(g, env, mut memo, mut cache, 12u64, MAX_TYPE_DEPTH - 10u32)
     assert cache.total_visits == v_tup
 
     // Found (ty 22) returns true and rolls back VISITING -> UNKNOWN (never caches FOUND).
@@ -340,12 +340,12 @@ test "flow folds open: rollback on Found, Cut, malformed nominal, and hit_some" 
     assert !ffo_pure(g_a, env_a, mut ma, mut ca, 0u64, 0u32)
     let va = ca.total_visits
     assert !ffo_pure(g_a, env_a, mut ma, mut ca, 1u64, 0u32)
-    assert !ffo_pure(g_a, env_a, mut ma, mut ca, 1u64, 50u32)
-    assert !ffo_pure(g_a, env_a, mut ma, mut ca, 1u64, 63u32)
+    assert !ffo_pure(g_a, env_a, mut ma, mut ca, 1u64, MAX_TYPE_DEPTH - 14u32)
+    assert !ffo_pure(g_a, env_a, mut ma, mut ca, 1u64, MAX_TYPE_DEPTH - 1u32)
     assert ca.total_visits == va && ffo_no_visiting(ca, [])
 
     let ca_fresh = folds_open_memo_new()
-    assert ffo_pure(g_a, env_a, mut ma, mut ca_fresh, 1u64, 50u32)
+    assert ffo_pure(g_a, env_a, mut ma, mut ca_fresh, 1u64, MAX_TYPE_DEPTH - 14u32)
     assert ffo_no_visiting(ca_fresh, []) && ffo_all_frames_state(ca_fresh, ClosedState.Unknown)
 
     // Part B: A<T> { b: buf<B<T>>, d: buf<D<T>>, p: T }, B<T> { a: buf<A<T>> }, D<T> { b: buf<B<T>> }.
@@ -486,7 +486,7 @@ test "flow folds open: rollback on Found, Cut, malformed nominal, and hit_some" 
     assert cbad.total_visits == 0u64 && cbad.frames.len() == 0u64
 }
 
-test "flow folds open: ascending C0..C40 cyclic DAG at depth 21 commits closed component" {
+test "flow folds open: ascending C0..C40 cyclic DAG just below the limit commits closed component" {
     let n: u64 = 41u64
     let sigs: Vec<blood.Sig> = []
     let edges: Vec<Vec<Option<u32>>> = []
@@ -505,21 +505,21 @@ test "flow folds open: ascending C0..C40 cyclic DAG at depth 21 commits closed c
     let memo = type_memo_new()
     let cache = folds_open_memo_new()
     for i in 0..n {
-        assert !ffo_pure(g, env, mut memo, mut cache, i, 21u32)
+        assert !ffo_pure(g, env, mut memo, mut cache, i, MAX_TYPE_DEPTH - 43u32)
     }
     assert cache.total_visits == 41u64 && ffo_no_visiting(cache, [])
     let Option.Some(id0) = ffo_open_id(g, env, mut memo, 0u64) else { assert false; return }
     assert ffo_frame_state(cache, id0) == ClosedState.Absent
-    // Revisiting committed closed cycle at deeper depths (< 64) returns false with zero extra visits.
-    assert !ffo_pure(g, env, mut memo, mut cache, 0u64, 23u32)
-    assert !ffo_pure(g, env, mut memo, mut cache, 40u64, 63u32)
+    // Revisiting committed closed cycle at deeper depths below the limit returns false with zero extra visits.
+    assert !ffo_pure(g, env, mut memo, mut cache, 0u64, MAX_TYPE_DEPTH - 41u32)
+    assert !ffo_pure(g, env, mut memo, mut cache, 40u64, MAX_TYPE_DEPTH - 1u32)
     assert cache.total_visits == 41u64
 
-    // Fresh memo starting at depth 23 (23 + 41 == 64) fails closed and rolls back, then depth 21 succeeds.
+    // A fresh memo starting 41 levels below the limit fails closed and rolls back, then succeeds two shallower.
     let cf = folds_open_memo_new()
-    assert ffo_pure(g, env, mut memo, mut cf, 0u64, 23u32)
+    assert ffo_pure(g, env, mut memo, mut cf, 0u64, MAX_TYPE_DEPTH - 41u32)
     assert ffo_no_visiting(cf, []) && ffo_all_frames_state(cf, ClosedState.Unknown)
-    assert !ffo_pure(g, env, mut memo, mut cf, 0u64, 21u32)
+    assert !ffo_pure(g, env, mut memo, mut cf, 0u64, MAX_TYPE_DEPTH - 43u32)
     assert ffo_frame_state(cf, id0) == ClosedState.Absent
 }
 
@@ -1147,26 +1147,26 @@ test "tm_walk_crossing_in: cyclic generic types and depth cutoffs do not poison 
     let bounds_after = md.crossing_bounds.len()
     let over = try {
         let tmp: Vec<blood.SlotBound> = []
-        let _ = tm_walk_crossing_in(eg.header.hash, eg.types, eenv, 0u32, CrossingQ.Shareable, mut md, mut tmp, root, 0u32, blood.Ordinal.of(3u64), 0u32, 22u32)?
+        let _ = tm_walk_crossing_in(eg.header.hash, eg.types, eenv, 0u32, CrossingQ.Shareable, mut md, mut tmp, root, 0u32, blood.Ordinal.of(3u64), 0u32, MAX_TYPE_DEPTH - 42u32)?
         false
     } catch { blood.Unsupported { feature: blood.Feature.Budget, .. } => true, blood.Unsupported { .. } => false }
     assert over && md.crossing_spans.len() == spans_after && md.crossing_bounds.len() == bounds_after
     let ed = md.crossing_expansions
     let bfit: Vec<blood.SlotBound> = []
-    assert tm_walk_crossing_in(eg.header.hash, eg.types, eenv, 0u32, CrossingQ.Shareable, mut md, mut bfit, root, 0u32, blood.Ordinal.of(3u64), 0u32, 21u32)?.value == 0u8
+    assert tm_walk_crossing_in(eg.header.hash, eg.types, eenv, 0u32, CrossingQ.Shareable, mut md, mut bfit, root, 0u32, blood.Ordinal.of(3u64), 0u32, MAX_TYPE_DEPTH - 43u32)?.value == 0u8
     assert bfit == [sh0] && md.crossing_expansions == ed
     assert md.crossing_spans.len() == spans_after && md.crossing_bounds.len() == bounds_after
 
-    // Cold memo: depth-22 Budget failure leaves no partial entry; depth-21 then succeeds.
+    // Cold memo: a Budget failure leaves no partial entry; a level shallower then succeeds.
     let md_cold = type_memo_new()
     let over_cold = try {
         let tmp: Vec<blood.SlotBound> = []
-        let _ = tm_walk_crossing_in(eg.header.hash, eg.types, eenv, 0u32, CrossingQ.Shareable, mut md_cold, mut tmp, root, 0u32, blood.Ordinal.of(3u64), 0u32, 22u32)?
+        let _ = tm_walk_crossing_in(eg.header.hash, eg.types, eenv, 0u32, CrossingQ.Shareable, mut md_cold, mut tmp, root, 0u32, blood.Ordinal.of(3u64), 0u32, MAX_TYPE_DEPTH - 42u32)?
         false
     } catch { blood.Unsupported { feature: blood.Feature.Budget, .. } => true, blood.Unsupported { .. } => false }
     assert over_cold
     let bfit2: Vec<blood.SlotBound> = []
-    assert tm_walk_crossing_in(eg.header.hash, eg.types, eenv, 0u32, CrossingQ.Shareable, mut md_cold, mut bfit2, root, 0u32, blood.Ordinal.of(3u64), 0u32, 21u32)?.value == 0u8
+    assert tm_walk_crossing_in(eg.header.hash, eg.types, eenv, 0u32, CrossingQ.Shareable, mut md_cold, mut bfit2, root, 0u32, blood.Ordinal.of(3u64), 0u32, MAX_TYPE_DEPTH - 43u32)?.value == 0u8
     assert bfit2 == [sh0]
 }
 
@@ -1566,16 +1566,19 @@ test "tm_walk_crossing_in: inflated cached height tightens in place without orph
         [],
     ]
     let env = ffo_env(sigs, edges)
-    // Body: 0 = T, 1 = U, 2 = B<T, U>, 3..=60 = R^1<B>..R^58<B>, 61 = buf<R^58<B>>.
+    // Body: 0 = T, 1 = U, 2 = B<T, U>, then R^1<B>..R^k<B>, `top` = R^k<B> and `boxed` = buf<R^k<B>>, k 6 below the limit.
     let nodes: Vec<blood.TyNode> = [
         blood.TyNode.Param { index: 0u32 },
         blood.TyNode.Param { index: 1u32 },
         ffo_named(2u32, [blood.Ordinal.of(0u64), blood.Ordinal.of(1u64)]),
     ]
-    for i in 1..59 {
+    let k = MAX_TYPE_DEPTH.to_u64() - 6
+    let top = k + 2
+    let boxed = k + 3
+    for i in 1..k + 1 {
         nodes.push(ffo_named(3u32, [blood.Ordinal.of(1u64 + i)]))
     }
-    nodes.push(blood.TyNode.Buf { elem: blood.Ordinal.of(60u64) })
+    nodes.push(blood.TyNode.Buf { elem: blood.Ordinal.of(top) })
     let g = ffo_cfg(nodes)
     let dh = g.header.hash
     let po0 = blood.SlotBound { slot: 0u32, kind: blood.SlotBoundKind.Portable }
@@ -1591,44 +1594,44 @@ test "tm_walk_crossing_in: inflated cached height tightens in place without orph
     let bp: Vec<blood.SlotBound> = []
     assert collect_crossing_in(dh, g.types, env, mut m, blood.Ordinal.of(2u64), CrossingQ.Portable, 0u32, mut bp)?
     assert sorted_slot_bounds(bp) == [po0, po1]
-    // 3. Warm R^58<B> Portable (depth 58 + 5 == 63 < 64): hits inflated B and caches height 63.
+    // 3. Warm R^k<B> Portable (depth k + 5 is one below the limit): hits inflated B and caches that height.
     let br: Vec<blood.SlotBound> = []
-    assert collect_crossing_in(dh, g.types, env, mut m, blood.Ordinal.of(60u64), CrossingQ.Portable, 0u32, mut br)?
+    assert collect_crossing_in(dh, g.types, env, mut m, blood.Ordinal.of(top), CrossingQ.Portable, 0u32, mut br)?
     assert sorted_slot_bounds(br) == [po0, po1]
 
-    // 4. Re-query R^58<B> at depth 1 (1 + 63 == 64 misses): tightens B (5 -> 3) and each R^k
+    // 4. Re-query R^k<B> at depth 1 (one too many, so it misses): tightens B (5 -> 3) and each R^i
     // in place in linear work with zero newly appended spans or bounds.
     let spans_before = m.crossing_spans.len()
     let bounds_before = m.crossing_bounds.len()
     let exp_before = m.crossing_expansions
-    let (v1, b1) = ffo_walk_probe_at(dh, g.types, env, mut m, 0u32, 60u64, CrossingQ.Portable, 1u32)
+    let (v1, b1) = ffo_walk_probe_at(dh, g.types, env, mut m, 0u32, top, CrossingQ.Portable, 1u32)
     assert v1 == Option<u8>.Some(0u8) && sorted_slot_bounds(b1) == [po0, po1]
     let delta_tighten = m.crossing_expansions - exp_before
-    assert delta_tighten > 50u64 && delta_tighten < 250u64
+    assert delta_tighten > k - 8 && delta_tighten < 4 * k
     assert m.crossing_spans.len() == spans_before && m.crossing_bounds.len() == bounds_before
 
-    // 5. buf<R^58<B>> at depth 0 now hits the tightened R^58<B> entry (height 61; 1 + 61 == 62),
+    // 5. buf<R^k<B>> at depth 0 now hits the tightened R^k<B> entry (height k + 3),
     // and depth 2 hits in 0 expansions while depth 3 fails Budget (matching a fresh memo).
     let exp_buf = m.crossing_expansions
     let bbuf: Vec<blood.SlotBound> = []
-    assert collect_crossing_in(dh, g.types, env, mut m, blood.Ordinal.of(61u64), CrossingQ.Portable, 0u32, mut bbuf)?
+    assert collect_crossing_in(dh, g.types, env, mut m, blood.Ordinal.of(boxed), CrossingQ.Portable, 0u32, mut bbuf)?
     assert sorted_slot_bounds(bbuf) == [po0, po1] && m.crossing_expansions - exp_buf == 1u64
     let exp_buf2 = m.crossing_expansions
     bbuf.clear()
-    assert collect_crossing_in(dh, g.types, env, mut m, blood.Ordinal.of(61u64), CrossingQ.Portable, 0u32, mut bbuf)?
+    assert collect_crossing_in(dh, g.types, env, mut m, blood.Ordinal.of(boxed), CrossingQ.Portable, 0u32, mut bbuf)?
     assert sorted_slot_bounds(bbuf) == [po0, po1] && m.crossing_expansions == exp_buf2
 
     let fresh_buf = type_memo_new()
-    let (fv, fb) = ffo_walk_probe_at(dh, g.types, env, mut fresh_buf, 0u32, 61u64, CrossingQ.Portable, 0u32)
+    let (fv, fb) = ffo_walk_probe_at(dh, g.types, env, mut fresh_buf, 0u32, boxed, CrossingQ.Portable, 0u32)
     assert fv == Option<u8>.Some(0u8) && sorted_slot_bounds(fb) == [po0, po1]
 
     let exp_d2 = m.crossing_expansions
-    let (v2, b2) = ffo_walk_probe_at(dh, g.types, env, mut m, 0u32, 60u64, CrossingQ.Portable, 2u32)
+    let (v2, b2) = ffo_walk_probe_at(dh, g.types, env, mut m, 0u32, top, CrossingQ.Portable, 2u32)
     assert v2 == Option<u8>.Some(0u8) && sorted_slot_bounds(b2) == [po0, po1] && m.crossing_expansions == exp_d2
 
-    let (v3, _) = ffo_walk_probe_at(dh, g.types, env, mut m, 0u32, 60u64, CrossingQ.Portable, 3u32)
+    let (v3, _) = ffo_walk_probe_at(dh, g.types, env, mut m, 0u32, top, CrossingQ.Portable, 3u32)
     let fresh_d3 = type_memo_new()
-    let (fv3, _) = ffo_walk_probe_at(dh, g.types, env, mut fresh_d3, 0u32, 60u64, CrossingQ.Portable, 3u32)
+    let (fv3, _) = ffo_walk_probe_at(dh, g.types, env, mut fresh_d3, 0u32, top, CrossingQ.Portable, 3u32)
     assert v3 == Option<u8>.None && fv3 == Option<u8>.None
 }
 

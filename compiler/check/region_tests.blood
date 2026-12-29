@@ -68,8 +68,19 @@ priv fn RegionFixture.failed_construct_restored(env: Env, root_node: blood.TyNod
     }
 }
 
-priv fn RegionFixture.is_region_error(env: Env) -> bool {
-    RegionFixture.failed_construct_restored(env, RegionFixture.named(0, [])) is .Some(.Region)
+/// Whether `payload_can_leave` refuses `env`'s first row for how deep it nests, and puts the type
+/// arena back to the length it had.
+priv fn RegionFixture.is_too_deep(env: Env) -> bool {
+    let s = fx_state(env)
+    let root = (try ty(mut s, RegionFixture.named(0, []), fx_at(0))).ok() ?? return false
+    let before = s.b.g.types.nodes.len()
+    try {
+        let _ = payload_can_leave(env, mut s, root, fx_at(0))?
+        false
+    } catch {
+        blood.Unsupported { feature: .Link { stop: .NominalDepth }, .. } => s.b.g.types.nodes.len() == before
+        _ => false
+    }
 }
 
 /// Build `T0 -> leaf` and `T_i { a: T_{i-1}, b: T_{i-1} }` for `1..=depth`.
@@ -133,6 +144,9 @@ priv fn RegionFixture.cross_path_diamond(depth: u64) -> Env {
     RegionFixture.env((depth * 3).to_u32(), defs, sigs, edges, [])
 }
 
+/// How many nominals may nest.
+priv const REGION_FIXTURE_DEPTH: u64 = blood.own.MAX_TYPE_DEPTH.to_u64()
+
 /// Build a tuple diamond of depth `depth` wrapping `base`.
 priv fn RegionFixture.tuple_diamond(mut s: State, base: blood.TyId, depth: u64) -> blood.TyId {
     let cur = base
@@ -144,17 +158,17 @@ priv fn RegionFixture.tuple_diamond(mut s: State, base: blood.TyId, depth: u64) 
     cur
 }
 
-test "payload_can_leave memoizes nominal, generic, cross-path, and tuple diamonds and keeps depth 64" {
+test "payload_can_leave memoizes nominal, generic, cross-path, and tuple diamonds and keeps the depth limit" {
     let u64_ty: blood.TyNode = .Int { signed: false, bits: 64 }
     let slice_ty: blood.TyNode = .Slice(blood.Ordinal.of(0))
-    // Depth 63 has 64 nominals (T63..T0, trail 0..=63): passes; depth 64 (65) fails Region.
-    assert RegionFixture.check_root(RegionFixture.nominal_diamond(63, u64_ty))?
-    assert RegionFixture.is_region_error(RegionFixture.nominal_diamond(64, u64_ty))
+    // As many nominals as the limit (T_i..T0) pass; one more is refused.
+    assert RegionFixture.check_root(RegionFixture.nominal_diamond(REGION_FIXTURE_DEPTH - 1, u64_ty))?
+    assert RegionFixture.is_too_deep(RegionFixture.nominal_diamond(REGION_FIXTURE_DEPTH, u64_ty))
     assert !RegionFixture.check_root(RegionFixture.nominal_diamond(50, slice_ty))?
 
-    // Generic Pair<T> diamond: T31 -> Pair<T30> -> ... -> T0 = 63 nominals; depth 32 = 65 fails.
-    assert RegionFixture.check_root(RegionFixture.pair_diamond(31))?
-    assert RegionFixture.is_region_error(RegionFixture.pair_diamond(32))
+    // Generic Pair<T> diamond: T_i -> Pair<T_{i-1}> -> ... -> T0 is 2i + 1 nominals.
+    assert RegionFixture.check_root(RegionFixture.pair_diamond(REGION_FIXTURE_DEPTH / 2 - 1))?
+    assert RegionFixture.is_too_deep(RegionFixture.pair_diamond(REGION_FIXTURE_DEPTH / 2))
 
     // Cross-slot-path diamond: depth 20 = 41 nominals across 2^20 distinct slot paths.
     assert RegionFixture.check_root(RegionFixture.cross_path_diamond(20))?
@@ -170,7 +184,7 @@ test "payload_can_leave memoizes nominal, generic, cross-path, and tuple diamond
     assert !payload_can_leave(env, mut s, tup_bad, fx_at(0))?
 }
 
-test "payload_can_leave handles ancestor-dependent cyclic diamonds and exact depth-64 cycle unwinding" {
+test "payload_can_leave handles ancestor-dependent cyclic diamonds and exact cycle unwinding at the depth limit" {
     // 1. Ancestor-dependent diamond: Root -> { T30, T30 }, T0 -> buf<Root>,
     //    T_i -> { T_{i-1}, T_{i-1} }.
     let defs: Vec<blood.Hash> = [fx_hash(4000), fx_hash(4001)]
@@ -187,12 +201,13 @@ test "payload_can_leave handles ancestor-dependent cyclic diamonds and exact dep
     assert RegionFixture.check_root(RegionFixture.env(0u32, defs, sigs, edges, []))?
 
     // 2. Two-cycle A <-> B (rows: 0 = A, 1 = B, 2..=2+chain_len-1 = C0..C_{len-1}, then Root):
-    //    (a) chain_len=62 -> A: A at depth 63, B at 64 -> fails Region.
-    //    (b) chain_len=62 -> B: B was visited under A (deps = {A}); after A pops, B's scoped
-    //        entry is evicted, so B at depth 63 -> A at 64 fails Region.
-    //    (c) chain_len=61 -> B: B at depth 62, A at 63 -> B repeat (ok), exercising the cyclic
-    //        overflow re-walk because A's cached height is 1 (63 + 1 + 1 > 64).
-    for (chain_len, target, want_ok) in [(62u64, 0u32, false), (62u64, 1u32, false), (61u64, 1u32, true)] {
+    //    With L the limit:
+    //    (a) chain_len=L-2 -> A: A at depth L-1, B at L -> is refused.
+    //    (b) chain_len=L-2 -> B: B was visited under A (deps = {A}); after A pops, B's scoped
+    //        entry is evicted, so B at depth L-1 -> A at L is refused.
+    //    (c) chain_len=L-3 -> B: B at depth L-2, A at L-1 -> B repeat (ok), exercising the cyclic
+    //        overflow re-walk because A's cached height is 1 (L-1 + 1 + 1 > L).
+    for (chain_len, target, want_ok) in [(REGION_FIXTURE_DEPTH - 2, 0u32, false), (REGION_FIXTURE_DEPTH - 2, 1u32, false), (REGION_FIXTURE_DEPTH - 3, 1u32, true)] {
         let cd: Vec<blood.Hash> = [fx_hash(5000), fx_hash(5001)]
         let cs: Vec<blood.Sig> = [
             RegionFixture.record(0, [RegionFixture.named(0, []), .Buf(blood.Ordinal.of(0))], [RegionFixture.field("b", 1)]),
@@ -211,16 +226,16 @@ test "payload_can_leave handles ancestor-dependent cyclic diamonds and exact dep
         cs.push(RegionFixture.record(999, [RegionFixture.named(0, []), RegionFixture.named(1, [])], [RegionFixture.field("first", 0), RegionFixture.field("second", 1)]))
         ce.push([.Some(0u32), .Some(top_chain)])
         let cenv = RegionFixture.env(root_row, cd, cs, ce, [])
-        if want_ok { assert RegionFixture.check_root(cenv)? } else { assert RegionFixture.is_region_error(cenv) }
+        if want_ok { assert RegionFixture.check_root(cenv)? } else { assert RegionFixture.is_too_deep(cenv) }
     }
 
     // 3. Multi-ancestor dep bitmask (trail depths in `d=`, distinct from row indices below):
     //    Outer(d=0) -> R(d=1) -> A(d=2) -> B(d=3) -> { R(d=1), A(d=2) }.
     //    When A pops, B is evicted and A keeps its dependency on R (not marked permanent).
     //    After R pops, A's height-1 entry is evicted too; otherwise Outer(d=0) ->
-    //    C60(d=1)..C0(d=61) -> A(d=62) would hit 62 + 1 + 1 = 64 instead of walking
-    //    A(d=62) -> B(d=63) -> R(d=64) -> Region.
-    //    Row indices: 0 = R, 1 = A, 2 = B, 3..=63 = C0..C60 (C0 -> A), 64 = Outer (r: R, c: C60).
+    //    C_{L-4}(d=1)..C0(d=L-3) -> A(d=L-2) would hit L-2 + 1 + 1 = L instead of walking
+    //    A(d=L-2) -> B(d=L-1) -> R(d=L) -> refused.
+    //    Row indices: 0 = R, 1 = A, 2 = B, then C0..C_{L-4} (C0 -> A), L = Outer (r: R, c: C_{L-4}).
     let md: Vec<blood.Hash> = [fx_hash(6000), fx_hash(6001), fx_hash(6002)]
     let ms: Vec<blood.Sig> = [
         RegionFixture.record(0, [RegionFixture.named(0, [])], [RegionFixture.field("a", 0)]),
@@ -228,7 +243,7 @@ test "payload_can_leave handles ancestor-dependent cyclic diamonds and exact dep
         RegionFixture.record(2, [RegionFixture.named(0, []), RegionFixture.named(1, []), .Buf(blood.Ordinal.of(0)), .Buf(blood.Ordinal.of(1))], [RegionFixture.field("r", 2), RegionFixture.field("a", 3)]),
     ]
     let me: Vec<Vec<Option<u32>>> = [[.Some(1u32)], [.Some(2u32)], [.Some(0u32), .Some(1u32)]]
-    for i in 0..61 {
+    for i in 0..REGION_FIXTURE_DEPTH - 3 {
         let next_row = if i == 0 { 1u32 } else { (2 + i).to_u32() }
         md.push(fx_hash(6003 + i))
         ms.push(RegionFixture.record(3 + i, [RegionFixture.named(0, [])], [RegionFixture.field("n", 0)]))
@@ -236,19 +251,20 @@ test "payload_can_leave handles ancestor-dependent cyclic diamonds and exact dep
     }
     md.push(fx_hash(6999))
     ms.push(RegionFixture.record(999, [RegionFixture.named(0, []), RegionFixture.named(1, [])], [RegionFixture.field("r", 0), RegionFixture.field("c", 1)]))
-    me.push([.Some(0u32), .Some(63u32)])
-    assert RegionFixture.is_region_error(RegionFixture.env(64u32, md, ms, me, []))
+    me.push([.Some(0u32), .Some(blood.own.MAX_TYPE_DEPTH - 1u32)])
+    assert RegionFixture.is_too_deep(RegionFixture.env(blood.own.MAX_TYPE_DEPTH, md, ms, me, []))
 }
 
 test "payload_can_leave shell height, flags, and forwarded nominal markers remain enforced" {
-    // Row indices: 0 = Leaf (shell height h, clean), 1..=60 = C0..C59 (C0 -> Leaf), 61 = Root.
-    // Trail depths: Root(d=0) -> C59(d=1) -> ... -> C0(d=60) -> Leaf(d=61): 61 + 1 + 2 = 64 (ok).
-    // With height 3: 61 + 1 + 3 = 65 (fails Region).
+    // Row indices: 0 = Leaf (shell height h, clean), then `links` rows C0.. (C0 -> Leaf), then Root.
+    // Root is at depth 0 and Leaf at links + 1, so links + 1 + 1 + 2 is the limit and passes, and
+    // with height 3 it is refused.
+    let links = REGION_FIXTURE_DEPTH - 4
     for (h, want_ok) in [(2u8, true), (3u8, false)] {
         let sd: Vec<blood.Hash> = [fx_hash(7000)]
         let ss: Vec<blood.Sig> = [RegionFixture.record(0, [], [])]
         let se: Vec<Vec<Option<u32>>> = [[]]
-        for i in 0..60 {
+        for i in 0..links {
             let next_row = i.to_u32()
             sd.push(fx_hash(7001 + i))
             ss.push(RegionFixture.record(1 + i, [RegionFixture.named(0, [])], [RegionFixture.field("n", 0)]))
@@ -256,10 +272,10 @@ test "payload_can_leave shell height, flags, and forwarded nominal markers remai
         }
         sd.push(fx_hash(7999))
         ss.push(RegionFixture.record(999, [RegionFixture.named(0, []), RegionFixture.named(1, [])], [RegionFixture.field("a", 0), RegionFixture.field("b", 1)]))
-        se.push([.Some(0u32), .Some(60u32)])
+        se.push([.Some(0u32), .Some(links.to_u32())])
         let shells: Vec<Option<blood.ShellValue>> = [.Some(blood.ShellValue { flags: 0u16, packet: h << 2u8 })]
-        let senv = RegionFixture.env(61u32, sd, ss, se, shells)
-        if want_ok { assert RegionFixture.check_root(senv)? } else { assert RegionFixture.is_region_error(senv) }
+        let senv = RegionFixture.env((links + 1).to_u32(), sd, ss, se, shells)
+        if want_ok { assert RegionFixture.check_root(senv)? } else { assert RegionFixture.is_too_deep(senv) }
     }
     let bad_env = RegionFixture.env(0u32, [fx_hash(8000)], [RegionFixture.record(0, [], [])], [[]], [.Some(blood.ShellValue { flags: blood.SHELL_HAS_REGION_SLICE, packet: 0u8 })])
     assert !RegionFixture.check_root(bad_env)?

@@ -71,19 +71,13 @@ priv fn tm_walk_crossing_open(dh: blood.Hash, types: blood.Types, env: blood.Sig
     open.cur_anc = anc_empty()
     let (w, empty_bounds) = {
         errdefer { open.cur_anc = prev_anc }
-        if bounds.len() != 0 {
-            // Isolate this subwalk's bounds so pre-existing slots neither leak into its cache entry
-            // nor hide a bound joined onto an already-present slot without growing `bounds.len()`.
-            let local: Vec<blood.SlotBound> = []
-            defer { for i in 0..local.len() { note_slot_bound(mut bounds, local[i]) } }
-            let w = tm_walk_crossing_body(ctx, mut m, mut local, stack, mut open, at, cn)?
-            tm_crossing_keep(mut m, types, env, tq, a, depth, stack.len(), w, m.shared_cell_hits == sc_before, local)
-            (w, local.len() == 0)
-        } else {
-            let w = tm_walk_crossing_body(ctx, mut m, mut bounds, stack, mut open, at, cn)?
-            tm_crossing_keep(mut m, types, env, tq, a, depth, stack.len(), w, m.shared_cell_hits == sc_before, bounds)
-            (w, bounds.len() == 0)
-        }
+        // Isolate this subwalk's bounds so pre-existing slots neither leak into its cache entry
+        // nor hide a bound joined onto an already-present slot without growing `bounds.len()`.
+        let local: Vec<blood.SlotBound> = []
+        defer { for i in 0..local.len() { note_slot_bound(mut bounds, local[i]) } }
+        let w = tm_walk_crossing_body(ctx, mut m, mut local, stack, mut open, at, cn)?
+        tm_crossing_keep(mut m, types, env, tq, a, depth, stack.len(), w, m.shared_cell_hits == sc_before, local)
+        (w, local.len() == 0)
     }
     let child_anc = open.cur_anc
     open.cur_anc = anc_or(prev_anc, child_anc)
@@ -171,6 +165,71 @@ priv fn tm_crossing_nominal(dh: blood.Hash, types: blood.Types, env: blood.Sigs,
     tm_crossing_nominal_open(dh, types, env, node, q, mut m, mut bounds, stack, mut open, a, guards, depth)?
 }
 
+/// Apart from `tm_crossing_nominal_open`, like the next one, so that a deep type of plain structs
+/// doesn't carry their stack at every level.
+priv fn tm_crossing_guard(dh: blood.Hash, types: blood.Types, env: blood.Sigs, node: u32, q: CrossingQ, mut m: TypeMemo, mut bounds: Vec<blood.SlotBound>, stack: Vec<StackFrame>, mut open: OpenKindCache, id: u32, guards: u32, depth: u32) -> Walked fails { blood.Unsupported } {
+    let ki = id.to_u64()
+    if m.keys[ki].args.len() != 1 { fail own_gap(dh, node, blood.Feature.Generics) }
+    match stack_index_of(stack, id, q) {
+        Option.Some(idx) =>
+            if guards > stack[idx].guards {
+                open.cur_anc = anc_or(open.cur_anc, anc_single(idx))
+                Walked { value: 0, low: idx, high: depth }
+            } else { fail own_gap(dh, node, .Concurrency) }
+        Option.None => {
+            let saved = stack.len()
+            let next = stack.clone()
+            next.push(StackFrame { id, q, guards })
+            let arg = m.keys[ki].args[0]
+            let sc = m.shared_cell_hits
+            let prev_anc = open.cur_anc
+            open.cur_anc = anc_empty()
+            let e = {
+                errdefer { open.cur_anc = prev_anc; open_kind_evict(mut open, saved) }
+                tm_walk_crossing_open(dh, types, env, node, .Portable, mut m, mut bounds, next, mut open, arg.home, arg.ty, guards, depth + 1)?
+            }
+            open.cur_anc = anc_or(prev_anc, anc_clear(open.cur_anc, saved))
+            open_kind_evict(mut open, saved)
+            if e.value == 0 && e.low >= saved + 1 { m.shared_cell_hits = sc }
+            e
+        }
+    }
+}
+
+priv fn tm_crossing_shared_cell(dh: blood.Hash, types: blood.Types, env: blood.Sigs, node: u32, q: CrossingQ, mut m: TypeMemo, mut bounds: Vec<blood.SlotBound>, stack: Vec<StackFrame>, mut open: OpenKindCache, id: u32, guards: u32, depth: u32) -> Walked fails { blood.Unsupported } {
+    let ki = id.to_u64()
+    // Count every entry (not just cycle hits): entering `Chain` before `Shared<Chain>`
+    // closes on `Chain` (`0`), so caching `Chain` would poison a later `Shared<Chain>` (`1`).
+    m.shared_cell_hits += 1u64
+    if m.keys[ki].args.len() != 1 { fail own_gap(dh, node, blood.Feature.Generics) }
+    match stack_index_of(stack, id, q) {
+        Option.Some(idx) =>
+            if guards > stack[idx].guards {
+                open.cur_anc = anc_or(open.cur_anc, anc_single(idx))
+                Walked { value: 1, low: idx, high: depth }
+            } else { fail own_gap(dh, node, .Concurrency) }
+        Option.None => {
+            let saved = stack.len()
+            let next = stack.clone()
+            next.push(StackFrame { id, q, guards })
+            let arg = m.keys[ki].args[0]
+            let prev_anc = open.cur_anc
+            open.cur_anc = anc_empty()
+            let out = {
+                errdefer { open.cur_anc = prev_anc; open_kind_evict(mut open, saved) }
+                let p = tm_walk_crossing_open(dh, types, env, node, .Portable, mut m, mut bounds, next, mut open, arg.home, arg.ty, guards, depth + 1)?
+                if p.value != 0 { p } else {
+                    let s = tm_walk_crossing_open(dh, types, env, node, .Shareable, mut m, mut bounds, next, mut open, arg.home, arg.ty, guards, depth + 1)?
+                    walked_join(p, s.value, s)
+                }
+            }
+            open.cur_anc = anc_or(prev_anc, anc_clear(open.cur_anc, saved))
+            open_kind_evict(mut open, saved)
+            out
+        }
+    }
+}
+
 priv fn tm_crossing_nominal_open(dh: blood.Hash, types: blood.Types, env: blood.Sigs, node: u32, q: CrossingQ, mut m: TypeMemo, mut bounds: Vec<blood.SlotBound>, stack: Vec<StackFrame>, mut open: OpenKindCache, a: ArgKey, guards: u32, depth: u32) -> Walked fails { blood.Unsupported } {
     let id = tm_open(dh, types, env, node, mut m, a)?
     let ki = id.to_u64()
@@ -187,65 +246,8 @@ priv fn tm_crossing_nominal_open(dh: blood.Hash, types: blood.Types, env: blood.
         NominalCrossing.AlwaysShared => walked_at(0, depth)
         NominalCrossing.Pinned => walked_at(1, depth)
         NominalCrossing.ScopeBound => walked_at(if q is CrossingQ.Portable { 1 } else { 0 }, depth)
-        NominalCrossing.Guard => {
-            if m.keys[ki].args.len() != 1 { fail own_gap(dh, node, blood.Feature.Generics) }
-            match stack_index_of(stack, id, q) {
-                Option.Some(idx) =>
-                    if guards > stack[idx].guards {
-                        open.cur_anc = anc_or(open.cur_anc, anc_single(idx))
-                        Walked { value: 0, low: idx, high: depth }
-                    } else { fail own_gap(dh, node, .Concurrency) }
-                Option.None => {
-                    let saved = stack.len()
-                    let next = stack.clone()
-                    next.push(StackFrame { id, q, guards })
-                    let arg = m.keys[ki].args[0]
-                    let sc = m.shared_cell_hits
-                    let prev_anc = open.cur_anc
-                    open.cur_anc = anc_empty()
-                    let e = {
-                        errdefer { open.cur_anc = prev_anc; open_kind_evict(mut open, saved) }
-                        tm_walk_crossing_open(dh, types, env, node, .Portable, mut m, mut bounds, next, mut open, arg.home, arg.ty, guards, depth + 1)?
-                    }
-                    open.cur_anc = anc_or(prev_anc, anc_clear(open.cur_anc, saved))
-                    open_kind_evict(mut open, saved)
-                    if e.value == 0 && e.low >= saved + 1 { m.shared_cell_hits = sc }
-                    e
-                }
-            }
-        }
-        NominalCrossing.SharedCell => {
-            // Count every entry (not just cycle hits): entering `Chain` before `Shared<Chain>`
-            // closes on `Chain` (`0`), so caching `Chain` would poison a later `Shared<Chain>` (`1`).
-            m.shared_cell_hits += 1u64
-            if m.keys[ki].args.len() != 1 { fail own_gap(dh, node, blood.Feature.Generics) }
-            match stack_index_of(stack, id, q) {
-                Option.Some(idx) =>
-                    if guards > stack[idx].guards {
-                        open.cur_anc = anc_or(open.cur_anc, anc_single(idx))
-                        Walked { value: 1, low: idx, high: depth }
-                    } else { fail own_gap(dh, node, .Concurrency) }
-                Option.None => {
-                    let saved = stack.len()
-                    let next = stack.clone()
-                    next.push(StackFrame { id, q, guards })
-                    let arg = m.keys[ki].args[0]
-                    let prev_anc = open.cur_anc
-                    open.cur_anc = anc_empty()
-                    let out = {
-                        errdefer { open.cur_anc = prev_anc; open_kind_evict(mut open, saved) }
-                        let p = tm_walk_crossing_open(dh, types, env, node, .Portable, mut m, mut bounds, next, mut open, arg.home, arg.ty, guards, depth + 1)?
-                        if p.value != 0 { p } else {
-                            let s = tm_walk_crossing_open(dh, types, env, node, .Shareable, mut m, mut bounds, next, mut open, arg.home, arg.ty, guards, depth + 1)?
-                            walked_join(p, s.value, s)
-                        }
-                    }
-                    open.cur_anc = anc_or(prev_anc, anc_clear(open.cur_anc, saved))
-                    open_kind_evict(mut open, saved)
-                    out
-                }
-            }
-        }
+        NominalCrossing.Guard => tm_crossing_guard(dh, types, env, node, q, mut m, mut bounds, stack, mut open, id, guards, depth)?
+        NominalCrossing.SharedCell => tm_crossing_shared_cell(dh, types, env, node, q, mut m, mut bounds, stack, mut open, id, guards, depth)?
         NominalCrossing.Structural | NominalCrossing.Linear | NominalCrossing.InteriorMut => {
             // A scoped read neither copies nor consumes a linear handle. Interior mutation
             // can write through that very read, even when the handle is also linear.
@@ -412,7 +414,7 @@ priv fn tm_value_step(nodes: Vec<blood.TyNode>, env: blood.Sigs, row: u32, mut w
             match sig.node {
                 blood.SigNode.Refined { base } => {
                     // `blood.link` checks `depth >= MAX_TYPE_DEPTH` on every visited node including
-                    // the `base` leaf, so at most `MAX_TYPE_DEPTH - 1` (63) refined hops fit.
+                    // the `base` leaf, so at most `MAX_TYPE_DEPTH - 1` refined hops fit.
                     if w.refined_hops + 1u32 >= MAX_TYPE_DEPTH { return .Some(ValueNominal.No) }
                     w.refined_hops += 1u32
                     w.cur_frame = w.frames.len()

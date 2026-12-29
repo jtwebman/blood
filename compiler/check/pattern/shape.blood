@@ -69,7 +69,7 @@ priv fn pat_peel_nominal(env: Env, mut s: State, sig: blood.Sig, peeled: blood.T
 priv fn pat_peel_nominal_at(env: Env, mut s: State, peeled: blood.TyId, slot: blood.SlotPath, args: Vec<blood.TyId>, only_variant: Option<u32>, at: blood.Site, mut peel: PeelState) -> bool fails { blood.Unsupported } {
     let key = pat_peel_nominal_key(env, s, peeled, slot, args, only_variant, at, mut peel)?
     if peel.cleared.contains(key) || peel.active.contains(key) { return false }
-    if peel.active.len() >= 128 { fail gap(at, .Ownership) }
+    if peel.active.len() >= blood.own.MAX_TYPE_DEPTH.to_u64() { fail gap(at, TYPE_TOO_DEEP) }
     let sig = nominal_sig_view(env, slot, at)?
     pat_peel_nominal(env, mut s, sig, peeled, key, slot, args, only_variant, at, mut peel)?
 }

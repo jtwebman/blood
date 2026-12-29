@@ -272,7 +272,7 @@ priv fn sig_type_params_ix(d: blood.Def, deps: blood.Sigs, items: Vec<std.meta.B
     out
 }
 
-priv const CLOSURE_WALK_DEPTH: u32 = 128
+priv const CLOSURE_WALK_DEPTH: u32 = blood.own.MAX_TYPE_DEPTH
 
 /// Unpacked memo key so distinct homes and large `TyId` indices cannot collide.
 @derive(Copy, Eq, std.Hash)

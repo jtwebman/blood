@@ -229,18 +229,18 @@ test "own types P1: key_has_origin runs in linear time on a deep shared tuple DA
     assert !key_has_origin(dh, types, env, mut memo, mut cache, ArgKey { home: 0u32, ty: blood.Ordinal.of(cur_sf) }, ScopeOriginKind.Task, 0u32)
     assert key_has_origin(dh, types, env, mut memo, mut cache, ArgKey { home: 0u32, ty: blood.Ordinal.of(cur_tk) }, ScopeOriginKind.Task, 0u32)
     assert !key_has_origin(dh, types, env, mut memo, mut cache, ArgKey { home: 0u32, ty: blood.Ordinal.of(cur_tk) }, ScopeOriginKind.ScopeFrame, 0u32)
-    // Already proved closed and ScopeFrame-free, so deeper starting depths below 64 stay false.
-    assert !key_has_origin(dh, types, env, mut memo, mut cache, kp, ScopeOriginKind.ScopeFrame, 23u32)
-    assert !key_has_origin(dh, types, env, mut memo, mut cache, kp, ScopeOriginKind.ScopeFrame, 24u32)
+    // Already proved closed and ScopeFrame-free, so deeper starting depths below the limit stay false.
+    assert !key_has_origin(dh, types, env, mut memo, mut cache, kp, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 41u32)
+    assert !key_has_origin(dh, types, env, mut memo, mut cache, kp, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 40u32)
     p1_assert_no_visiting(cache)
 
-    // Fresh memo: truncated depth 24 fails closed and rolls back without poisoning depth 23.
+    // Fresh memo: a walk cut 40 levels below the limit fails closed and rolls back without poisoning the one that starts a level higher.
     let memo2 = type_memo_new()
     let cache2 = origin_memo_new()
-    assert key_has_origin(dh, types, env, mut memo2, mut cache2, kp, ScopeOriginKind.ScopeFrame, 24u32)
+    assert key_has_origin(dh, types, env, mut memo2, mut cache2, kp, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 40u32)
     assert closed_memo_get_node(cache2.nodes, OriginNodeKey { a: kp, want: 0u8 }) == ClosedState.Unknown
     p1_assert_no_visiting(cache2)
-    assert !key_has_origin(dh, types, env, mut memo2, mut cache2, kp, ScopeOriginKind.ScopeFrame, 23u32)
+    assert !key_has_origin(dh, types, env, mut memo2, mut cache2, kp, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 41u32)
     p1_assert_no_visiting(cache2)
 }
 
@@ -294,32 +294,32 @@ test "own types P1: key_has_origin runs in linear time on a deep shared nominal 
     let a40 = ArgKey { home: 0u32, ty: blood.Ordinal.of(0u64) }
     let a5 = ArgKey { home: 0u32, ty: blood.Ordinal.of(1u64) }
 
-    // Truncated A5 at depth 58 and 59 fails closed and rolls back every visited frame to unknown.
+    // A5 truncated 6 and 5 levels below the limit fails closed and rolls back every visited frame to unknown.
     let memo = type_memo_new()
     let cache = origin_memo_new()
-    assert key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, 59u32)
+    assert key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 5u32)
     for st in cache.frames { assert st == ClosedState.Unknown }
-    assert key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, 58u32)
+    assert key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 6u32)
     for st in cache.frames { assert st == ClosedState.Unknown }
-    // Once proved closed at depth 57, A5 is permanently Absent (also false at 58 and 0).
-    assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, 57u32)
-    assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, 58u32)
+    // Once proved closed 7 levels below the limit, A5 is permanently Absent.
+    assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 7u32)
+    assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 6u32)
     assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, 0u32)
-    // Because A5 is already closed Absent, A40 at depth 23 finishes below 64 without cutting.
-    assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a40, ScopeOriginKind.ScopeFrame, 23u32)
+    // Because A5 is already closed Absent, A40 41 levels below the limit finishes without cutting.
+    assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a40, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 41u32)
     p1_assert_no_visiting(cache)
 
-    // On a fresh memo, A40 at depth 23 cuts and rolls back, then depth 22 completes linearly.
+    // On a fresh memo, A40 there cuts and rolls back, then a level higher it completes linearly.
     let memo_cut = type_memo_new()
     let cache_cut = origin_memo_new()
-    assert key_has_origin(dh, types, env_plain, mut memo_cut, mut cache_cut, a40, ScopeOriginKind.ScopeFrame, 23u32)
+    assert key_has_origin(dh, types, env_plain, mut memo_cut, mut cache_cut, a40, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 41u32)
     for st in cache_cut.frames { assert st == ClosedState.Unknown }
-    assert !key_has_origin(dh, types, env_plain, mut memo_cut, mut cache_cut, a40, ScopeOriginKind.ScopeFrame, 22u32)
+    assert !key_has_origin(dh, types, env_plain, mut memo_cut, mut cache_cut, a40, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 42u32)
     p1_assert_no_visiting(cache_cut)
 
-    // A 65-deep chain from depth 0 hits MAX_TYPE_DEPTH (Cut = true) and rolls back cleanly.
-    let env65 = p1_nominal_dag_env(65u64, false)
-    let types65 = blood.Types { nodes: [blood.TyNode.Named { slot: p1_slot(66u16), args: [] }] }
+    // A chain one too deep from depth 0 hits MAX_TYPE_DEPTH (Cut = true) and rolls back cleanly.
+    let env65 = p1_nominal_dag_env(MAX_TYPE_DEPTH.to_u64() + 1u64, false)
+    let types65 = blood.Types { nodes: [blood.TyNode.Named { slot: p1_slot((MAX_TYPE_DEPTH + 2u32).to_u16()), args: [] }] }
     let memo65 = type_memo_new()
     let cache65 = origin_memo_new()
     assert key_has_origin(dh, types65, env65, mut memo65, mut cache65, ArgKey { home: 0u32, ty: blood.Ordinal.of(0u64) }, ScopeOriginKind.ScopeFrame, 0u32)
@@ -332,7 +332,7 @@ test "own types P1: key_has_origin runs in linear time on a deep shared nominal 
     let cache_sf = origin_memo_new()
     assert key_has_origin(dh, types, env_sf, mut memo_sf, mut cache_sf, a40, ScopeOriginKind.ScopeFrame, 0u32)
     assert !key_has_origin(dh, types, env_sf, mut memo_sf, mut cache_sf, a40, ScopeOriginKind.Task, 0u32)
-    assert key_has_origin(dh, types, env_sf, mut memo_sf, mut cache_sf, a40, ScopeOriginKind.ScopeFrame, 23u32)
+    assert key_has_origin(dh, types, env_sf, mut memo_sf, mut cache_sf, a40, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 41u32)
     p1_assert_no_visiting(cache_sf)
 }
 
@@ -459,20 +459,20 @@ test "own types P1: key_has_origin closes cyclic DAGs in linear time across asce
     let memo = type_memo_new()
     let cache = origin_memo_new()
     for k in 0..41u64 {
-        assert !key_has_origin(dh, types40, env40, mut memo, mut cache, ArgKey { home: 0u32, ty: blood.Ordinal.of(k) }, ScopeOriginKind.ScopeFrame, 21u32)
+        assert !key_has_origin(dh, types40, env40, mut memo, mut cache, ArgKey { home: 0u32, ty: blood.Ordinal.of(k) }, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 43u32)
     }
     for k in 0..41u64 {
-        assert !key_has_origin(dh, types40, env40, mut memo, mut cache, ArgKey { home: 0u32, ty: blood.Ordinal.of(k) }, ScopeOriginKind.ScopeFrame, 22u32)
+        assert !key_has_origin(dh, types40, env40, mut memo, mut cache, ArgKey { home: 0u32, ty: blood.Ordinal.of(k) }, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 42u32)
     }
     p1_assert_no_visiting(cache)
 
-    // On a fresh memo, C40 at depth 22 reaches C40 again at depth 64 (Cut), rolls back, then passes at 21.
+    // On a fresh memo, C40 42 levels below the limit reaches C40 again at the limit (Cut), rolls back, then passes a level higher.
     let memo_fresh = type_memo_new()
     let cache_fresh = origin_memo_new()
     let c40 = ArgKey { home: 0u32, ty: blood.Ordinal.of(40u64) }
-    assert key_has_origin(dh, types40, env40, mut memo_fresh, mut cache_fresh, c40, ScopeOriginKind.ScopeFrame, 22u32)
+    assert key_has_origin(dh, types40, env40, mut memo_fresh, mut cache_fresh, c40, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 42u32)
     for st in cache_fresh.frames { assert st == ClosedState.Unknown }
-    assert !key_has_origin(dh, types40, env40, mut memo_fresh, mut cache_fresh, c40, ScopeOriginKind.ScopeFrame, 21u32)
+    assert !key_has_origin(dh, types40, env40, mut memo_fresh, mut cache_fresh, c40, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH - 43u32)
     p1_assert_no_visiting(cache_fresh)
 
     // Depth-0 ascending queries over a 60-level cyclic DAG.
@@ -1336,7 +1336,8 @@ test "own types P1: open Kind cache hits still enforce the depth limit" {
     let m_edges: Vec<Option<u32>> = [Option<u32>.Some(0u32)]
     let edges: Vec<Vec<Option<u32>>> = [move root_edges, move m_edges]
     let names: Vec<str> = ["p.Root", "p.M"]
-    for j in 0..61u64 {
+    let links = (MAX_TYPE_DEPTH - 3u32).to_u64()
+    for j in 0..links {
         sigs.push(p1_struct_sig(
             blood.NominalOrigin { a: 68u64, b: j + 3u64 },
             [blood.TyNode.Named { slot: p1_slot(0u16), args: [] }],
@@ -1344,7 +1345,7 @@ test "own types P1: open Kind cache hits still enforce the depth limit" {
             [p1_field("next", t0)],
             false,
         ))
-        let row: Vec<Option<u32>> = [if j < 60u64 { Option<u32>.Some((j + 3u64).to_u32()) } else { Option<u32>.Some(1u32) }]
+        let row: Vec<Option<u32>> = [if j + 1u64 < links { Option<u32>.Some((j + 3u64).to_u32()) } else { Option<u32>.Some(1u32) }]
         edges.push(move row)
         names.push("p.D")
     }
@@ -1379,7 +1380,7 @@ priv fn p1_evict_feature(chain_len: u64) -> Option<blood.Feature> {
         blood.TyNode.Int { signed: false, bits: 64 },
     ]
     let deep = 1u64
-    for _ in 0..55u64 {
+    for _ in 0u32..(MAX_TYPE_DEPTH - 9u32) {
         let np = x_nodes.len()
         x_nodes.push(blood.TyNode.Tuple { items: [blood.Ordinal.of(deep)] })
         deep = np
@@ -1674,8 +1675,8 @@ test "own types P1: open Kind cache keeps Pareto front ordered and deduplicates 
         .Some(w) => assert w.high == 10u32 && w.value == 1u8
         .None => assert false
     }
-    match open_kind_get(mut open, k, 2u32, 60u32) {
-        .Some(w) => assert w.high == 62u32 && w.value == 3u8
+    match open_kind_get(mut open, k, 2u32, MAX_TYPE_DEPTH - 4u32) {
+        .Some(w) => assert w.high == MAX_TYPE_DEPTH - 2u32 && w.value == 3u8
         .None => assert false
     }
 
@@ -1686,7 +1687,7 @@ test "own types P1: open Kind cache keeps Pareto front ordered and deduplicates 
     }
 
     open_kind_evict(mut open, 3u64)
-    assert open_kind_get(mut open, k, 2u32, 60u32) is Option.None
+    assert open_kind_get(mut open, k, 2u32, MAX_TYPE_DEPTH - 4u32) is Option.None
     match open_kind_get(mut open, k, 1u32, 0u32) {
         .Some(w) => assert w.high == 10u32
         .None => assert false
@@ -2059,8 +2060,8 @@ test "own types P1: open Kind cache eviction tolerates stale duplicate bucket re
         .Some(w) => assert w.high == 9u32 && w.value == 2u8
         .None => assert false
     }
-    match open_kind_get(mut open, k, 2u32, 60u32) {
-        .Some(w) => assert w.high == 62u32 && w.value == 3u8
+    match open_kind_get(mut open, k, 2u32, MAX_TYPE_DEPTH - 4u32) {
+        .Some(w) => assert w.high == MAX_TYPE_DEPTH - 2u32 && w.value == 3u8
         .None => assert false
     }
 
@@ -2074,7 +2075,7 @@ test "own types P1: open Kind cache eviction tolerates stale duplicate bucket re
 
     open_kind_evict(mut open, 3u64)
     assert open.buckets[3].len() == 0u64
-    assert open_kind_get(mut open, k, 2u32, 60u32) is Option.None
+    assert open_kind_get(mut open, k, 2u32, MAX_TYPE_DEPTH - 4u32) is Option.None
     match open_kind_get(mut open, k, 1u32, 0u32) {
         .Some(w) => assert w.high == 9u32 && w.value == 2u8
         .None => assert false
@@ -2090,8 +2091,8 @@ test "own types P1: HasClosure budget refusal after warm Kind sets kind_refused 
     let types = blood.Types {
         nodes: [
             blood.TyNode.Int { signed: false, bits: 64 },
-            blood.TyNode.Tuple { items: Vec.filled(32767u64, t0) },
-            blood.TyNode.Tuple { items: Vec.filled(32766u64, t0) },
+            blood.TyNode.Tuple { items: Vec.filled(MAX_KIND_WALK_STEPS / 2u64 - 1u64, t0) },
+            blood.TyNode.Tuple { items: Vec.filled(MAX_KIND_WALK_STEPS / 2u64 - 2u64, t0) },
             blood.TyNode.View { elem: t0 },
             blood.TyNode.Buf { elem: t0 },
             blood.TyNode.Tuple { items: [blood.Ordinal.of(3u64), blood.Ordinal.of(4u64), blood.Ordinal.of(1u64), blood.Ordinal.of(2u64)] },
@@ -2140,8 +2141,8 @@ test "own types P1: HasClosure budget refusal after warm Kind sets kind_refused 
     let view_types = blood.Types {
         nodes: [
             blood.TyNode.Int { signed: false, bits: 64 },
-            blood.TyNode.Tuple { items: Vec.filled(32767u64, t0) },
-            blood.TyNode.Tuple { items: Vec.filled(32766u64, t0) },
+            blood.TyNode.Tuple { items: Vec.filled(MAX_KIND_WALK_STEPS / 2u64 - 1u64, t0) },
+            blood.TyNode.Tuple { items: Vec.filled(MAX_KIND_WALK_STEPS / 2u64 - 2u64, t0) },
             blood.TyNode.View { elem: t0 },
             blood.TyNode.Tuple { items: [blood.Ordinal.of(3u64), blood.Ordinal.of(1u64), blood.Ordinal.of(2u64)] },
         ],
@@ -2312,8 +2313,8 @@ test "own types P1: key_closure_own_root matches is_closure_own_root on warm-Kin
     let view_types = blood.Types {
         nodes: [
             blood.TyNode.Int { signed: false, bits: 64 },
-            blood.TyNode.Tuple { items: Vec.filled(32767u64, t0) },
-            blood.TyNode.Tuple { items: Vec.filled(32766u64, t0) },
+            blood.TyNode.Tuple { items: Vec.filled(MAX_KIND_WALK_STEPS / 2u64 - 1u64, t0) },
+            blood.TyNode.Tuple { items: Vec.filled(MAX_KIND_WALK_STEPS / 2u64 - 2u64, t0) },
             blood.TyNode.View { elem: t0 },
             blood.TyNode.Tuple { items: [blood.Ordinal.of(3u64), blood.Ordinal.of(1u64), blood.Ordinal.of(2u64)] },
         ],
@@ -2350,8 +2351,8 @@ test "own types P1: key_closure_own_root matches is_closure_own_root on warm-Kin
     let move_types = blood.Types {
         nodes: [
             blood.TyNode.Int { signed: false, bits: 64 },
-            blood.TyNode.Tuple { items: Vec.filled(32767u64, t0) },
-            blood.TyNode.Tuple { items: Vec.filled(32766u64, t0) },
+            blood.TyNode.Tuple { items: Vec.filled(MAX_KIND_WALK_STEPS / 2u64 - 1u64, t0) },
+            blood.TyNode.Tuple { items: Vec.filled(MAX_KIND_WALK_STEPS / 2u64 - 2u64, t0) },
             blood.TyNode.Mut { elem: t0 },
             blood.TyNode.Tuple { items: [blood.Ordinal.of(3u64), blood.Ordinal.of(1u64), blood.Ordinal.of(2u64)] },
         ],
@@ -2389,8 +2390,8 @@ test "own types P1: key_closure_own_root matches is_closure_own_root on warm-Kin
     let buf_types = blood.Types {
         nodes: [
             blood.TyNode.Int { signed: false, bits: 64 },
-            blood.TyNode.Tuple { items: Vec.filled(32767u64, t0) },
-            blood.TyNode.Tuple { items: Vec.filled(32766u64, t0) },
+            blood.TyNode.Tuple { items: Vec.filled(MAX_KIND_WALK_STEPS / 2u64 - 1u64, t0) },
+            blood.TyNode.Tuple { items: Vec.filled(MAX_KIND_WALK_STEPS / 2u64 - 2u64, t0) },
             blood.TyNode.Buf { elem: t0 },
             blood.TyNode.Tuple { items: [blood.Ordinal.of(3u64), blood.Ordinal.of(1u64), blood.Ordinal.of(2u64)] },
         ],
@@ -2512,11 +2513,11 @@ test "own types P1: key_closure_own_root matches is_closure_own_root on warm-Kin
     assert key_closure_own_root(dh, host_neg_types, host_env, mut neg_root_m, 0u32, blood.Ordinal.of(0u64))
 }
 
-test "own types P1: AncMask upper-word, overflow, and open_kind_put rejection guards" {
+test "own types P1: AncMask upper-word, bound above 127, and open_kind_put rejection guards" {
     assert anc_is_empty(anc_empty())
     for i in [0u64, 63u64, 64u64, 127u64] {
         let a = anc_single(i)
-        assert !a.overflow
+        assert a.top == 0u64
         assert !anc_is_empty(a)
         assert anc_highest(a) == i
     }
@@ -2530,17 +2531,27 @@ test "own types P1: AncMask upper-word, overflow, and open_kind_put rejection gu
     let m4 = anc_clear(m3, 63u64)
     assert anc_is_empty(m4)
 
-    let ov = anc_single(128u64)
-    assert ov.overflow && !anc_is_empty(ov)
-    assert anc_clear(ov, 128u64).overflow
-    assert anc_or(anc_single(0u64), ov).overflow
-    assert anc_single(256u64).overflow
+    let far = anc_single(200u64)
+    assert !anc_is_empty(far) && anc_highest(far) == 200u64
+    assert anc_highest(anc_or(anc_single(300u64), far)) == 300u64
+    assert anc_highest(anc_or(far, anc_single(300u64))) == 300u64
+    let near_and_far = anc_or(anc_single(5u64), far)
+    assert near_and_far.lo == 32u64 && anc_highest(near_and_far) == 200u64
+    // Frames popped above the bound leave it. Popping the bound may keep one that is too high.
+    assert anc_highest(anc_clear(near_and_far, 201u64)) == 200u64
+    let popped = near_and_far
+    for si in [200u64, 199u64, 198u64] {
+        popped = anc_clear(popped, si)
+        assert anc_highest(popped) == si - 1u64
+    }
+    assert anc_highest(anc_clear(anc_or(anc_single(5u64), anc_single(128u64)), 128u64)) == 5u64
+    assert anc_is_empty(anc_clear(anc_single(128u64), 128u64))
 
     let open = open_kind_new()
     let key = OpenKindKey.Frame { id: 1u32 }
     open_kind_put(mut open, key, 0u32, 5u64, 0u32, Walked { value: 1u8, low: 5u64, high: 5u32 }, anc_single(2u64))
     assert open.entries.len() == 0u64 && open.buckets.len() == 0u64
-    open_kind_put(mut open, key, 0u32, 200u64, 0u32, Walked { value: 1u8, low: 0u64, high: 5u32 }, anc_single(128u64))
+    open_kind_put(mut open, key, 0u32, 128u64, 0u32, Walked { value: 1u8, low: 0u64, high: 5u32 }, anc_single(128u64))
     assert open.entries.len() == 0u64 && open.buckets.len() == 0u64
     open_kind_put(mut open, key, 0u32, 5u64, 0u32, Walked { value: 1u8, low: 0u64, high: 5u32 }, anc_empty())
     assert open.entries.len() == 0u64 && open.buckets.len() == 0u64
@@ -2556,11 +2567,18 @@ test "own types P1: AncMask upper-word, overflow, and open_kind_put rejection gu
         .Some(w) => assert w.value == 1u8 && w.high == 5u32
         .None => assert false
     }
-    assert open.cur_anc.hi == 1u64 && open.cur_anc.lo == 0u64 && !open.cur_anc.overflow
+    assert open.cur_anc.hi == 1u64 && open.cur_anc.lo == 0u64 && open.cur_anc.top == 0u64
     open_kind_evict(mut open, 64u64)
     assert open.entries.len() == 0u64
     assert open.buckets[64].len() == 0u64
     assert open_kind_get(mut open, key, 0u32, 2u32) is Option.None
+
+    // An entry that depends on a frame past 127 is kept until that frame is popped.
+    open_kind_put(mut open, key, 2u32, 201u64, 0u32, Walked { value: 1u8, low: 0u64, high: 5u32 }, anc_single(200u64))
+    assert open_kind_get(mut open, key, 0u32, 2u32) is .Some(_)
+    assert open.cur_anc.top == 200u64
+    open_kind_evict(mut open, 200u64)
+    assert open.entries.len() == 0u64
 }
 
 test "own types P1: all cycle-open basic TypeQ queries stay linear via OpenKindCache and preserve early-stop refusals" {
@@ -2615,7 +2633,7 @@ test "own types P1: all cycle-open basic TypeQ queries stay linear via OpenKindC
     let ba_id = tm_open(dh, types, benv, 0, mut bm2, ArgKey { home: 0, ty: t0 })?
     let bst2: Vec<StackFrame> = [StackFrame { id: 0, q: .Portable, guards: 0 }, StackFrame { id: ba_id, q: .Portable, guards: 0 }]
     let (bw2, banc2, bsteps2) = tm_walk_basic_sub(bg, types, benv, 0, .OwnsElements, mut bm2, mut bst2, ba_id, t0, 0, 1, 0)?
-    assert bw2.low == 1 && !anc_is_empty(banc2) && !banc2.overflow && banc2.lo == 2 && banc2.hi == 0 && anc_highest(banc2) == 1
+    assert bw2.low == 1 && !anc_is_empty(banc2) && banc2.top == 0 && banc2.lo == 2 && banc2.hi == 0 && anc_highest(banc2) == 1
     assert bsteps2 >= 3
     let bm3 = type_memo_new()
     let ba_id3 = tm_open(dh, types, benv, 0, mut bm3, ArgKey { home: 0, ty: t0 })?

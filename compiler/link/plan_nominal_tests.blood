@@ -190,9 +190,10 @@ test "plan_tree_heights bounds cumulative depth without poisoning row memo" {
     let one_row = blood.Sigs.push_instance(mut env, one_h, one, [])
     edges.push([]); env.edges = edges; env.slot = [2, one_row]
     assert plan_tree_heights([wrapped_named_tree(0, 0)], env) == [MAX_TYPE_DEPTH]
-    assert plan_tree_heights([wrapped_named_tree(1, 62)], env) == [63u32]
-    assert plan_tree_heights([wrapped_named_tree(1, 63)], env) == [MAX_TYPE_DEPTH]
-    let deep = wrapped_named_tree(1, 63); let bare = wrapped_named_tree(1, 0)
+    let most = MAX_TYPE_DEPTH.to_u64() - 1
+    assert plan_tree_heights([wrapped_named_tree(1, most - 1)], env) == [MAX_TYPE_DEPTH - 1]
+    assert plan_tree_heights([wrapped_named_tree(1, most)], env) == [MAX_TYPE_DEPTH]
+    let deep = wrapped_named_tree(1, most); let bare = wrapped_named_tree(1, 0)
     assert plan_tree_heights([deep.clone(), bare.clone()], env) == [MAX_TYPE_DEPTH, 1u32]
     assert plan_tree_heights([bare, deep], env) == [1u32, MAX_TYPE_DEPTH]
 }
