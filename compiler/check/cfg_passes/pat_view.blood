@@ -49,6 +49,8 @@ priv struct PatViewScan {
     temp_multi: Vec<bool>
     temp_uses: Vec<u32>
     temp_val_uses: Vec<u32>
+    /// Whether what it holds goes on past the calls that it's handed to.
+    temp_kept: Vec<bool>
     local_bad: Vec<bool>
     local_partial_or_mut: Vec<bool>
     local_lent: Vec<bool>
@@ -639,6 +641,7 @@ priv fn pat_view_scan(env: Env, g: blood.cfg.Cfg, types: blood.Types, protected:
         temp_multi: Vec.filled(nt, false),
         temp_uses: Vec.filled(nt, 0u32),
         temp_val_uses: Vec.filled(nt, 0u32),
+        temp_kept: pat_view_kept_temps(env, g),
         local_bad: Vec.filled(nl, false),
         local_partial_or_mut: Vec.filled(nl, false),
         local_lent: Vec.filled(nl, false),
@@ -991,12 +994,124 @@ priv fn pat_view_note_site(g: blood.cfg.Cfg, site: blood.cfg.UseId, mut sc: PatV
     }
 }
 
-/// Marks a local as lent if the result of `op` may hold a view of its argument `j`, which that local is.
+/// What holds a value on past the calls that it's handed to.
+priv struct PatViewKept {
+    temps: Vec<bool>
+    locals: Vec<bool>
+    grew: bool
+}
+
+/// Which temps are stored, returned, handed to another block, or given to a call that may keep them or give them back in
+/// something that's kept itself. A view in any other is used up on the spot, as in `seen(b.view())`, and needs no more of
+/// the pattern than its slot (#5039). So does one in a local that's set once and only read like that.
+priv fn pat_view_kept_temps(env: Env, g: blood.cfg.Cfg) -> Vec<bool> {
+    let k = PatViewKept { temps: Vec.filled(g.temps.rows.len(), false), locals: pat_view_lasting_locals(g), grew: true }
+    for scl in g.spliced_calls { for a in scl.args { if a.temp is .Some(t) { pat_view_mark(mut k.temps, blood.Ordinal.index(t)) } } }
+    for blk in g.blocks.rows {
+        for ea in blk.edge_args { for a in ea.args { pat_view_mark(mut k.temps, blood.Ordinal.index(a)) } }
+        match blk.term {
+            blood.cfg.Term.Return { value } | blood.cfg.Term.Raise { value, .. } => pat_view_mark(mut k.temps, blood.Ordinal.index(value))
+            blood.cfg.Term.Nonlocal { value: .Some(t), .. } => pat_view_mark(mut k.temps, blood.Ordinal.index(t))
+            _ => ()
+        }
+    }
+    // What goes into a value that's kept is kept too. Most uses come after what they use, so going backwards takes a
+    // round or two.
+    while k.grew {
+        k.grew = false
+        let oi = g.ops.rows.len()
+        while oi > 0 {
+            oi -= 1
+            pat_view_keep_through(env, g, g.ops.rows[oi], mut k)
+        }
+    }
+    k.temps
+}
+
+/// The locals that may hold a view where the analysis doesn't follow it: all but those that are set just once, as a whole.
+priv fn pat_view_lasting_locals(g: blood.cfg.Cfg) -> Vec<bool> {
+    let lasting: Vec<bool> = [i < g.header.param_count.to_u64() || g.locals.rows[i].binder is blood.Binder.Mut for i in 0..g.locals.rows.len()]
+    if g.header.publish_local is .Some(l) { pat_view_mark(mut lasting, l.to_u64()) }
+    pat_view_mark_closures(g.closures.rows, .None, mut lasting)
+    let is_set = Vec.filled(lasting.len(), false)
+    for op in g.ops.rows {
+        match op {
+            blood.cfg.Op.Fill { dst, .. } => {
+                let pl = g.places.rows[blood.Ordinal.index(dst)]
+                let blood.cfg.Root.Local { local } = pl.root else { continue }
+                let li = blood.Ordinal.index(local)
+                if is_set[li] || pl.steps.len() != 0 { lasting[li] = true }
+                is_set[li] = true
+            }
+            blood.cfg.Op.Bind { local, .. } => {
+                let li = blood.Ordinal.index(local)
+                if is_set[li] { lasting[li] = true }
+                is_set[li] = true
+            }
+            _ => ()
+        }
+    }
+    lasting
+}
+
+/// Keeps what `op` takes, if what it makes of it is kept or it may store it.
+priv fn pat_view_keep_through(env: Env, g: blood.cfg.Cfg, op: blood.cfg.Op, mut k: PatViewKept) {
+    let into = if op.defined_temp() is .Some(t) { k.temps[blood.Ordinal.index(t)] } else { true }
+    match op {
+        blood.cfg.Op.Fill { dst, src } => {
+            let root = g.places.rows[blood.Ordinal.index(dst)].root
+            let lasts = if root is blood.cfg.Root.Local { local } { k.locals[blood.Ordinal.index(local)] } else { true }
+            if lasts { pat_view_keep(mut k, src) }
+        }
+        blood.cfg.Op.Make { parts, .. } => if into { for t in parts { pat_view_keep(mut k, t) } }
+        blood.cfg.Op.Read { dst, site } => if into && pat_view_ty_holds_view(env, g.types, g.temp_ty(dst)) { pat_view_keep_site(g, mut k, site) }
+        blood.cfg.Op.Bind { local, site } => if k.locals[blood.Ordinal.index(local)] { pat_view_keep_site(g, mut k, site) }
+        blood.cfg.Op.SpliceMut { site } => pat_view_keep_site(g, mut k, site)
+        blood.cfg.Op.Closure { captures, .. } => for site in captures { pat_view_keep_site(g, mut k, site) }
+        .Call { args, conventions, .. } => {
+            let may_store = conventions.any(|c| !(c is .View))
+            for j in 0..args.len() {
+                if may_store || (into && pat_view_result_holds(env, g, op, j)) { pat_view_keep_arg(g, mut k, args[j]) }
+            }
+        }
+        blood.cfg.Op.Intrinsic { row, args, .. } => for j in 0..args.len() {
+            let is_shown = blood.intrinsics.accepts_id(row, args.len()) && blood.intrinsics.binder_at(row, args.len(), j) is blood.Binder.View
+            if !is_shown || (into && pat_view_result_holds(env, g, op, j)) { pat_view_keep_arg(g, mut k, args[j]) }
+        }
+        _ => ()
+    }
+}
+
+priv fn pat_view_keep(mut k: PatViewKept, t: blood.cfg.TempId) {
+    let i = blood.Ordinal.index(t)
+    if !k.temps[i] { k.temps[i] = true; k.grew = true }
+}
+
+priv fn pat_view_keep_site(g: blood.cfg.Cfg, mut k: PatViewKept, site: blood.cfg.UseId) {
+    match g.places.rows[blood.Ordinal.index(g.uses.rows[blood.Ordinal.index(site)].place)].root {
+        blood.cfg.Root.Temp { temp } => pat_view_keep(mut k, temp)
+        blood.cfg.Root.Local { local } => {
+            let i = blood.Ordinal.index(local)
+            if !k.locals[i] { k.locals[i] = true; k.grew = true }
+        }
+        _ => ()
+    }
+}
+
+priv fn pat_view_keep_arg(g: blood.cfg.Cfg, mut k: PatViewKept, a: blood.cfg.Arg) {
+    match a {
+        blood.cfg.Arg.Temp { temp } => pat_view_keep(mut k, temp)
+        blood.cfg.Arg.Site { site } => pat_view_keep_site(g, mut k, site)
+    }
+}
+
+/// Marks a local as lent if the result of `op` may hold a view of its argument `j`, which that local is, and is kept.
 priv fn pat_view_note_held(env: Env, g: blood.cfg.Cfg, op: blood.cfg.Op, j: u64, site: blood.cfg.UseId, mut sc: PatViewScan) {
     let pl = g.places.rows[blood.Ordinal.index(g.uses.rows[blood.Ordinal.index(site)].place)]
     let blood.cfg.Root.Local { local } = pl.root else { return }
     let li = blood.Ordinal.index(local)
-    if !sc.local_lent[li] && pat_view_result_holds(env, g, op, j) { sc.local_lent[li] = true }
+    let is_kept = op.defined_temp() is .Some(t) && sc.temp_kept[blood.Ordinal.index(t)]
+    if is_kept && !sc.local_lent[li] && pat_view_result_holds(env, g, op, j) { sc.local_lent[li] = true }
 }
 
 priv fn pat_view_scan_op(
