@@ -4729,3 +4729,56 @@ test "own verify: without what a callee says of its result, its type decides" {
     let said = try { blood.prove.verify_bir_own(run.module, silent)?; "accepted" } catch { blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule) }
     std.test.assert_eq_str("rule", said, "lender_killed")
 }
+
+priv const GATE_SHOWN: str = """
+namespace p;
+struct Plain { text: str, data: [u8] }
+struct Around { plain: Plain, at: u64 }
+enum Held { Text(Plain), No }
+fn mk() -> str { "ab".clone() }
+fn lost(move s: Plain) -> u64 { s.text.len }
+fn lost_around(move s: Around) -> u64 { s.plain.text.len }
+fn lost_held(move s: Held) -> u64 { if s is Held.No { 0u64 } else { 1u64 } }
+fn change(mut b: [u8; 4]) -> u64 { b[0u64] = 9; 1u64 }
+"""
+
+/// A slice that's copied out of what a view shows points where that one's slice points, not into it.
+test "own plan gate: a slice copied out through a view outlives what the view showed" {
+    let wrong: Vec<str> = []
+    for (body, want) in [
+        ("fn probe(input: [u8]) -> u64 { let p = Plain { text: mk(), data: input }; let v: view Plain = p; let b = v.data; let n = lost(move p); n + b.len }", ""),
+        ("fn probe(input: [u8]) -> u64 { let p = Around { plain: Plain { text: mk(), data: input }, at: 1u64 }; let v: view Around = p; let w: view Plain = v.plain; let b = w.data; let n = lost_around(move p); n + b.len }", ""),
+        ("fn probe(input: [u8]) -> u64 { let p = Held.Text(Plain { text: mk(), data: input }); let b: [u8] = match p { Held.Text(x) => x.data, Held.No => input }; let n = lost_held(move p); n + b.len }", ""),
+        ("fn probe(input: [u8]) -> u64 { let p = Plain { text: mk(), data: input }; let v: view Plain = p; let b: view str = v.text; let n = lost(move p); n + b.len }", "live_view"),
+        ("fn probe() -> u64 { let bytes: [u8; 4] = [1, 2, 3, 4]; let p = Plain { text: mk(), data: bytes[0u64..4u64] }; let v: view Plain = p; let b = v.data; let n = change(mut bytes); n + b.len }", "live_view"),
+    ] {
+        let probe = compile_probe("${GATE_STD}${GATE_SHOWN}${body}", ".probe")?
+        let said: str = if probe.verdict != "accepted" { probe.verdict.clone() } else {
+            try { let _ = gate_run_body(move probe)?; "" } catch {
+                blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+                _ => ?
+            }
+        }
+        if said != want { wrong.push("$said: $body") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}
+
+test "own verify: a slice copied out through a view still keeps what it points into" {
+    let run = gate_run("${GATE_SHOWN}fn probe() -> u64 { let bytes: [u8; 4] = [1, 2, 3, 4]; let other: [u8; 4] = [5, 6, 7, 8]; let p = Plain { text: mk(), data: bytes[0u64..4u64] }; let v: view Plain = p; let b = v.data; let n = change(mut other); n + b.len }", ".probe")?
+    blood.prove.verify_bir_own(run.module, run.f)?
+    // `data` made of the array that changes while `b` lives.
+    let crossed = run.f.clone()
+    let found: u64 = 0
+    for bi in 0..crossed.blocks.len() {
+        for ii in 0..crossed.blocks[bi].insts.len() {
+            let compiler.BirOp.BufSlice { dst, elem_ty, place, start, end, writable, bounds } = crossed.blocks[bi].insts[ii].op else { continue }
+            let other = compiler.BirPlace { root: 1u32, projections: place.projections.clone() }
+            crossed.blocks[bi].insts[ii].op = compiler.BirOp.BufSlice { dst, elem_ty, place: move other, start, end, writable, bounds }
+            found += 1
+        }
+    }
+    std.test.assert_eq("slices made", found, 1u64)
+    let said: str = try { blood.prove.verify_bir_own(run.module, crossed)?; "accepted" } catch { blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule) }
+    std.test.assert_eq_str("rule", said, "lender_killed")
+}
