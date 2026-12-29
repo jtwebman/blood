@@ -678,10 +678,10 @@ pub enum BirMutStep { Field { field_idx: u64 }, Variant { variant_idx: u32, fiel
 /// empty path is the whole place). A `Call` whose callee has no row changes every `mut`
 /// argument whole, and so does one past `args`. `transient`: the arguments it keeps nothing of
 /// (`FactsSig.transient`), so none of their loans reach a `mut` one. `unlent`: those whose own place
-/// neither its result nor a failure borrows, though text stored in a `mut` one may leave. An argument not named
-/// in one may do what it rules out.
+/// neither its result nor a failure borrows, though text stored in a `mut` one may leave. `apart`: the
+/// `mut` ones of which no borrow that they hold reaches another argument. An argument not named in one may do what it rules out.
 @derive(bind.Pack)
-pub struct BirCallMut { callee: u32, args: Vec<Vec<Vec<BirMutStep>>>, transient: Vec<u32> = [], unlent: Vec<u32> = [] }
+pub struct BirCallMut { callee: u32, args: Vec<Vec<Vec<BirMutStep>>>, transient: Vec<u32> = [], unlent: Vec<u32> = [], apart: Vec<u32> = [] }
 
 /// What a definition's own body does to memory, as far as an attribute may state it: nothing,
 /// a read of only its frame and the places its parameters name (`argmem`), a read of anything
