@@ -486,7 +486,7 @@ priv fn pat_view_result_holds(env: Env, g: blood.cfg.Cfg, op: blood.cfg.Op, j: u
             pat_view_callee_names(env, g, callee, j) ?? pat_view_ty_holds_view(env, g.types, g.temp_ty(dst))
         }
         .Intrinsic { dst, row, args, .. } =>
-            blood.intrinsics.accepts_id(row, args.len()) && blood.intrinsics.binder_at(row, args.len(), j) is blood.Binder.View && pat_view_ty_holds_view(env, g.types, g.temp_ty(dst))
+            blood.own.flow_borrowing_intrinsic(row) && blood.intrinsics.accepts_id(row, args.len()) && blood.intrinsics.binder_at(row, args.len(), j) is blood.Binder.View && pat_view_ty_holds_view(env, g.types, g.temp_ty(dst))
         _ => false
     }
 }
