@@ -483,14 +483,25 @@ priv fn pat_view_body_has_lend(env: Env, g: blood.cfg.Cfg) -> bool {
 /// `-> view T from { x }` needs `x` where it lies as much as `let k: view T = x` does.
 priv fn pat_view_result_holds(env: Env, g: blood.cfg.Cfg, op: blood.cfg.Op, j: u64) -> bool {
     match op {
-        .Call { dst, callee, conventions, .. } => {
-            if j >= conventions.len() || !(conventions[j] is .View) { return false }
+        .Call { dst, callee, args, conventions, .. } => {
+            if j >= conventions.len() || !(conventions[j] is .View) || pat_view_shows_frame(env, g, args[j]) { return false }
             pat_view_callee_names(env, g, callee, j) ?? pat_view_ty_holds_view(env, g.types, g.temp_ty(dst))
         }
         .Intrinsic { dst, row, args, .. } =>
             blood.own.flow_borrowing_intrinsic(row) && blood.intrinsics.accepts_id(row, args.len()) && blood.intrinsics.binder_at(row, args.len(), j) is blood.Binder.View && pat_view_ty_holds_view(env, g.types, g.temp_ty(dst))
         _ => false
     }
+}
+
+/// Whether an argument is a `ScopeFrame`. What a call gives back holds the scope that the frame names, which any copy of
+/// it does as well, and not the place where the frame lies.
+priv fn pat_view_shows_frame(env: Env, g: blood.cfg.Cfg, arg: blood.cfg.Arg) -> bool {
+    let .Site { site } = arg else { return false }
+    let ty = blood.Ordinal.index(g.places.rows[blood.Ordinal.index(g.uses.rows[blood.Ordinal.index(site)].place)].ty)
+    if ty >= g.types.nodes.len() { return false }
+    let .Named { slot, .. } = g.types.nodes[ty] else { return false }
+    let row = blood.row_at(env.sigs, slot) ?? return false
+    row.to_u64() < env.sigs.sig_count() && env.sigs.sig_view(row.to_u64()).node is .Struct { origin, .. } && origin == blood.STD_TASKS_SCOPE_FRAME_ORIGIN
 }
 
 /// Whether the callee's `from` names its parameter `j`. `.None` without a `from`, or with a callee nobody knows here.
