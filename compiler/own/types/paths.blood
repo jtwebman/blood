@@ -195,6 +195,12 @@ priv fn tm_view_node(nodes: Vec<blood.TyNode>, i: u64) -> ViewNode {
 @derive(Copy)
 priv struct ViewWalkCtx { priv dh: view blood.Hash, priv types: view blood.Types, priv env: view blood.Sigs, priv type_own: view Vec<TypeOwn>, priv stop_on_cut: bool = false }
 
+/// Whether a walk that only asks if anything was cut knows enough. While nothing it holds had a slot,
+/// a cut may still be of a type that repeats without holding a view, which the parts not yet walked decide.
+priv fn ViewWalkCtx.stops_at(ctx: ViewWalkCtx, cut: WalkCut, has_slot: bool) -> bool {
+    ctx.stop_on_cut && match cut { .Clean => false, .Slotted => true, .Unslotted => has_slot }
+}
+
 /// Per-frame type coordinate and traversal flags for `collect_view_paths_walk`.
 @derive(Copy)
 priv struct ViewWalkPos { priv home: u32, priv ty: blood.TyId, priv seen_elem: bool, priv in_cl_own: bool, priv depth: u32, priv fold: ElemFold = .Direct }
@@ -392,7 +398,7 @@ priv fn collect_view_paths_walk_with(ctx: ViewWalkCtx, mut m: TypeMemo, pos: Vie
                                 prefix.push(if is_union { .UnionField(i.to_u32()) } else { .Field(i.to_u32()) })
                                 cut = cut.join(collect_view_paths_walk_with(ctx, mut m, ViewWalkPos { home: id, ty: fields[i].ty, seen_elem: pos.seen_elem, in_cl_own: next_cl, depth: next_depth, fold: pos.fold }, cl_refused, mut prefix, mut stack, mut out, mut uncut_cl, mut cut_slots, mut cuts))
                                 prefix.truncate(prefix.len() - 1)
-                                if ctx.stop_on_cut && !(cut is .Clean) { break }
+                                if ctx.stops_at(cut, out.len() != slots_before) { break }
                             }
                         }
                         .Enum { variants, .. } => {
@@ -403,9 +409,9 @@ priv fn collect_view_paths_walk_with(ctx: ViewWalkCtx, mut m: TypeMemo, pos: Vie
                                         prefix.push(.VariantField { variant: vi.to_u32(), index: fi.to_u32() })
                                         cut = cut.join(collect_view_paths_walk_with(ctx, mut m, ViewWalkPos { home: id, ty: variants[vi].fields[fi].ty, seen_elem: pos.seen_elem, in_cl_own: next_cl, depth: next_depth, fold: pos.fold }, cl_refused, mut prefix, mut stack, mut out, mut uncut_cl, mut cut_slots, mut cuts))
                                         prefix.truncate(prefix.len() - 1)
-                                        if ctx.stop_on_cut && !(cut is .Clean) { break }
+                                        if ctx.stops_at(cut, out.len() != slots_before) { break }
                                     }
-                                    if ctx.stop_on_cut && !(cut is .Clean) { break }
+                                    if ctx.stops_at(cut, out.len() != slots_before) { break }
                                 }
                             }
                         }
