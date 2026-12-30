@@ -963,7 +963,7 @@ test "one damaged byte in a boundary never drops a certificate" {
                 let pem: Vec<u8> = std.slice.to_vec(plain)
                 pem[i] = byte
                 tried += 1
-                if try { Option.Some(cfg_chain_pem(pem)?) } catch { _ => .None } is .Some(chain) {
+                if (try cfg_chain_pem(pem)) is .Ok(chain) {
                     if chain != whole { std.test.fail_msg("byte $i as $byte leaves ${chain.len()} certificates") }
                 }
             }
@@ -993,6 +993,6 @@ test "text around the blocks changes nothing" {
         pem.push(sct_text(mut r))
         pem.push(SCT_CHAIN[split..SCT_CHAIN.len])
         pem.push(sct_text(mut r))
-        try { cfg_chain_pem(pem)? == whole } catch { _ => false }
+        (try cfg_chain_pem(pem)) is .Ok(chain) && chain == whole
     }
 }
