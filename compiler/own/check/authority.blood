@@ -1305,6 +1305,17 @@ priv fn check_handles_above(d: BodyDomains, sc: OriginScratch, at: OwnPathId, mu
         }
     }
 }
+/// The place at or above `at` whose loans `check_resolved_paths` follows to what `at` stands for: a
+/// local that views a struct holds its loan itself, and a field read through it holds none.
+priv fn check_lent_at(d: BodyDomains, sc: OriginScratch, at: OwnPathId) -> Option<OwnPathId> {
+    let cur = Option<OwnPathId>.Some(at)
+    while cur is .Some(level) {
+        if path_is_scope_frame(d, level) { return .None }
+        if flow_path_any(d, sc, level, false) { return .Some(level) }
+        cur = d.tree.paths[blood.Ordinal.index(level)].up
+    }
+    .None
+}
 /// The loans an access may overlap without conflict: its own use loan, the loans the place it
 /// names holds (it reaches its referent through them, `path` may be that referent), and for a
 /// path through a handle or element the loans of every handle on the way.
@@ -1318,13 +1329,15 @@ priv fn check_exempt(g: blood.cfg.Cfg, d: BodyDomains, flow: FlowResult, cur: St
         // Include the original handle, never a child lent out of its elements.
         let base = if place != path && (d.tree.paths[blood.Ordinal.index(place)].has_element || d.tree.paths[blood.Ordinal.index(place)].has_deref) { flow_holder_base(d, place) } else { place }
         let via_base = base != place && path_handle(d, base) != HandleKind.Storage
+        let lent = if place == path || via_base { Option<OwnPathId>.None } else { check_lent_at(d, cur.origins, base) }
         // Nothing held there: no loan to expand or exempt, and no words to build.
-        if flow_path_any(d, cur.origins, place, true) || (via_base && flow_path_any(d, cur.origins, base, false)) {
+        if flow_path_any(d, cur.origins, place, true) || (via_base && flow_path_any(d, cur.origins, base, false)) || lent is .Some {
             let held = flow_path_words(d, cur.origins, place, true)
             if via_base {
                 flow_path_or_into(d, cur.origins, base, false, mut held)
                 check_handles_above(d, cur.origins, base, mut held)
             }
+            if lent is .Some(at) { flow_path_or_into(d, cur.origins, at, false, mut held) }
             live_expand(flow.loans, mut held)
             let n = flow.loans.metas.len()
             for wi in 0..held.len() {

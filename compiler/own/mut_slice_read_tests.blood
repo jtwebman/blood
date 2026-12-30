@@ -1,0 +1,67 @@
+/// A `Vec` reached through a `mut` slice becomes a read slice where it stands, as `.view_of()` of it does,
+/// and stays borrowed from what the `mut` slice was cut from.
+namespace blood.own;
+
+priv const MR_ITEMS: str = """
+struct In { ids: std.Vec<u64> }
+struct Row { ids: std.Vec<u64>, tags: std.Vec<u64>, deep: std.Vec<In>, n: u64 }
+fn size(all: [u64]) -> u64 { all.len }
+fn both(a: [u64], b: [u64]) -> u64 { a.len + b.len }
+fn keep(all: [u64]) -> [u64] from { all } { all }
+fn put(mut all: [u64]) { all[0] = 1u64 }
+fn grow(mut r: Row) { std.Vec.push<u64>(mut r.ids, 1u64) }
+fn cut(mut x: std.Vec<Row>) -> [Row] from { x } { std.buf.slice_mut<Row>(mut x.items, 0u64, 1u64) }
+
+"""
+
+/// Every row whose verdict isn't the one it should have.
+priv fn mr_wrong(want: str, rows: [(str, str)]) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    let wrong: Vec<str> = []
+    for (name, src) in rows {
+        let said = compile_probe_closed("${STRICT_STD}${P0_STD}${MR_ITEMS}${src}", name)?.verdict
+        if said != want { wrong.push("$name: $said") }
+    }
+    std.text.join(wrong, "; ")
+}
+
+test "a Vec in an element of a mut slice becomes a read slice" {
+    let rows: [(str, str)] = [
+        (".once", "fn once(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n size(w[0].ids) }"),
+        (".twice", "fn twice(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n size(w[0].ids) + size(w[0].ids) }"),
+        (".pair", "fn pair(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n both(w[0].ids, w[0].tags) }"),
+        (".held", "fn held(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n let a = keep(w[0].ids)\n size(w[0].tags) + a.len }"),
+        (".deep", "fn deep(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n size(w[0].deep[0].ids) }"),
+        (".after", "fn after(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n let n = size(w[0].ids)\n w[0].n = n\n grow(mut w[0])\n size(w[0].ids) }"),
+        (".walk", "fn walk(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n let sum = 0u64\n for k in w[0].ids { sum = sum + k + size(w[0].tags) }\n sum }"),
+        (".local", "fn local() -> u64 { let x: std.Vec<Row> = std.Vec.new<Row>()\n let w = cut(mut x)\n size(w[0].ids) }"),
+        (".item", "fn item(mut x: std.Vec<Row>) { for r in mut x { for k in r.ids { r.n = r.n + k } } }"),
+        (".slice", "fn slice(mut x: [Row]) { for r in mut x { r.n = size(r.ids) + size(r.tags) } }"),
+        (".param", "fn param(mut w: [Row]) -> u64 { size(w[0].ids) + size(w[0].tags) }"),
+    ]
+    let wrong = mr_wrong("accepted", rows)?
+    std.test.assert_eq(wrong, wrong.len, 0u64)
+}
+
+test "a read slice of a Vec behind a mut slice keeps that Vec, and all it's in, from being changed" {
+    let rows: [(str, str)] = [
+        (".same", "fn same(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n let a = keep(w[0].ids)\n std.Vec.push<u64>(mut w[0].ids, 1u64)\n a.len }"),
+        (".whole", "fn whole(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n let a = keep(w[0].ids)\n grow(mut w[0])\n a.len }"),
+        (".owner", "fn owner(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n let a = keep(w[0].ids)\n std.Vec.push<u64>(mut x.items[0].ids, 1u64)\n a.len }"),
+        (".under", "fn under(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n let n = size(w[0].ids)\n grow(mut x.items[0])\n w[0].n + n }"),
+        (".peek", "fn peek(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n let n = size(x.items[0].ids)\n w[0].n = n\n n }"),
+        (".item", "fn item(mut x: std.Vec<Row>) { for r in mut x { let a = keep(r.ids)\n std.Vec.push<u64>(mut r.ids, 1u64)\n r.n = a.len } }"),
+        (".kept", "fn kept(mut x: std.Vec<Row>) { for r in mut x { let a = keep(r.ids)\n grow(mut r)\n r.n = a.len } }"),
+        (".walked", "fn walked(mut x: std.Vec<Row>) -> u64 { let w = cut(mut x)\n let sum = 0u64\n for k in w[0].ids { sum = sum + k\n grow(mut w[0]) }\n sum }"),
+    ]
+    let wrong = mr_wrong("live_view", rows)?
+    std.test.assert_eq(wrong, wrong.len, 0u64)
+    let walked = mr_wrong("aliased_loop_source", [(".items", "fn items(mut x: std.Vec<Row>) { for r in mut x { for k in r.ids { grow(mut r)\n r.n = k } } }")])?
+    std.test.assert_eq(walked, walked.len, 0u64)
+}
+
+test "a read slice of a Vec behind a mut slice doesn't leave with what owns it, and isn't written through" {
+    let gone = mr_wrong("view_escapes", [(".gone", "fn gone() -> [u64] { let x: std.Vec<Row> = std.Vec.new<Row>()\n let w = cut(mut x)\n keep(w[0].ids) }")])?
+    std.test.assert_eq(gone, gone.len, 0u64)
+    let read = mr_wrong("cannot_mutate_immutable_borrow", [(".read", "fn read(mut x: std.Vec<Row>) { let w = cut(mut x)\n let a = keep(w[0].ids)\n put(mut a) }")])?
+    std.test.assert_eq(read, read.len, 0u64)
+}
