@@ -7329,7 +7329,11 @@ priv fn own_solve_slot_flow(
                             }
                         }
                     }
-                    let view_bad = if u.kind is OwnPlaceKind.Read { place_forges_view_mut(m, f, u.place) } else { place_derefs_view(m, f, u.place) }
+                    let view_bad = match u.kind {
+                        OwnPlaceKind.Read => place_forges_view_mut(m, f, u.place)
+                        OwnPlaceKind.Interior => place_derefs_view(m, f, u.place) && !place_in_interior_mut(m, om.abi, f, u.place)
+                        OwnPlaceKind.Mutate | OwnPlaceKind.Write => place_derefs_view(m, f, u.place)
+                    }
                     if view_bad || ((u.kind is OwnPlaceKind.Mutate || u.kind is OwnPlaceKind.Write) && (f.slots[root].kind is compiler.BirSlotKind.ParamBorrow || (own.slots[root].borrowed && !own_lending_bind(inst_cur, own, tracked, nr)))) {
                         fail own_fail(f, bi.to_u32(), ii.to_u32(), OwnRule.BorrowedWrite)
                     }

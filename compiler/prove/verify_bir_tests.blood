@@ -10063,6 +10063,23 @@ priv fn vt_audit_atomic_place_fn(ty: u32, kind: compiler.BirSlotKind, projection
     )
 }
 
+test "an atomic writes through a view only into an @interior_mut cell, and counts as an indirect write" {
+    let m = vt_audit_mod()
+    let cell_view = m.types.len().to_u32()
+    m.types.push(compiler.BirTypeNode.View { elem: 8 })
+    let plain_view = m.types.len().to_u32()
+    m.types.push(compiler.BirTypeNode.View { elem: 24 })
+    let into: Vec<compiler.BirProj> = [compiler.BirProj.Deref { elem_ty: 8, mutable: false }, compiler.BirProj.Field { field_idx: 0, field_ty: 4 }]
+    for kind in [compiler.BirSlotKind.ParamBorrow, compiler.BirSlotKind.Local] {
+        assert !(vt_audit_struct_rule(m, vt_audit_atomic_place_fn(cell_view, kind, into)) is .Some(compiler.VerifyRule.WriteBase))
+        assert vt_audit_struct_rule(m, vt_audit_atomic_place_fn(plain_view, kind, [
+            compiler.BirProj.Deref { elem_ty: 24, mutable: false }, compiler.BirProj.Field { field_idx: 0, field_ty: 4 },
+        ])) is .Some(compiler.VerifyRule.WriteBase)
+    }
+    let store = vt_audit_atomic_place_fn(cell_view, compiler.BirSlotKind.ParamBorrow, into).blocks[0].insts[2].clone()
+    assert store.op is compiler.BirOp.AtomicStore && vb_inst_deref_mut_write(store)
+}
+
 test "verify_bir guards ParamBorrow atomics, duplicate param slots, Simd widths, BufCopyBytes taint, Park, and interior_mut calls" {
     let m = vt_audit_mod()
     let f0_u64: Vec<compiler.BirProj> = [compiler.BirProj.Field { field_idx: 0, field_ty: 4 }]
