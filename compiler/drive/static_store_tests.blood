@@ -1,0 +1,118 @@
+/// What a closure, a trait's method, a layer or a function used as a value stores in its caller's
+/// `[T]` may be a literal or a constant, and nobody may write through that afterwards.
+namespace blood.drive;
+
+priv const STATIC_STORE_DEFS: str = """
+namespace held
+struct H { xs: [u8] }
+struct Two { a: H, b: H }
+struct K { n: u64 }
+const FEW: [u8; 3] = [7, 8, 9]
+fn run(g: || -> ()) { g() }
+fn give(mut h: H, g: |mut H| -> ()) { g(mut h) }
+fn give_fn(mut h: H, g: fn(mut H) -> ()) { g(mut h) }
+fn put(mut h: H) { h.xs = FEW }
+fn text(mut h: H) { h.xs = b"abc" }
+fn touch(mut h: H) { h.xs[1] = 7 }
+trait Fill { fn fill(k: Self, mut h: H) }
+fn fill_it<T: Fill>(t: T, mut h: H) { t.fill(mut h) }
+pub service Svc { fn fill(mut h: H) }
+"""
+
+/// The first refusal when `def` and what it needs are checked, or `ok`.
+priv fn static_store_verdict(source: str, def: str) -> str needs { std.os.Libc } fails { blood.Unsupported } {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            try {
+                std.sys.Fs.make_dir_all("/cache")?
+                let cuts = blood.store_v2.Cuts {}
+                blood.store_v2.initialize("/store", blood.query.IMAGE_WRITER, blood.query.IMAGE_BRANCH, mut cuts)?
+                let pin = kp_prepare(kp_program([("src/app.blood", source.clone())]))?
+                let KpPin { owner, decls: _, q } = move pin
+                let found: Option<blood_core.DefId> = for entry in owner.admit_catalog()? {
+                    if blood.ingest.vis_label(blood.declared_join(entry.name.ns.clone(), entry.name.label.clone())) == def { break .Some(entry.id) }
+                } else { .None }
+                let id = found ?? return "not found"
+                q.scope = .Roots([blood.query.member_product(id, .Check), blood.query.member_product(id, .Access)])
+                q.index = .Selection
+                q.workers = 1
+                q.mode = .Cold
+                q.copy_answers = true
+                let cs = blood.query.QuerySession.check(move owner, q)?
+                defer cs.close()
+                for issue in blood.query.reported_issues(cs.result.issues.view_of()) {
+                    if (try blood_core.unpacked<blood.drive_core.Fault>(issue.fault.view_of())).ok() is .Some(fault) { return sec_why_name(fault.why) }
+                }
+                if cs.is_clean() { "ok" } else { "unclean" }
+            } catch {
+                _ => fail blood.Unsupported { site: blood.Site.Whole, feature: blood.Feature.Other }
+            }
+        }
+    }
+}
+
+priv fn assert_static_store(rows: [(str, str)], want: str) needs { std.os.Libc, std.test.Asserts } fails { blood.Unsupported } {
+    for (defs, body) in rows {
+        let src = "${STATIC_STORE_DEFS}$defs\nfn entry(mut h: H) { $body }\n"
+        std.test.assert_eq_str("$defs $body", static_store_verdict(src, "held.entry")?, want)
+    }
+}
+
+test "a closure can't store a literal or a constant in what its maker lends it" {
+    provide { std.os.Libc } {
+        assert_static_store([
+            ("", "run(|| { h.xs = b\"abc\" }); h.xs[0] = 1"),
+            ("", "run(|| { h.xs = FEW }); h.xs[0] = 1"),
+            ("", "run(|| { put(mut h) }); h.xs[0] = 1"),
+            ("", "run(|| { run(|| { h.xs = FEW }) }); h.xs[0] = 1"),
+            ("", "run(|| { h.xs[0] = 1; h.xs = FEW })"),
+            ("", "run(|| { h.xs[0] = 1; text(mut h) })"),
+            ("", "run(|| { if h.xs[0] > 2 { h.xs = FEW } }); touch(mut h)"),
+            ("fn inner(mut h: H) { run(|| { h.xs = FEW }) }", "inner(mut h); h.xs[0] = 1"),
+            ("fn two(mut p: Two) { run(|| { p.a.xs = FEW }) }", "let p = Two { a: H { xs: h.xs }, b: H { xs: b\"\" } }; two(mut p); p.a.xs[0] = 1"),
+            ("", "run(|| { h.xs = FEW })"),
+            ("", "let p = Two { a: H { xs: h.xs }, b: H { xs: b\"\" } }; run(|| { p.b.xs = FEW }); p.a.xs[0] = 1"),
+        ], "check_rej:view_escapes")?
+        assert_static_store([
+            ("", "run(|| { h.xs = b\"\" }); h.xs[0] = 1"),
+            ("", "run(|| { h.xs[0] = h.xs[0] + 1 }); h.xs[1] = 5"),
+            ("", "let n: u8 = 0; run(|| { let t: [u8] = FEW; n = t[1] }); h.xs[0] = n"),
+            ("", "let s: view str = \"a\"; run(|| { s = \"b\" }); let _ = s; h.xs[0] = 1"),
+        ], "ok")?
+    }
+}
+
+test "a function given as a value can't store a literal or a constant in its parameter" {
+    provide { std.os.Libc } {
+        assert_static_store([
+            ("", "give(mut h, put); h.xs[0] = 1"),
+            ("", "give(mut h, text); h.xs[0] = 1"),
+            ("", "give(mut h, |mut x| { x.xs = FEW }); h.xs[0] = 1"),
+            ("", "give(mut h, |mut x| { x.xs = b\"abc\" }); h.xs[0] = 1"),
+            ("", "give_fn(mut h, put); h.xs[0] = 1"),
+            ("", "let f: fn(mut H) -> () = text; f(mut h); h.xs[0] = 1"),
+        ], "check_rej:view_escapes")?
+        assert_static_store([
+            ("", "give(mut h, touch); h.xs[0] = 1"),
+            ("", "give_fn(mut h, touch); h.xs[0] = 1"),
+            ("", "give(mut h, |mut x| { x.xs[0] = 2 }); h.xs[0] = 1"),
+            ("", "give(mut h, |mut x| { x.xs = b\"\" }); h.xs = b\"\""),
+        ], "ok")?
+    }
+}
+
+test "a trait's method or a layer can't store a literal or a constant in its parameter" {
+    provide { std.os.Libc } {
+        for store in ["h.xs = b\"abc\"", "h.xs = FEW", "put(mut h)", "run(|| { h.xs = FEW })"] {
+            let method = "impl Fill for K { fn fill(k: K, mut h: H) { $store } }"
+            let v = static_store_verdict("${STATIC_STORE_DEFS}$method\n", "held.Fill_for_K")?
+            std.test.assert_eq_str("method: $store", v, "check_rej:view_escapes")
+            let layer_src = "layer Lay: Svc { fn fill(mut h: H) { $store } }"
+            let w = static_store_verdict("${STATIC_STORE_DEFS}$layer_src\n", "held.Lay")?
+            std.test.assert_eq_str("layer: $store", w, "check_rej:view_escapes")
+        }
+        let method = "impl Fill for K { fn fill(k: K, mut h: H) { h.xs[1] = 3 } }"
+        assert_static_store([(method, "fill_it(K { n: 1 }, mut h); h.xs[0] = 1")], "ok")?
+        std.test.assert_eq_str("layer", static_store_verdict("${STATIC_STORE_DEFS}layer Lay: Svc { fn fill(mut h: H) { h.xs[1] = 3 } }\n", "held.Lay")?, "ok")
+    }
+}
