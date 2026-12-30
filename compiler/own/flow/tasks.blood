@@ -709,7 +709,7 @@ priv fn flow_touch_mutates_subject(g: blood.cfg.Cfg, d: BodyDomains, oi: u64, to
     let path = live_operand_path(g, d, touch.operand) ?? return false
     own_path_overlaps(d.tree, flow_canonical_path(g, d, path), subject)
 }
-/// The place a switch's tag describes: the place `on` was read from, when that read is in the
+/// The place a switch's tag describes: the place `on` was read from, or is a view of, when that read is in the
 /// switching block and nothing after it there writes, defines (other than an `Op.Read` temp
 /// alias), consumes, or holds `mut` the place; else the temp alone.
 priv fn flow_switch_subject(g: blood.cfg.Cfg, d: BodyDomains, from: blood.cfg.BlockId, on: blood.cfg.TempId) -> Option<OwnPathId> {
@@ -724,7 +724,12 @@ priv fn flow_switch_subject(g: blood.cfg.Cfg, d: BodyDomains, from: blood.cfg.Bl
         if hit { start = .Some(i) }
     }
     let at = start ?? return .Some(temp)
-    let subject = flow_canonical_path(g, d, temp)
+    // An enum that can't be copied is switched on through a view of it, lent just for that.
+    let seen = temp
+    if g.ops.rows[blood.Ordinal.index(ops[at])] is blood.cfg.Op.Intrinsic { row: .Lend, args, .. } && args.len() == 1 && args[0] is blood.cfg.Arg.Site { site } {
+        seen = flow_path(g, d, g.use_site(site).place)
+    }
+    let subject = flow_canonical_path(g, d, seen)
     for i in (at + 1)..ops.len() {
         let oi = blood.Ordinal.index(ops[i])
         if has_csr {

@@ -33,6 +33,8 @@ priv struct BindDef {
     direct_root: bool
     steps: Vec<blood.cfg.Step>
     step_tys: Vec<blood.TyId>
+    /// The binding is taken from this temp, into which the payload would be copied first.
+    hop: Option<blood.cfg.TempId>
 }
 
 priv struct PlaceChain {
@@ -40,6 +42,15 @@ priv struct PlaceChain {
     root_ty: blood.TyId
     steps: Vec<blood.cfg.Step>
     step_tys: Vec<blood.TyId>
+}
+
+priv struct InnerSwitch {
+    on: blood.cfg.TempId
+    read_oi: u32
+    site: blood.cfg.UseId
+    /// The local that holds what's matched, or none if a temp holds a view of it.
+    pat_root: Option<u32>
+    steps: Vec<blood.cfg.Step>
 }
 
 priv struct PatViewScan {
@@ -452,6 +463,17 @@ priv fn pat_view_has_inline_cell_with(
     }
 }
 
+/// Whether `id` surely holds an inline cell, such as an `Atomic` or a `Mutex`. It can't be copied out of
+/// its place, so a pattern that only reads it has to lend it (#4407).
+priv fn pat_view_is_cell(mut query: blood.own.TypeQuery, env: Env, types: blood.Types, id: blood.TyId) -> bool {
+    let index = blood.Ordinal.index(id)
+    if index >= types.nodes.len() || pat_view_inline_cell_leaf(types, id, false) is .Some(_) { return false }
+    let grants = blood.own.TypeGrants { def_hash: blood.zero_hash(), copy_params: [], clone_params: [], linear_params: [] }
+    try { blood.own.TypeQuery.basic(mut query, grants, types, env.sigs, .InlineCell, id)? != 0 } catch {
+        blood.Unsupported { .. } => false
+    }
+}
+
 /// Single-shot wrapper over `pat_view_has_inline_cell_with` for callers such as `pat_tag_view`.
 priv fn pat_view_has_inline_cell(
     env: Env,
@@ -536,8 +558,28 @@ priv fn pat_view_ty_holds_view(env: Env, types: blood.Types, id: blood.TyId) -> 
     try { blood.own.TypeQuery.basic(mut query, grants, types, env.sigs, .Reference, id)? == 1 } catch { blood.Unsupported { .. } => false }
 }
 
+/// Whether a body matches a value with an inline cell, and which of the user's locals hold one.
+priv fn pat_view_cell_binds(env: Env, g: blood.cfg.Cfg, types: blood.Types) -> (bool, Vec<bool>) {
+    let out = Vec.filled(g.locals.rows.len(), false)
+    let query = blood.own.TypeQuery.new()
+    let is_matched = for l in g.locals.rows {
+        if !(l.role is blood.LocalRole.PatternRoot { exit: blood.PatternExit.Whole }) { continue }
+        let i = blood.Ordinal.index(l.ty)
+        let seen = if i < types.nodes.len() && types.nodes[i] is blood.TyNode.View { elem } { elem } else { l.ty }
+        if pat_view_is_cell(mut query, env, types, seen) { break true }
+    } else {
+        for b in g.blocks.rows { if b.term is blood.cfg.Term.Switch { on, .. } && pat_view_is_cell(mut query, env, types, g.temp_ty(on)) { break true } } else { false }
+    }
+    if !is_matched { return (false, out) }
+    for i in 0..out.len() {
+        let l = g.locals.rows[i]
+        out[i] = l.role is blood.LocalRole.User && pat_view_is_cell(mut query, env, types, l.ty)
+    }
+    (true, out)
+}
+
 priv fn pat_view_has_site_lend(env: Env, g: blood.cfg.Cfg) -> bool {
-    if pat_view_body_has_lend(env, g) { return true }
+    if pat_view_body_has_lend(env, g) || pat_view_cell_binds(env, g, g.types).0 { return true }
     for i in 0..g.closures.rows.len() {
         if self(env, g.closures.rows[i].body) { return true }
     }
@@ -1194,7 +1236,7 @@ priv fn pat_view_scan_op(
                 let pl = g.places.rows[blood.Ordinal.index(u.place)]
                 if pl.root is blood.cfg.Root.Temp { temp } {
                     let is_lend = row is blood.intrinsics.IntrinsicId.Lend && args.len() == 1 && j == 0
-                    let view_slot = is_lend || (pure_read && blood.intrinsics.accepts_id(row, args.len()) && blood.intrinsics.binder_at(row, args.len(), j) is blood.Binder.View)
+                    let view_slot = is_lend || ((pure_read || j < ir.types.len() && ir.types[j] is .Cell) && blood.intrinsics.accepts_id(row, args.len()) && blood.intrinsics.binder_at(row, args.len(), j) is blood.Binder.View)
                     if !pat_view_is_read(u.how) || !view_slot || pl.steps.len() == 0 {
                         pat_view_bump_temp(mut sc.temp_val_uses, temp)
                     }
@@ -1214,7 +1256,9 @@ priv fn pat_view_scan_op(
                     }
                 } else {
                     let view_slot = blood.intrinsics.accepts_id(row, args.len()) && blood.intrinsics.binder_at(row, args.len(), j) is blood.Binder.View
-                    if !pure_read || !view_slot { sc.local_bad[li] = true }
+                    // An atomic operation changes the cell where it lies, not what the pattern bound.
+                    let is_cell = j < ir.types.len() && ir.types[j] is .Cell
+                    if !(pure_read || is_cell) || !view_slot { sc.local_bad[li] = true }
                     sc.local_needs_deref[li] = true
                     pat_view_note_held(env, g, op, j, site, mut sc)
                 }
@@ -1327,7 +1371,7 @@ priv fn pat_view_root_cand(
         }
     }
     let src_owned = if owner is .Some(at) { at >= root_param_count || g.locals.rows[at].binder is blood.Binder.Move } else { true }
-    if pat_view_has_inline_cell_with(mut query, env, types, g.locals.rows[li].ty, src_owned) {
+    if !pat_view_is_cell(mut query, env, types, g.locals.rows[li].ty) && pat_view_has_inline_cell_with(mut query, env, types, g.locals.rows[li].ty, src_owned) {
         return .None
     }
     .Some(RootCand { read_oi, fill_oi, src_temp: src, site, src_place: u.place, src_loc, src_whole: pl.steps.len() == 0, src_has_elem: has_elem })
@@ -1357,7 +1401,49 @@ priv fn pat_view_unwind(g: blood.cfg.Cfg, sc: PatViewScan, start: blood.cfg.Plac
     .None
 }
 
-priv fn pat_view_bind_cand(env: Env, g: blood.cfg.Cfg, types: blood.Types, sc: PatViewScan, root_cand: Vec<Option<RootCand>>, li: u64) -> Option<Vec<BindDef>> {
+/// Switches on an enum with an inline cell that lies inside what a pattern matches. Reading it for its tag would copy
+/// the cell, so the switch looks at it where it is.
+priv fn pat_view_inner_switches(env: Env, g: blood.cfg.Cfg, types: blood.Types, sc: PatViewScan, root_cand: Vec<Option<RootCand>>) -> Vec<InnerSwitch> {
+    let out: Vec<InnerSwitch> = []
+    let query = blood.own.TypeQuery.new()
+    for bi in 0..g.blocks.rows.len() {
+        let blood.cfg.Term.Switch { on, .. } = g.blocks.rows[bi].term else { continue }
+        let ti = blood.Ordinal.index(on)
+        if sc.temp_val_uses[ti] != 0u32 || out.any(|o| o.on == on) { continue }
+        let .Some(read_oi) = sc.temp_def[ti] else { continue }
+        if sc.op_block[read_oi.to_u64()] != bi.to_u32() { continue }
+        let blood.cfg.Op.Read { site, .. } = g.ops.rows[read_oi.to_u64()] else { continue }
+        let u = g.uses.rows[blood.Ordinal.index(site)]
+        if sc.site_uses[blood.Ordinal.index(site)] != 1u32 || !pat_view_is_borrow_read(u.how) { continue }
+        let on_ty = g.temp_ty(on)
+        if !pat_view_is_enum(env, types, on_ty) || !pat_view_is_cell(mut query, env, types, on_ty) { continue }
+        let pl = g.places.rows[blood.Ordinal.index(u.place)]
+        if pl.root is blood.cfg.Root.Temp { temp } && pl.steps.len() != 0 && pat_view_temp_is_view(g, types, temp) {
+            out.push(InnerSwitch { on, read_oi, site, pat_root: .None, steps: [] })
+            continue
+        }
+        let .Some((blood.cfg.Root.Local { local }, steps, _)) = pat_view_unwind(g, sc, u.place) else { continue }
+        let pr = blood.Ordinal.index(local)
+        if steps.len() == 0 || sc.local_defs[pr].len() != 1 || sc.local_partial_or_mut[pr] { continue }
+        if !(g.locals.rows[pr].role is blood.LocalRole.PatternRoot { exit: blood.PatternExit.Whole }) { continue }
+        let is_view = steps[0] is blood.cfg.Step.Deref && pat_view_elem_is_thin(env, types, g.locals.rows[pr].ty) is .Some
+        if !is_view && root_cand[pr] is .None { continue }
+        out.push(InnerSwitch { on, read_oi, site, pat_root: .Some(pr.to_u32()), steps })
+    }
+    out
+}
+
+/// The temp that a binding is taken from, if nothing else uses it: reading an inline cell into it would copy the cell.
+priv fn pat_view_only_hop(g: blood.cfg.Cfg, at: blood.cfg.PlaceId) -> Option<blood.cfg.TempId> {
+    let pl = g.places.rows[blood.Ordinal.index(at)]
+    let blood.cfg.Root.Temp { temp } = pl.root else { return .None }
+    if pl.steps.len() != 0 { return .None }
+    let n: u64 = 0
+    for u in g.uses.rows { if g.places.rows[blood.Ordinal.index(u.place)].root == pl.root { n += 1 } }
+    if n == 1 { .Some(temp) } else { .None }
+}
+
+priv fn pat_view_bind_cand(env: Env, g: blood.cfg.Cfg, types: blood.Types, sc: PatViewScan, root_cand: Vec<Option<RootCand>>, inner: Vec<InnerSwitch>, is_cell: bool, li: u64) -> Option<Vec<BindDef>> {
     if sc.local_bad[li] || sc.local_defs[li].len() == 0 { return .None }
     if !(g.locals.rows[li].role is blood.LocalRole.User) { return .None }
     let want_ty = blood.Ordinal.index(g.locals.rows[li].ty)
@@ -1400,10 +1486,11 @@ priv fn pat_view_bind_cand(env: Env, g: blood.cfg.Cfg, types: blood.Types, sc: P
                 } else {
                     pat_view_ty_tracked(env, types, parent_ty)
                 }
-                if !tracked { return .None }
+                if !tracked && !inner.any(|o| o.pat_root == .Some(pr.to_u32()) && o.steps == steps[0..k]) { return .None }
             }
         }
-        defs.push(BindDef { is_bind, read_oi, def_oi, src_temp, site, pat_root: pr.to_u32(), direct_root: false, steps, step_tys })
+        let hop: Option<blood.cfg.TempId> = if is_bind && is_cell { pat_view_only_hop(g, u.place) } else { .None }
+        defs.push(BindDef { is_bind, read_oi, def_oi, src_temp, site, pat_root: pr.to_u32(), direct_root: false, steps, step_tys, hop })
     }
     .Some(defs)
 }
@@ -1472,16 +1559,18 @@ priv fn pat_view_can_direct_lend(g: blood.cfg.Cfg, sc: PatViewScan, rc: RootCand
 
 priv fn cfg_lower_pat_view_body(env: Env, mut g: blood.cfg.Cfg, mut types: blood.Types, root_param_count: u64, protected: Vec<bool>) -> Option<Vec<u64>> {
     if g.capture_facts.len() != 0 { return .None }
-    if !pat_view_body_has_lend(env, g) { return .None }
+    let (has_cell, cells) = pat_view_cell_binds(env, g, types)
+    if !has_cell && !pat_view_body_has_lend(env, g) { return .None }
     let sc = pat_view_scan(env, g, types, protected)
-    if !sc.local_lent.any({ x => x }) { return .None }
+    if !has_cell && !sc.local_lent.any({ x => x }) { return .None }
     let nl = g.locals.rows.len()
     let query = blood.own.TypeQuery.new()
     let root_cand: Vec<Option<RootCand>> = Vec.with_capacity(nl)
     for i in 0..nl {
         root_cand.push(pat_view_root_cand(env, types, g, sc, root_param_count, i, mut query))
     }
-    let bind_cand: Vec<Option<Vec<BindDef>>> = [pat_view_bind_cand(env, g, types, sc, root_cand, i) for i in 0..nl]
+    let inner = pat_view_inner_switches(env, g, types, sc, root_cand)
+    let bind_cand: Vec<Option<Vec<BindDef>>> = [pat_view_bind_cand(env, g, types, sc, root_cand, inner, cells[i], i) for i in 0..nl]
     for i in 0..nl {
         if bind_cand[i] is .Some(defs) {
             let updated: Vec<BindDef> = Vec.with_capacity(defs.len())
@@ -1494,15 +1583,16 @@ priv fn cfg_lower_pat_view_body(env: Env, mut g: blood.cfg.Cfg, mut types: blood
                     }
                     .None => false
                 }
-                updated.push(BindDef { is_bind: d.is_bind, read_oi: d.read_oi, def_oi: d.def_oi, src_temp: d.src_temp, site: d.site, pat_root: d.pat_root, direct_root: direct, steps: d.steps.clone(), step_tys: d.step_tys.clone() })
+                updated.push(BindDef { is_bind: d.is_bind, read_oi: d.read_oi, def_oi: d.def_oi, src_temp: d.src_temp, site: d.site, pat_root: d.pat_root, direct_root: direct, steps: d.steps.clone(), step_tys: d.step_tys.clone(), hop: d.hop })
             }
             bind_cand[i] = .Some(move updated)
         }
     }
     let promote = Vec.filled(nl, false)
-    let any = false
+    let any = inner.len() != 0
+    for o in inner { if o.pat_root is .Some(pr) && root_cand[pr.to_u64()] is .Some { promote[pr.to_u64()] = true } }
     for i in 0..nl {
-        if sc.local_lent[i] && bind_cand[i] is .Some { promote[i] = true; any = true }
+        if (sc.local_lent[i] || cells[i]) && bind_cand[i] is .Some { promote[i] = true; any = true }
     }
     if !any { return .None }
     let ch = true
@@ -1526,10 +1616,10 @@ priv fn cfg_lower_pat_view_body(env: Env, mut g: blood.cfg.Cfg, mut types: blood
     for pi in 0..g.places.rows.len() {
         if pat_view_collect_chain(g.places.rows, blood.Ordinal.of(pi)) is .None { return .None }
     }
-    pat_view_apply(env, mut g, mut types, sc, root_cand, bind_cand, promote)
+    pat_view_apply(env, mut g, mut types, sc, root_cand, bind_cand, inner, promote)
 }
 
-priv fn pat_view_apply(env: Env, mut g: blood.cfg.Cfg, mut types: blood.Types, sc: PatViewScan, root_cand: Vec<Option<RootCand>>, bind_cand: Vec<Option<Vec<BindDef>>>, promote: Vec<bool>) -> Option<Vec<u64>> {
+priv fn pat_view_apply(env: Env, mut g: blood.cfg.Cfg, mut types: blood.Types, sc: PatViewScan, root_cand: Vec<Option<RootCand>>, bind_cand: Vec<Option<Vec<BindDef>>>, inner: Vec<InnerSwitch>, promote: Vec<bool>) -> Option<Vec<u64>> {
     let nl = g.locals.rows.len()
     let no = g.ops.rows.len()
     let orig_ty: Vec<blood.TyId> = [l.ty for l in g.locals.rows]
@@ -1560,6 +1650,7 @@ priv fn pat_view_apply(env: Env, mut g: blood.cfg.Cfg, mut types: blood.Types, s
             }
         }
     }
+    for o in inner { if o.pat_root is .Some(pr) { has_proj_bind[pr.to_u64()] = true } }
     let switch_view_ty: Vec<Option<blood.TyId>> = Vec.filled(g.temps.rows.len(), Option<blood.TyId>.None)
     // Switch directly on `view E` for promoted enum locals that have a projected binding
     // (guaranteeing `pr.*` is interned for unpromoted sibling arms) when the read lies in the
@@ -1588,6 +1679,16 @@ priv fn pat_view_apply(env: Env, mut g: blood.cfg.Cfg, mut types: blood.Types, s
         blood.cfg.cfg_set_row(mut g.uses, site, blood.cfg.UseSite { place: wp, how: blood.cfg.Use.Value, op: op_id })
         switch_view_ty[ti] = .Some(view_ty[li])
         site_done[ui] = true
+    }
+    for o in inner { switch_view_ty[blood.Ordinal.index(o.on)] = .Some(pat_view_ensure_ty(mut types, g.temp_ty(o.on))) }
+    for o in inner {
+        let vt = switch_view_ty[blood.Ordinal.index(o.on)] ?? continue
+        let read_id: blood.cfg.OpId = blood.Ordinal.of(o.read_oi.to_u64())
+        let np = pat_view_remap(mut g, mut ix, old_places, orig_ty, view_ty, promote, switch_view_ty, mut memo, g.uses.rows[blood.Ordinal.index(o.site)].place)
+        blood.cfg.cfg_set_row(mut g.temps, o.on, vt)
+        blood.cfg.cfg_set_row(mut g.ops, read_id, blood.cfg.Op.Intrinsic { dst: o.on, row: blood.intrinsics.IntrinsicId.Lend, args: [blood.cfg.Arg.Site { site: o.site }], type_args: [] })
+        blood.cfg.cfg_set_row(mut g.uses, o.site, blood.cfg.UseSite { place: np, how: blood.cfg.Use.View, op: read_id })
+        site_done[blood.Ordinal.index(o.site)] = true
     }
     for i in 0..nl {
         if !promote[i] { continue }
@@ -1630,7 +1731,20 @@ priv fn pat_view_apply(env: Env, mut g: blood.cfg.Cfg, mut types: blood.Types, s
                 let how = if make_read { blood.cfg.Use.Value } else { blood.cfg.Use.View }
                 let def_id: blood.cfg.OpId = blood.Ordinal.of(d.def_oi.to_u64())
                 let dst = ix.root(mut g, blood.cfg.Root.Local { local: lid }, view_ty[i])
-                if d.is_bind {
+                if d.is_bind && !make_read && d.hop is .Some(hop) && sc.temp_def[blood.Ordinal.index(hop)] is .Some(hop_oi) && g.ops.rows[hop_oi.to_u64()] is blood.cfg.Op.Read { site: hop_site, .. } {
+                    let hop_id: blood.cfg.OpId = blood.Ordinal.of(hop_oi.to_u64())
+                    blood.cfg.cfg_set_row(mut g.temps, hop, view_ty[i])
+                    blood.cfg.cfg_set_row(mut g.ops, hop_id, blood.cfg.Op.Intrinsic { dst: hop, row: blood.intrinsics.IntrinsicId.Lend, args: [blood.cfg.Arg.Site { site: hop_site }], type_args: [] })
+                    blood.cfg.cfg_set_row(mut g.uses, hop_site, blood.cfg.UseSite { place: np, how, op: hop_id })
+                    site_done[blood.Ordinal.index(hop_site)] = true
+                    let tv: blood.cfg.TempId = blood.push_id(mut g.temps, view_ty[i])
+                    let span: Option<u32> = if d.def_oi.to_u64() < g.spans.rows.len() { g.spans.rows[d.def_oi.to_u64()] } else { Option.None }
+                    let new_oi = blood.cfg.cfg_append_op(mut g, blood.cfg.Op.Read { dst: tv, site: d.site }, span)
+                    let from = ix.root(mut g, blood.cfg.Root.Temp { temp: hop }, view_ty[i])
+                    blood.cfg.cfg_set_row(mut g.uses, d.site, blood.cfg.UseSite { place: from, how: blood.cfg.Use.Value, op: new_oi })
+                    blood.cfg.cfg_set_row(mut g.ops, def_id, blood.cfg.Op.Fill { dst, src: tv })
+                    insert_before[d.def_oi.to_u64()] = .Some(new_oi)
+                } else if d.is_bind {
                     let tv: blood.cfg.TempId = blood.push_id(mut g.temps, view_ty[i])
                     let span: Option<u32> = if d.def_oi.to_u64() < g.spans.rows.len() { g.spans.rows[d.def_oi.to_u64()] } else { Option.None }
                     let new_op = if make_read { blood.cfg.Op.Read { dst: tv, site: d.site } }

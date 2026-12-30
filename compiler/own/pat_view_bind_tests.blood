@@ -563,7 +563,7 @@ test "pat view binds: wide and DAG enum payloads past 62 fields preserve inline-
     ])
     let tc_probe = compile_probe_closed("${PAT_VIEW_STD}${tail_cell}", ".f")?
     pv_chk(mut errs, "wide_tail_cell_move", tc_probe.verdict, "accepted")
-    assert !pv_has_variant_lend(tc_probe.cfg)
+    assert pv_has_variant_lend(tc_probe.cfg)
 
     let mix_fields = pv_repeat_fields(70, "CellW<str>")
     let mix_cell = pv_join_lines([
@@ -578,7 +578,7 @@ test "pat view binds: wide and DAG enum payloads past 62 fields preserve inline-
     ])
     let mc_probe = compile_probe_closed("${PAT_VIEW_STD}${mix_cell}", ".f")?
     pv_chk(mut errs, "wide_generic_mix_cell", mc_probe.verdict, "accepted")
-    assert !pv_has_variant_lend(mc_probe.cfg)
+    assert pv_has_variant_lend(mc_probe.cfg)
 
     if errs != 0 { fail PvMismatch { msg: "wide and DAG enum payloads" } }
 }
@@ -902,7 +902,7 @@ test "pat view binds: diamond DAGs, depth cap, mutual recursion, and owned gener
         "}",
     ]), ".f")?
     pv_chk(mut errs, "mutual_rec_cell", mutual_cell_probe.verdict, "accepted")
-    assert !pv_has_variant_lend(mutual_cell_probe.cfg)
+    assert pv_has_variant_lend(mutual_cell_probe.cfg)
 
     let cyclic_dag = pv_diamond_dag("CycD", 12, "CycRec")
     let cyclic_probe = pv_compile_group(pv_join_lines([
@@ -1192,4 +1192,44 @@ test "pat view binds: what a call shows of a payload can't be changed, moved or 
     ]
     for (label, src, want) in cases { pv_chk(mut errs, label, pv_closed("${pre}${src}")?, want) }
     if errs != 0u64 { fail PvMismatch { msg: "a payload that a call shows" } }
+}
+
+test "pat view binds: a payload with an inline cell is lent, never copied (#4407)" {
+    let errs = 0u64
+    let pre = "struct Hits { n: std.sync.Atom, name: str }\nstruct Desk { o: std.Option<std.sync.Atom>, k: u64 }\nenum Kind { One { h: Hits }, Two { x: u64, h: Hits }, Deep { o: std.Option<std.sync.Atom> }, Bare }\nfn hits(h: Hits) -> u64 { read_atom(h.n) }\nfn eat(move a: std.sync.Atom) -> u64 { 0u64 }\nfn spoil(mut a: std.sync.Atom) -> u64 { 0u64 }\nfn made() -> std.Option<std.sync.Atom> { std.Option.None }\n"
+    let cases: Vec<(str, str, str)> = [
+        ("match", "fn f(o: std.Option<std.sync.Atom>) -> u64 { match o { std.Option.Some { value: a } => read_atom(a), std.Option.None => 0u64 } }", "accepted")
+        ("match_view", "fn f(o: view std.Option<std.sync.Atom>) -> u64 { match o { std.Option.Some { value: a } => read_atom(a), std.Option.None => 0u64 } }", "accepted")
+        ("match_mut", "fn f(mut o: std.Option<std.sync.Atom>) -> u64 { match o { std.Option.Some { value: a } => read_atom(a), std.Option.None => 0u64 } }", "accepted")
+        ("is", "fn f(d: Desk) -> u64 { if d.o is std.Option.Some { value: a } { read_atom(a) } else { d.k } }", "accepted")
+        ("is_and", "fn f(d: Desk) -> u64 { if d.k > 0u64 && d.o is std.Option.Some { value: a } && read_atom(a) > 1u64 { read_atom(a) } else { d.k } }", "accepted")
+        ("let_else", "fn f(d: Desk) -> u64 { let std.Option.Some { value: a } = d.o else { return 0u64 }; read_atom(a) }", "accepted")
+        ("field", "fn f(o: std.Option<Hits>) -> u64 { match o { std.Option.Some { value: h } => read_atom(h.n), std.Option.None => 0u64 } }", "accepted")
+        ("variants", "fn f(k: Kind) -> u64 { match k { Kind.One { h } => hits(h), Kind.Two { x, h } => x + hits(h), Kind.Deep { o: std.Option.Some { value: a } } => read_atom(a), _ => 0u64 } }", "accepted")
+        ("two", "fn f(k: Kind) -> u64 { match k { Kind.One { h } => hits(h), Kind.Two { x, h } => x + hits(h), _ => 0u64 } }", "accepted")
+        ("nested", "fn f(k: Kind) -> u64 { match k { Kind.Deep { o: std.Option.Some { value: a } } => read_atom(a), _ => 0u64 } }", "accepted")
+        ("guard_nested", "fn f(k: Kind, b: bool) -> u64 { match k { Kind.Bare if b => 1u64, Kind.Deep { o: std.Option.Some { value: a } } => read_atom(a), _ => 0u64 } }", "accepted")
+        ("guard_twice", "fn f(k: Kind, b: bool) -> u64 { match k { Kind.One { h } if b => hits(h), Kind.Deep { o: std.Option.Some { value: a } } if read_atom(a) > 3u64 => 1u64, Kind.One { h } => hits(h) + 1u64, Kind.Deep { o: std.Option.Some { value: a } } => read_atom(a), _ => 0u64 } }", "accepted")
+        ("guard_moves", "fn f(k: Kind, b: bool) -> u64 { match k { Kind.Bare if b => 1u64, Kind.Deep { o: std.Option.Some { value: a } } => eat(move a), _ => 0u64 } }", "not_copyable")
+        ("nested_view", "fn f(k: view Kind) -> u64 { match k { Kind.Deep { o: std.Option.Some { value: a } } => read_atom(a), _ => 0u64 } }", "accepted")
+        ("nested_tag", "fn f(k: Kind) -> u64 { match k { Kind.Deep { o: std.Option.Some { value: _ } } => 1u64, _ => 0u64 } }", "accepted")
+        ("twice", "fn f() -> u64 { let o = made(); let n = match o { std.Option.Some { value: a } => read_atom(a), std.Option.None => 0u64 }; match o { std.Option.Some { value: a } => read_atom(a) + n, std.Option.None => n } }", "accepted")
+        ("owned_moved_out", "fn f(move o: std.Option<std.sync.Atom>) -> u64 { match o { std.Option.Some { value: a } => eat(move a), std.Option.None => 0u64 } }", "accepted")
+        ("or", "fn f(k: Kind) -> u64 { match k { Kind.One { h } | Kind.Two { h, .. } => hits(h), _ => 0u64 } }", "accepted")
+        ("guard", "fn f(k: Kind) -> u64 { match k { Kind.Two { x, h } if hits(h) > 1u64 => x, Kind.Two { h, .. } => hits(h), _ => 0u64 } }", "accepted")
+        ("tuple", "fn f(a: std.Option<std.sync.Atom>, b: std.Option<std.sync.Atom>) -> u64 { match (a, b) { (std.Option.Some { value: x }, std.Option.Some { value: y }) => read_atom(x) + read_atom(y), _ => 0u64 } }", "accepted")
+        ("local", "fn f() -> u64 { let o = made(); if o is std.Option.Some { value: a } { read_atom(a) } else { 0u64 } }", "accepted")
+        ("shown", "fn f(o: std.Option<std.sync.Atom>) -> std.Option<view std.sync.Atom> from { o } { match o { std.Option.Some { value: a } => std.Option.Some { value: a }, std.Option.None => std.Option.None } }", "accepted")
+        ("generic_wrapper", "struct Of<T> { o: std.Option<std.sync.AtomG<T>> }\nfn f(d: Of<u64>) -> u64 { match d.o { std.Option.Some { value: a } => read_atomg(a), std.Option.None => 0u64 } }", "accepted")
+        ("changed_after", "fn f(mut o: std.Option<std.sync.Atom>) -> u64 { let n = match o { std.Option.Some { value: a } => read_atom(a), std.Option.None => 0u64 }; o = std.Option.None; n }", "accepted")
+        ("changed_while_lent", "fn f(mut o: std.Option<std.sync.Atom>) -> u64 { match o { std.Option.Some { value: a } => { o = std.Option.None; read_atom(a) }, std.Option.None => 0u64 } }", "live_view")
+        ("copied_out", "fn f(o: std.Option<std.sync.Atom>) -> std.Option<std.sync.Atom> { match o { std.Option.Some { value: a } => std.Option.Some { value: a }, std.Option.None => std.Option.None } }", "not_copyable")
+        ("copied_to_a_let", "fn f(o: std.Option<std.sync.Atom>) -> u64 { match o { std.Option.Some { value: a } => { let b: std.sync.Atom = a; read_atom(b) }, std.Option.None => 0u64 } }", "not_copyable")
+        ("cloned", "fn f(o: std.Option<std.sync.Atom>) -> u64 { match o { std.Option.Some { value: a } => { let b: std.sync.Atom = a.clone(); read_atom(b) }, std.Option.None => 0u64 } }", "not_copyable")
+        ("moved_out", "fn f(o: std.Option<std.sync.Atom>) -> u64 { match o { std.Option.Some { value: a } => eat(move a), std.Option.None => 0u64 } }", "not_copyable")
+        ("made_mut", "fn f(o: std.Option<std.sync.Atom>) -> u64 { match o { std.Option.Some { value: a } => spoil(mut a), std.Option.None => 0u64 } }", "check:cannot_mutate_immutable_borrow")
+        ("outlives", "fn f(d: Desk) -> std.Option<view std.sync.Atom> from { d } { let o = made(); match o { std.Option.Some { value: a } => std.Option.Some { value: a }, std.Option.None => std.Option.None } }", "view_escapes")
+    ]
+    for (label, src, want) in cases { pv_chk(mut errs, label, pv_or_reject("${pre}${src}", ".f"), want) }
+    if errs != 0u64 { fail PvMismatch { msg: "a payload with an inline cell" } }
 }

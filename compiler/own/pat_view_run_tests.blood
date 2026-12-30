@@ -59,3 +59,50 @@ test "small payloads, short texts, nested ones and generic ones too" {
     let n = 0u64; for k in 0u64..200u64 { n += pr_all(k) }
     assert n == 200
 }
+
+priv struct PrHits { n: std.sync.Atomic<u64>, name: str }
+priv struct PrDesk { hits: Option<PrHits>, room: Option<std.sync.Mutex<u64>> }
+priv enum PrCells { Bare, One(PrHits), Two { k: u64, h: PrHits }, Deep { o: Option<Option<std.sync.Atomic<u64>>> } }
+
+priv fn pr_hits(k: u64) -> PrHits { PrHits { n: std.sync.Atomic.new<u64>(k), name: "hits$k" } }
+priv fn pr_hit(d: PrDesk) -> bool { if d.hits is .Some(h) { let _ = h.n.fetch_add(1, .AcqRel); true } else { false } }
+priv fn pr_count(d: view PrDesk) -> u64 { match d.hits { .Some(h) => h.n.load(.Acquire), .None => 0 } }
+priv fn pr_enter(d: PrDesk) -> u64 { let .Some(m) = d.room else { return 0 }; m.with { mut n => n += 3; n } }
+priv fn pr_shown(d: PrDesk) -> Option<view PrHits> from { d } { match d.hits { .Some(h) => .Some(h), .None => .None } }
+priv fn pr_cell(a: std.sync.Atomic<u64>) -> u64 { a.fetch_add(1, .AcqRel) }
+priv fn pr_cells(c: PrCells) -> u64 {
+    match c {
+        .One(h) => h.n.fetch_add(1, .AcqRel)
+        .Two { k, h } if k > 100 => k + h.name.len()
+        .Two { k, h } => k + h.n.fetch_add(1, .AcqRel)
+        .Deep { o: .Some(.Some(a)) } => pr_cell(a)
+        .Deep { o: .Some(.None) } => 1000
+        .Deep { .. } => 2000
+        .Bare => 3000
+    }
+}
+priv fn pr_taken(move o: Option<PrHits>) -> PrHits { match o { .Some(h) => h, .None => pr_hits(0) } }
+
+test "an Atomic or a Mutex in an enum is the one that's matched, never a copy" {
+    let d = PrDesk { hits: .Some(pr_hits(5)), room: .Some(std.sync.Mutex.new<u64>(1)) }
+    assert pr_hit(d) && pr_hit(d)
+    if pr_shown(d) is .Some(h) { let _ = h.n.fetch_add(1, .AcqRel); assert h.name == "hits5" }
+    assert pr_count(d) == 8
+    assert pr_enter(d) == 4 && pr_enter(d) == 7
+    d.hits = .None
+    assert !pr_hit(d) && pr_count(d) == 0
+    let PrDesk { hits: _, room } = move d
+    if move room is .Some(m) { assert std.sync.Mutex.into_inner(move m) == 7 }
+}
+test "so is one deeper down, behind a guard, and in what's kept or moved" {
+    let one: PrCells = .One(pr_hits(1)); let two: PrCells = .Two { k: 10, h: pr_hits(2) }
+    let far: PrCells = .Two { k: 200, h: pr_hits(2) }; let deep: PrCells = .Deep { o: .Some(.Some(std.sync.Atomic.new<u64>(7))) }
+    for i in 0u64..5u64 {
+        assert pr_cells(one) == 1 + i && pr_cells(two) == 12 + i && pr_cells(far) == 205 && pr_cells(deep) == 7 + i
+    }
+    assert pr_cells(.Deep { o: .Some(.None) }) == 1000 && pr_cells(.Deep { o: .None }) == 2000 && pr_cells(.Bare) == 3000
+    let o: Option<PrHits> = .Some(pr_hits(3))
+    for i in 0u64..3u64 { if o is .Some(h) { assert h.n.fetch_add(1, .AcqRel) == 3 + i } }
+    let h = pr_taken(move o)
+    assert h.n.load(.Acquire) == 6 && h.name == "hits3"
+}
