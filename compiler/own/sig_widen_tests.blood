@@ -774,9 +774,9 @@ test "flow_store_backing_at: folded handles and ScopeFrames across duplicate Ele
     let absrc = "${SW_SEED_FN}struct Box<T> { a: std.Vec<T> }\nstruct A { b: std.Vec<Box<A>>, out: [view str] }\nfn stash_b_stub(mut x: Box<A>, src: view str) {}\nfn write_a(mut x: A, src: view str) { if x.out.len > 0u64 { x.out[0u64] = src } }\nfn stash_a(mut x: A, src: view str) { if std.Vec.len<Box<A>>(x.b) > 0u64 { stash_b_stub(mut x.b.items[0u64], src) } }\nfn stash_b(mut x: Box<A>, src: view str) { if std.Vec.len<A>(x.a) > 0u64 { write_a(mut x.a.items[0u64], src)\n stash_a(mut x.a.items[0u64], src) } }\nfn leak_a() -> std.Vec<view str> { ${s_out} let tmp = std.text.concat(\"a\", \"b\")\n let leaf = A { b: std.Vec.new<Box<A>>(), out: sl }\n let mid = Box<A> { a: std.Vec.new<A>() }\n std.Vec.push<A>(mut mid.a, move leaf)\n ${s_b1} let root = A { b: std.Vec.new<Box<A>>(), out: e1 }\n std.Vec.push<Box<A>>(mut root.b, move mid)\n stash_a(mut root, tmp)\n out }\nfn ok_a(src: view str) -> std.Vec<view str> { ${s_out} let leaf = A { b: std.Vec.new<Box<A>>(), out: sl }\n let mid = Box<A> { a: std.Vec.new<A>() }\n std.Vec.push<A>(mut mid.a, move leaf)\n ${s_b1} let root = A { b: std.Vec.new<Box<A>>(), out: e1 }\n std.Vec.push<Box<A>>(mut root.b, move mid)\n stash_a(mut root, src)\n out }\n"
     let (abv, absigs) = sw_mutual_pair(absrc, ".stash_a", ".stash_b")?
     assert abv == "accepted"
-    // `x.b[].a[].out` stands for `out` at every depth, so the row names it instead of ending in the
-    // `Deref` of a truncated path.
-    let into_out: Vec<blood.PathStep> = [sw_f(0), sw_f(0), sw_e(), sw_f(0), sw_f(0), sw_e(), sw_f(1)]
+    // `x.b[].a.out` stands for `out` at every depth (a path names only its first element), so the row
+    // names it instead of ending in the `Deref` of a truncated path.
+    let into_out: Vec<blood.PathStep> = [sw_f(0), sw_f(0), sw_e(), sw_f(0), sw_f(0), sw_f(1)]
     assert absigs[0].escapes.any(|r| r.into_param == 0 && r.into_steps == into_out)
     assert !absigs[0].escapes.any(|r| r.into_steps.len() > into_out.len() + 1)
     assert sw_check_with_sig(absrc, absigs[0].clone(), ".leak_a")? == "view_escapes"

@@ -58,7 +58,7 @@ priv fn assert_static_store(rows: [(str, str)], want: str) needs { std.os.Libc, 
     }
 }
 
-test "a literal or a constant that a closure stores is read-only for its maker" {
+test "a closure can't store a literal or a constant in what its maker lends it" {
     provide { std.os.Libc } {
         assert_static_store([
             ("", "run(|| { h.xs = b\"abc\" }); h.xs[0] = 1"),
@@ -70,12 +70,12 @@ test "a literal or a constant that a closure stores is read-only for its maker" 
             ("", "run(|| { if h.xs[0] > 2 { h.xs = FEW } }); touch(mut h)"),
             ("fn inner(mut h: H) { run(|| { h.xs = FEW }) }", "inner(mut h); h.xs[0] = 1"),
             ("fn two(mut p: Two) { run(|| { p.a.xs = FEW }) }", "let p = Two { a: H { xs: h.xs }, b: H { xs: b\"\" } }; two(mut p); p.a.xs[0] = 1"),
-        ], "check_rej:cannot_mutate_immutable_borrow")?
-        assert_static_store([
             ("", "run(|| { h.xs = FEW })"),
+            ("", "let p = Two { a: H { xs: h.xs }, b: H { xs: b\"\" } }; run(|| { p.b.xs = FEW }); p.a.xs[0] = 1"),
+        ], "check_rej:view_escapes")?
+        assert_static_store([
             ("", "run(|| { h.xs = b\"\" }); h.xs[0] = 1"),
             ("", "run(|| { h.xs[0] = h.xs[0] + 1 }); h.xs[1] = 5"),
-            ("", "let p = Two { a: H { xs: h.xs }, b: H { xs: b\"\" } }; run(|| { p.b.xs = FEW }); p.a.xs[0] = 1"),
             ("", "let n: u8 = 0; run(|| { let t: [u8] = FEW; n = t[1] }); h.xs[0] = n"),
             ("", "let s: view str = \"a\"; run(|| { s = \"b\" }); let _ = s; h.xs[0] = 1"),
         ], "ok")?

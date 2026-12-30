@@ -992,16 +992,16 @@ priv fn pt_slice_gate(src: str, want: str) -> (str, u64, u64, bool) fails { std.
 
 test "own plan gate: inline slice indexing borrows across call args, match, is, closures, and mut containers" {
     let borrowed = [
-        ("fn f0m(mut out: str, mut m: SlMapM, idx: u64, want: u64) -> u64 { sl_take_3(mut out, sl_vals_m(m)[idx].plan.offsets, want) }", ".f0m", 1u64),
-        ("fn f0i(mut out: str, m: SlMapM, idx: u64, want: u64) -> u64 { sl_take_3(mut out, sl_vals_m(m)[idx].plan.offsets, want) }", ".f0i", 1u64),
+        ("fn f0m(mut out: str, mut m: SlMapM, idx: u64, want: u64) -> u64 { sl_take_3(mut out, sl_vals_m(m)[idx].plan.offsets, want) }", ".f0m", 0u64),
+        ("fn f0i(mut out: str, m: SlMapM, idx: u64, want: u64) -> u64 { sl_take_3(mut out, sl_vals_m(m)[idx].plan.offsets, want) }", ".f0i", 0u64),
         ("fn f1(m: SlMap, idx: u64) -> u64 { match sl_vals(m)[idx].val { SlVal.List { items } => items.len, _ => 0u64 } }", ".f1", 1u64),
         ("fn f1m(mut m: SlMap, idx: u64) -> u64 { let n = match sl_vals(m)[idx].val { SlVal.List { items } => items.len, _ => { sl_touch_m(mut m); 0u64 } }; sl_touch_m(mut m); n }", ".f1m", 1u64),
         ("fn f1w(m: SlMap, idx: u64) -> u64 { match sl_vals(m)[idx].val { _ => 1u64 } }", ".f1w", 1u64),
         ("fn f2(m: SlMap, idx: u64) -> bool { sl_vals(m)[idx].val is SlVal.List }", ".f2", 1u64),
         ("fn f2m(mut m: SlMap, idx: u64) -> u64 { if sl_vals(m)[idx].val is SlVal.List { sl_touch_m(mut m); 1u64 } else { 0u64 } }", ".f2m", 1u64),
         ("fn f2l(m: SlMap, idx: u64) -> u64 { if sl_vals(m)[idx].val is SlVal.List { items } { items.len } else { 0u64 } }", ".f2l", 1u64),
-        ("fn f3(m: SlMap, idx: u64) -> u64 { sl_hof(sl_vals(m)[idx].val, |v: SlVal| -> u64 { match v { SlVal.List { items } => items.len, _ => 0u64 } }) }", ".f3", 1u64),
-        ("fn f4(mut s: SlServer, db_idx: u64, idx: u64) -> u64 { let n = sl_take_e2(sl_vals(s.dbs[db_idx].entries)[idx], 1u64); sl_touch_s(mut s); n }", ".f4", 1u64),
+        ("fn f3(m: SlMap, idx: u64) -> u64 { sl_hof(sl_vals(m)[idx].val, |v: SlVal| -> u64 { match v { SlVal.List { items } => items.len, _ => 0u64 } }) }", ".f3", 0u64),
+        ("fn f4(mut s: SlServer, db_idx: u64, idx: u64) -> u64 { let n = sl_take_e2(sl_vals(s.dbs[db_idx].entries)[idx], 1u64); sl_touch_s(mut s); n }", ".f4", 0u64),
         ("fn f4m(mut s: SlServer, db_idx: u64, idx: u64) -> u64 { match sl_vals(s.dbs[db_idx].entries)[idx].val { SlVal.List { items } => { s.count = 1u64; items.len }, _ => { sl_touch_s(mut s); 0u64 } } }", ".f4m", 1u64),
         ("fn f4i(mut s: SlServer, db_idx: u64, idx: u64) -> bool { sl_vals(s.dbs[db_idx].entries)[idx].val is SlVal.List }", ".f4i", 1u64),
         ("fn li(m: SlMap, idx: u64) -> u64 { let e = sl_vals(m)[idx]; e.key.len }", ".li", 1u64),
@@ -1038,16 +1038,15 @@ test "own plan gate: inline slice indexing stays sound on omitted loans, mut sli
         let (diag, copies, reads, closed) = pt_slice_gate(src, want)?
         assert diag == "ok" && copies == 1 && reads == 0 && closed
     }
-    // Unused non-last call arg reservations are dead at their def, so even slices outside `lent`
-    // (such as `sl_first` with an omitted `mut y`, `sl_vals_mut`, or a `bool`-tainted map) borrow
-    // the reservation read when no mutation occurs while the slice itself is still live.
+    // A non-last call arg is passed where it lies without a read that nothing uses, also of slices outside
+    // `lent` (such as `sl_first` with an omitted `mut y`, `sl_vals_mut`, or a `bool`-tainted map).
     for (src, want) in [
         ("fn nfu(mut out: str, x: SlMap, mut y: SlMap, idx: u64) -> u64 { let n = sl_take_3(mut out, sl_first(x, y)[idx].key, 0u64); y.growth = 1u64; n }", ".nfu"),
         ("fn nvu(mut out: str, mut m: SlMap, idx: u64, want: u64) -> u64 { sl_take_3(mut out, sl_vals_mut(mut m)[idx].key, want) }", ".nvu"),
         ("fn nbu(mut out: str, mut o: SlFlag, mut m: SlFlagMap, idx: u64) -> u64 { let v: view SlFlag = o; m.vals[0u64].flag = v.flag; let n = sl_take_3(mut out, sl_fs_view(m)[idx].items, 0u64); o.flag = true; n }", ".nbu"),
     ] {
         let (du, cu, ru, clu) = pt_slice_gate(src, want)?
-        assert du == "ok" && cu == 0 && ru == 1 && clu
+        assert du == "ok" && cu == 0 && ru == 0 && clu
     }
     // Live-borrow mutation, aliasing call args, sibling writes, and escaping returns stay rejected.
     let rejected = [
@@ -1122,11 +1121,11 @@ test "own plan gate: non-standing slice elements stay copied across loan-propaga
         assert pt_slice_reads_all_owned(src, want)?
     }
     // Inline last-arg passes the staged plain slice element directly `ByPlace` (no staging read,
-    // no copy), and inline non-last-arg borrows only its dead reservation read; both verify cleanly.
+    // no copy), and so does an inline non-last arg; both verify cleanly.
     let (di, ci, ri, cli) = pt_slice_gate("fn inl(mut m: SlMap, mut h: SlHolder, idx: u64) -> u64 { sl_touch_h(mut h, sl_vals(m)[idx]); m.growth = 1u64; h.v.key.len }", ".inl")?
     assert di == "ok" && ci == 0 && ri == 0 && cli
     let (df, cf, rf, clf) = pt_slice_gate("fn inlf(mut m: SlMap, mut h: SlHolder, idx: u64) -> u64 { sl_touch_h_last(sl_vals(m)[idx], mut h); m.growth = 1u64; h.v.key.len }", ".inlf")?
-    assert df == "ok" && cf == 0 && rf == 1 && clf
+    assert df == "ok" && cf == 0 && rf == 0 && clf
     // Non-borrow-bearing `mut` targets, standing `view` params, scalar `u64` projections, and
     // unrelated `mut` holder calls in the same body still borrow with zero copies.
     let borrowed = [
@@ -1140,9 +1139,9 @@ test "own plan gate: non-standing slice elements stay copied across loan-propaga
         let (diag, copies, reads, closed) = pt_slice_gate(src, want)?
         assert diag == "ok" && copies == 0 && reads == 1 && closed
     }
-    // A non-last call-arg slice read in the same body as an escaping `let e` still borrows.
+    // A non-last call arg in the same body as an escaping `let e` is still passed where it lies.
     let (db, cb, rb, clb) = pt_slice_gate("fn both(mut m: SlMap, mut h: SlHolder, idx: u64) -> u64 { let n = sl_take_e2(sl_vals(m)[idx], 1u64); let e = sl_vals(m)[idx]; sl_touch_h(mut h, e); m.growth = 1u64; n + h.v.key.len }", ".both")?
-    assert db == "ok" && cb == 1 && rb == 1 && clb
+    assert db == "ok" && cb == 1 && rb == 0 && clb
 }
 
 @budget(max_heap_allocs: 0)

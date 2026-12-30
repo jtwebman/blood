@@ -159,15 +159,16 @@ test "a type walk that cannot answer fails closed: linear, a reference and text"
     let own = type_own_table(ctx, mut memo)
     assert own[0].linear && own[0].holds_ref && own[0].has_str && own[0].has_param && own[0].owns_non_text && own[0].owns_elements && !own[0].implicit_copy && own[0].kind_refused is Option.Some && !own[0].copyable
     assert !own[1].linear && !own[1].holds_ref && !own[1].has_str && own[1].implicit_copy && !own[1].affine_bits()
-    // Out of depth: seventy one-tuples around a bool. The outer ones are past the cap; the inner
+    // Out of depth: six one-tuples more than may nest, around a bool. The outer ones are past the cap; the inner
     // ones are read to the end.
     let nodes: Vec<blood.TyNode> = []
-    for i in 0..70 { nodes.push(blood.TyNode.Tuple { items: [blood.Ordinal.of(i + 1)] }) }
+    let count = MAX_TYPE_DEPTH.to_u64() + 6
+    for i in 0..count { nodes.push(blood.TyNode.Tuple { items: [blood.Ordinal.of(i + 1)] }) }
     nodes.push(blood.TyNode.Bool)
     let deep_memo = type_memo_new()
     let deep = type_own_table(type_ctx_new(blood.zero_hash(), blood.Types { nodes }, env, []), mut deep_memo)
     assert deep[0].linear && deep[0].holds_ref && deep[0].has_str && deep[0].has_param && deep[0].owns_non_text && deep[0].owns_elements && !deep[0].implicit_copy && deep[0].kind_refused is Option.Some(blood.Feature.Budget)
-    assert !deep[69].linear && !deep[69].holds_ref && !deep[69].has_str && deep[69].kind_refused is Option.None
+    assert !deep[count - 1].linear && !deep[count - 1].holds_ref && !deep[count - 1].has_str && deep[count - 1].kind_refused is Option.None
 }
 
 test "Strict: affine bit-structs are tracked as affine_bits leaves" {
