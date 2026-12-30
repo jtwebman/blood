@@ -539,6 +539,55 @@ priv fn sht_forged_outcome(app_data: bool, early: bool) -> Error needs { std.tes
     }
 }
 
+/// What a server that waits for the client's Finished makes of these records, and whether it answers. With
+/// `sealed`, one protected record with a part of the Finished comes before them.
+priv fn sht_flight_reply(records: [u8], sealed: bool) -> (Error, bool) fails { Error, ServerConfigError } {
+    let held: (ServerHandshake, std.bytes.Bytes) = sht_waiting()?
+    let (waiting, _sent) = held
+    let ServerHandshake { state } = waiting
+    match state {
+        ServerHandshakeState.WaitClientFinished { flight } => {
+            let payload: Vec<u8> = sht_client_finished(flight)
+            let rx = std.bytes.Bytes.new()
+            let hs: ServerHandshake = sht_seal_client(move flight, payload.view_of()[0..8], 0, mut rx)
+            if !sealed { rx.clear() }
+            rx.push_bytes(records)
+            let tx = std.bytes.Bytes.new()
+            let outcome: Error = try {
+                match hs.step(mut rx, mut tx)? {
+                    ServerProgress.NeedMore { hs } => Error.Truncated { at: hs.abort() }
+                    ServerProgress.Established { session, .. } => {
+                        session.abort()
+                        Error.Truncated { at: Phase.Connected }
+                    }
+                }
+            } catch {
+                err => err
+            }
+            (outcome, tx.len() > 0)
+        }
+        ServerHandshakeState.WaitClientHello { hello } => {
+            srv_end_hello(move hello)
+            fail Error.Truncated { at: Phase.ClientHello }
+        }
+    }
+}
+
+test "a client that refuses the server's flight may say so in the clear" {
+    let refused: (Error, bool) = (Error.Alert { code: 48, at: Phase.Finished }, false)
+    // As OpenSSL 3.5 sends it, alone and behind the change_cipher_spec of middlebox compatibility.
+    assert sht_flight_reply([21, 3, 3, 0, 2, 2, 48], false)? == refused
+    assert sht_flight_reply([20, 3, 3, 0, 1, 1, 21, 3, 3, 0, 2, 2, 48], false)? == refused
+    assert sht_flight_reply([21, 3, 3, 0, 2], false)? == (Error.Truncated { at: Phase.Finished }, false)
+}
+
+test "an alert in the clear is refused once the client has its keys, and when it's malformed" {
+    assert sht_flight_reply([21, 3, 3, 0, 2, 2, 48], true)? == (Error.Protocol { rule: Rule.BadRecord, at: Phase.Finished }, true)
+    assert sht_flight_reply([21, 3, 3, 0, 1, 2], false)? == (Error.Protocol { rule: Rule.Decode, at: Phase.Finished }, true)
+    assert sht_flight_reply([21, 3, 3, 0, 4, 2, 48, 2, 48], false)? == (Error.Protocol { rule: Rule.Decode, at: Phase.Finished }, true)
+    assert sht_flight_reply([21, 3, 3, 0, 2, 3, 48], false)? == (Error.Protocol { rule: Rule.IllegalParameter, at: Phase.Finished }, true)
+}
+
 test "sealed application data is not skipped as rejected early data" {
     let error: Error = sht_forged_outcome(true, true)?
     assert error == Error.Protocol { rule: Rule.UnexpectedMessage, at: Phase.Finished }
