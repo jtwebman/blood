@@ -264,7 +264,65 @@ pub fn v_intrinsic(env: Env, mut s: State, op: str, args: Vec<CArg>, type_args: 
         return v_intrinsic_emit(mut s, row, pending, type_args, ty, origin)?
     }
     v_check_intrinsic_view(env, mut s, row, args, ty)?
+    if v_viewed_cell(env, mut s, row, args)? is .Some(cell) {
+        return v_atomic_view(env, mut s, row, cell, args, type_args, ty, origin)?
+    }
     v_intrinsic_args(env, mut s, row, args, type_args, ty, origin)?
+}
+
+/// The cell an atomic operation is about to use, as a view, when it's reached through one
+/// (`c.db.open` where `db` is a `view Db`). None when the operation can name the cell's own place.
+priv fn v_viewed_cell(env: Env, mut s: State, row: blood.intrinsics.IntrinsicId, args: Vec<CArg>) -> Option<u32> fails { blood.Unsupported } {
+    let types = blood.intrinsics.row_at(row).types
+    if args.len() == 0 || !(args[0].access is .View) || types.len() == 0 || !(types[0] is .Cell) { return .None }
+    let k = args[0].value
+    if v_indexed_cell(env, s, row, k) { return .None }
+    let through = loop (cur: u32 = k, steps: u64 = 0) {
+        if steps >= s.vals.len() || cur.to_u64() >= s.vals.len() { break false }
+        if v_view_elem(s, v_ty(s, cur)) is .Some { break true }
+        match s.vals[cur.to_u64()].shape {
+            .Place { path, .. } => break v_path_views(s, path)
+            .Project { base, path } => {
+                if v_path_views(s, path) { break true }
+                continue(base, steps + 1)
+            }
+            .Use { place, access: .View, copy: false } => continue(place, steps + 1)
+            .Get => match v_lent_get(s, cur) {
+                .Some(get) => continue(get.place, steps + 1)
+                .None => break false
+            }
+            _ => break false
+        }
+    }
+    if !through { return .None }
+    let view_ty = ty(mut s, blood.TyNode.View { elem: v_ty(s, k) }, site(v_origin(s, k)))?
+    .Some(v_new(mut s, .Project { base: k, path: [] }, view_ty, v_origin(s, k)))
+}
+
+/// An atomic operation on the cell that the view `cell` shows. The operation has to name a place,
+/// so the view is held in a local and stepped through. Its loan lasts until the operation has run.
+priv fn v_atomic_view(env: Env, mut s: State, row: blood.intrinsics.IntrinsicId, cell: u32, args: Vec<CArg>, type_args: Vec<blood.TyId>, ty: blood.TyId, origin: std.meta.Expr) -> u32 fails { blood.Unsupported } {
+    let first = v_first(s, args)
+    let passed: Vec<CArg> = Vec.with_capacity(args.len())
+    for i in 0..args.len() {
+        let a = args[i]
+        if i == 0 {
+            a.value = cell
+            a.access = .Move
+        } else {
+            a.access = v_intrinsic_access(env, s, a.value, v_held_by(row, i), false)
+        }
+        passed.push(a)
+    }
+    let .Some(pending) = v_operands(env, mut s, passed, .Hold, first)? else { return v_dead(mut s, ty, origin) }
+    let VArg.Temp { temp } = pending[0] else { fail v_bad(s, cell) }
+    v_at(mut s, origin.id.to_u32())
+    let held = new_view_local(mut s, s.b.g.temp_ty(temp))
+    let place = s.b.local(blood.Ordinal.of(held.to_u64()))?
+    let _ = s.b.emit(blood.cfg.Op.Fill { dst: place, src: temp })?
+    while v_view_elem(s, s.b.g.place_view(place).ty) is .Some(elem) { place = s.b.step(place, blood.cfg.Step.Deref, elem) }
+    pending[0] = VArg.Place { place, how: blood.cfg.Use.View }
+    v_intrinsic_emit(mut s, row, pending, type_args, ty, origin)?
 }
 
 /// Atomic operations need the address of the cell, here one in an indexed element or in a field

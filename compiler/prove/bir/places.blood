@@ -259,7 +259,8 @@ priv fn atom_tid_sentinel(m: compiler.BirModule, abi: compiler.AbiMemo, f: compi
 
 /// Whether an atomic target can carry the op's `width`. A place is the `AtomWidth`-matching
 /// scalar/bool it names, a one-field cell over one, or the `blood_tls_tid` sentinel a `U64` load
-/// reads; a write never goes through a `view`; an `Addr` is the `u64` the emitter ptrtoints.
+/// reads; a write goes through a `view` only into an `@interior_mut` cell; an `Addr` is the `u64`
+/// the emitter ptrtoints.
 priv fn ty_is_interior_mut_cell(m: compiler.BirModule, abi: compiler.AbiMemo, ty: u32) -> bool {
     if ty.to_u64() >= m.types.len() { return false }
     match m.types[ty.to_u64()] {
@@ -300,7 +301,9 @@ priv fn place_in_interior_mut(m: compiler.BirModule, abi: compiler.AbiMemo, f: c
                 ty = elem_ty
             }
             compiler.BirProj.Deref { elem_ty, mutable } => {
-                if !mutable || ty.to_u64() >= m.types.len() || !(m.types[ty.to_u64()] is compiler.BirTypeNode.Mut) { return false }
+                if ty.to_u64() >= m.types.len() { return false }
+                let held = if mutable { m.types[ty.to_u64()] is compiler.BirTypeNode.Mut } else { m.types[ty.to_u64()] is compiler.BirTypeNode.View }
+                if !held { return false }
                 in_im = false
                 ty = elem_ty
             }
@@ -314,8 +317,8 @@ priv fn atom_target_holds(m: compiler.BirModule, f: compiler.BirFunction, regs: 
     match target {
         compiler.AtomTarget.Place { place } => {
             if writes {
-                req_rule(!place_writes_view(m, f, place), compiler.VerifyRule.WriteBase)?
-                if place.root.to_u64() < f.slots.len() && f.slots[place.root.to_u64()].kind is compiler.BirSlotKind.ParamBorrow {
+                let borrowed = place.root.to_u64() < f.slots.len() && f.slots[place.root.to_u64()].kind is compiler.BirSlotKind.ParamBorrow
+                if borrowed || place_writes_view(m, f, place) {
                     req_rule(place_in_interior_mut(m, abi, f, place), compiler.VerifyRule.WriteBase)?
                 }
             }
