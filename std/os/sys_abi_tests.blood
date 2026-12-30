@@ -64,6 +64,11 @@ pub fn std.os.sys_abi_tests.push_win_net_rows(mut s: str) {
     let so_reuseaddr: i32 = if std.os.target_os() == 2u8 { std.os.SO_REUSEADDR } else { wn.so_reuseaddr }
     let so_broadcast: i32 = if std.os.target_os() == 2u8 { std.os.SO_BROADCAST } else { wn.so_broadcast }
     let so_error: i32 = if std.os.target_os() == 2u8 { std.os.SO_ERROR } else { wn.so_error }
+    let so_keepalive: i32 = if std.os.target_os() == 2u8 { std.os.SO_KEEPALIVE } else { wn.so_keepalive }
+    let tcp_keepidle: i32 = if std.os.target_os() == 2u8 { std.os.TCP_KEEPIDLE } else { wn.tcp_keepidle }
+    let tcp_keepintvl: i32 = if std.os.target_os() == 2u8 { std.os.TCP_KEEPINTVL } else { wn.tcp_keepintvl }
+    let tcp_keepcnt: i32 = if std.os.target_os() == 2u8 { std.os.TCP_KEEPCNT } else { wn.tcp_keepcnt }
+    let tcp_user_timeout: i32 = if std.os.target_os() == 2u8 { std.os.TCP_USER_TIMEOUT } else { wn.tcp_user_timeout }
     let so_sndbuf: i32 = if std.os.target_os() == 2u8 { std.os.SO_SNDBUF } else { wn.so_sndbuf }
     let so_rcvbuf: i32 = if std.os.target_os() == 2u8 { std.os.SO_RCVBUF } else { wn.so_rcvbuf }
     let fionread: u64 = if std.os.target_os() == 2u8 { std.os.FIONREAD } else { wn.fionread }
@@ -82,6 +87,12 @@ pub fn std.os.sys_abi_tests.push_win_net_rows(mut s: str) {
     std.os.sys_abi_tests.row(mut s, "TCP_NODELAY", std.os.TCP_NODELAY.to_i64())
     std.os.sys_abi_tests.row(mut s, "SO_SNDBUF", so_sndbuf.to_i64())
     std.os.sys_abi_tests.row(mut s, "SO_RCVBUF", so_rcvbuf.to_i64())
+    std.os.sys_abi_tests.row(mut s, "SO_KEEPALIVE", so_keepalive.to_i64())
+    std.os.sys_abi_tests.row(mut s, "TCP_KEEPIDLE", tcp_keepidle.to_i64())
+    std.os.sys_abi_tests.row(mut s, "TCP_KEEPINTVL", tcp_keepintvl.to_i64())
+    std.os.sys_abi_tests.row(mut s, "TCP_KEEPCNT", tcp_keepcnt.to_i64())
+    std.os.sys_abi_tests.row(mut s, "TCP_MAXRT", std.os.TCP_MAXRT.to_i64())
+    std.os.sys_abi_tests.row(mut s, "TCP_MAXRTMS", tcp_user_timeout.to_i64())
     std.os.sys_abi_tests.row_u32(mut s, "FIONREAD", fionread.to_u32())
     std.os.sys_abi_tests.row_u32(mut s, "FIONBIO", std.os.FIONBIO.to_u32())
 }
@@ -888,6 +899,11 @@ priv fn posix_abi_probe_source() -> str {
 
     std.os.sys_abi_tests.row(mut s, "AF_UNSPEC", std.os.AF_UNSPEC.to_i64()); std.os.sys_abi_tests.row(mut s, "AF_INET", std.os.AF_INET.to_i64()); std.os.sys_abi_tests.row(mut s, "AF_INET6", std.os.AF_INET6.to_i64()); std.os.sys_abi_tests.row(mut s, "SOCK_STREAM", std.os.SOCK_STREAM.to_i64()); std.os.sys_abi_tests.row(mut s, "SOCK_DGRAM", std.os.SOCK_DGRAM.to_i64())
     std.os.sys_abi_tests.row(mut s, "SOL_SOCKET", std.os.SOL_SOCKET.to_i64()); std.os.sys_abi_tests.row(mut s, "SO_REUSEADDR", std.os.SO_REUSEADDR.to_i64()); std.os.sys_abi_tests.row(mut s, "SO_BROADCAST", std.os.SO_BROADCAST.to_i64()); std.os.sys_abi_tests.row(mut s, "SO_ERROR", std.os.SO_ERROR.to_i64())
+    std.os.sys_abi_tests.row(mut s, "SO_KEEPALIVE", std.os.SO_KEEPALIVE.to_i64())
+    std.os.sys_abi_tests.row(mut s, "TCP_KEEPINTVL", std.os.TCP_KEEPINTVL.to_i64())
+    std.os.sys_abi_tests.row(mut s, "TCP_KEEPCNT", std.os.TCP_KEEPCNT.to_i64())
+    std.os.sys_abi_tests.row(mut s, if std.os.linux() { "TCP_KEEPIDLE" } else { "TCP_KEEPALIVE" }, std.os.TCP_KEEPIDLE.to_i64())
+    std.os.sys_abi_tests.row(mut s, if std.os.linux() { "TCP_USER_TIMEOUT" } else { "TCP_RXT_CONNDROPTIME" }, std.os.TCP_USER_TIMEOUT.to_i64())
     std.os.sys_abi_tests.row(mut s, "TIOCOUTQ", std.os.TIOCOUTQ.to_i64())
     std.os.sys_abi_tests.row(mut s, "SO_SNDBUF", std.os.SO_SNDBUF.to_i64()); std.os.sys_abi_tests.row(mut s, "SO_RCVBUF", std.os.SO_RCVBUF.to_i64()); std.os.sys_abi_tests.row(mut s, "SHUT_WR", std.os.SHUT_WR.to_i64())
     std.os.sys_abi_tests.row(mut s, "IPPROTO_TCP", std.os.IPPROTO_TCP.to_i64()); std.os.sys_abi_tests.row(mut s, "IPPROTO_UDP", std.os.IPPROTO_UDP.to_i64()); std.os.sys_abi_tests.row(mut s, "TCP_NODELAY", std.os.TCP_NODELAY.to_i64()); std.os.sys_abi_tests.row(mut s, "TCP_NOTSENT_LOWAT", std.os.TCP_NOTSENT_LOWAT.to_i64())
