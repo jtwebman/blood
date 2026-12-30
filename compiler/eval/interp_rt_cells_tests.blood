@@ -655,14 +655,19 @@ test "vm: str_clear keeps the capacity a string has, so refilling it charges not
     let args: Vec<compiler.BirCallArg> = [.ByPlace { place: interp_root(0), convention: .Inout }]
     let f = eval_frame_with([Val.Str { s: long.clone() }], [Val.Str { s: long.clone(), cap: 56 }], 0, 0)
     vm_str_clear(args, [f.slots[0].clone()], mut f, mut h, mut clk)?
-    assert seq_str(f.slots[0])? == "" && f.slots[0] is .Str { cap: 56, .. }
+    assert heap_str_to_owned(h, f.slots[0])? == "" && f.slots[0] is .Str { cap: 56, .. }
     assert eval_sequence(m, .StrPush { place: interp_root(0), src: 0 }, mut f, mut h, mut clk)?
-    assert seq_str(f.slots[0])? == long && clk.allocs == 0
+    assert heap_str_to_owned(h, f.slots[0])? == long && clk.allocs == 0
+
+    // Text this long lies in the heap's byte bank, and clearing it there keeps its room too.
+    assert f.slots[0] is .StrRef { cap: 56, .. }
+    vm_str_clear(args, [f.slots[0].clone()], mut f, mut h, mut clk)?
+    assert heap_str_to_owned(h, f.slots[0])? == "" && f.slots[0] is .Str { cap: 56, .. }
 
     // A literal has no block to keep: the next long push has to pay for one.
     let g = eval_frame_with([Val.Str { s: long.clone() }], [Val.Str { s: long }], 0, 0)
     vm_str_clear(args, [g.slots[0].clone()], mut g, mut h, mut clk)?
-    assert seq_str(g.slots[0])? == "" && g.slots[0] is .Str { cap: 0, .. }
+    assert heap_str_to_owned(h, g.slots[0])? == "" && g.slots[0] is .Str { cap: 0, .. }
     assert try { eval_sequence(m, .StrPush { place: interp_root(0), src: 0 }, mut g, mut h, mut clk)? } catch {
         Trap { kind, .. } => kind is .HeapBudgetExceeded
         Gap { .. } => false

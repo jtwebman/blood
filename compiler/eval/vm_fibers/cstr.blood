@@ -169,9 +169,9 @@ priv fn vm_str_reserve(args: Vec<compiler.BirCallArg>, vals: Vec<Val>, mut f: Ev
 priv fn vm_str_clear(args: Vec<compiler.BirCallArg>, vals: Vec<Val>, mut f: EvalFrame, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
     if args.len() != 1 || vals.len() != 1 { fail Gap { what: "str_clear argument count" } }
     let .ByPlace { place, convention: .Inout } = args[0] else { fail Gap { what: "str_clear requires a mutable place" } }
-    let .Str { cap, meta, .. } = vals[0] else { fail Gap { what: "expected string operand" } }
+    let StrInfo { cap, meta, .. } = heap_str_info(h, vals[0])?
     heap_observe_meta(mut h, meta)
-    eval_store(place, .Str { s: "", cap }, mut f, mut h, mut clk)?
+    eval_store(place, .Str { s: "", cap: if str_cap_is_owned(cap) { cap } else { 0 } }, mut f, mut h, mut clk)?
     if f.lent_bytes != 0 && eval_proj_is_deref_only(place.projections) {
         eval_slot_lent_set(mut f, place.root.to_u64(), 0)
     }
