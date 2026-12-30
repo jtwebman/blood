@@ -186,6 +186,11 @@ priv struct NetConsts {
     so_sndbuf: i32,
     so_rcvbuf: i32,
     fionread: u64,
+    so_keepalive: i32,
+    tcp_keepidle: i32,
+    tcp_keepintvl: i32,
+    tcp_keepcnt: i32,
+    tcp_user_timeout: i32,
 }
 
 /// Target-varying socket constants for `os`.
@@ -200,6 +205,11 @@ priv fn net_consts_for_os(os: std.os.Os) -> NetConsts {
         so_sndbuf: if linux { 7 } else { 4097 },
         so_rcvbuf: if linux { 8 } else { 4098 },
         fionread: if linux { 0x541bu64 } else { 0x4004667fu64 },
+        so_keepalive: if linux { 9 } else { 8 },
+        tcp_keepidle: match os { .Linux => 4, .Windows => 3, .MacOs | .Wasm => 16 },
+        tcp_keepintvl: match os { .Linux => 5, .Windows => 17, .MacOs | .Wasm => 257 },
+        tcp_keepcnt: match os { .Linux => 6, .Windows => 16, .MacOs | .Wasm => 258 },
+        tcp_user_timeout: match os { .Linux => 18, .Windows => 14, .MacOs | .Wasm => 128 },
     }
 }
 
@@ -225,6 +235,8 @@ pub const std.os.SO_EXCLUSIVEADDRUSE: i32 = -5;
 pub const std.os.SO_REUSEPORT: i32 = match std.os.target() { .Linux => 15, .MacOs => 512, .Windows | .Wasm => 0 };
 /// The `errno` (or Winsock error on Windows) a failed non-blocking `connect` left for `SO_ERROR`.
 pub const std.os.SO_ERROR: i32 = net_consts_for_os(std.os.target()).so_error;
+/// `SOL_SOCKET` option that makes TCP probe an idle peer (`9` Linux, `8` Darwin and Windows).
+pub const std.os.SO_KEEPALIVE: i32 = net_consts_for_os(std.os.target()).so_keepalive;
 /// Darwin only: suppresses `SIGPIPE` per socket; Linux passes `std.os.MSG_NOSIGNAL` on `send`.
 pub const std.os.SO_NOSIGPIPE: i32 = 4130;
 /// Linux `SOL_SOCKET` option setting the netfilter/routing packet mark (`36`); `0` elsewhere.
@@ -645,6 +657,20 @@ pub const std.os.IPV6_V6ONLY: i32 = match std.os.target() { .Linux => 26i32, .Ma
 /// UDP protocol number for `setsockopt`/`getsockopt` (identical on Linux, Darwin, and Windows).
 pub const std.os.IPPROTO_UDP: i32 = 17;
 pub const std.os.TCP_NODELAY: i32 = 1;
+/// `IPPROTO_TCP` whole seconds without traffic before the first keepalive probe (`4` Linux, `3`
+/// Windows, `16` Darwin, whose headers name it `TCP_KEEPALIVE`).
+pub const std.os.TCP_KEEPIDLE: i32 = net_consts_for_os(std.os.target()).tcp_keepidle;
+/// `IPPROTO_TCP` whole seconds between keepalive probes (`5` Linux, `17` Windows, `257` Darwin).
+pub const std.os.TCP_KEEPINTVL: i32 = net_consts_for_os(std.os.target()).tcp_keepintvl;
+/// `IPPROTO_TCP` keepalive probes left unanswered before the connection fails (`6` Linux, `16`
+/// Windows, `258` Darwin).
+pub const std.os.TCP_KEEPCNT: i32 = net_consts_for_os(std.os.target()).tcp_keepcnt;
+/// Windows only: `TCP_USER_TIMEOUT`'s limit in whole seconds. `0` clears both, which the finer option refuses.
+pub const std.os.TCP_MAXRT: i32 = 5;
+/// `IPPROTO_TCP` limit on how long sent bytes may stay unacknowledged: Linux `TCP_USER_TIMEOUT`
+/// (`18`, milliseconds), Windows `TCP_MAXRTMS` (`14`, milliseconds) and Darwin
+/// `TCP_RXT_CONNDROPTIME` (`128`, whole seconds).
+pub const std.os.TCP_USER_TIMEOUT: i32 = net_consts_for_os(std.os.target()).tcp_user_timeout;
 /// Linux `IPPROTO_TCP` option to hold partial frames until uncorked (`3`); `0` elsewhere.
 pub const std.os.TCP_CORK: i32 = if std.os.linux() { 3 } else { 0 };
 /// Darwin `IPPROTO_TCP` counterpart to `TCP_CORK` (`4`); `0` elsewhere.

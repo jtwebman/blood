@@ -179,6 +179,31 @@ pub shareable service std.sys.Net default std.sys.Net.Live {
     fn set_broadcast(_fd: std.os.Fd, _on: bool) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
     }
+    /// Makes TCP probe the peer of `fd` while the connection is idle, so that one that vanished
+    /// without closing (lost power, a firewall that forgot the connection) fails pending and later
+    /// reads and writes, usually with `std.os.ETIMEDOUT`. `None` turns probing off. Durations are rounded up to
+    /// whole seconds; each must end up in 1..=32767 seconds and `probes` in 1..=127, or it fails
+    /// `.Invalid` and leaves `fd` as it was. Probing starts only once every value is accepted.
+    /// Layers that do not override this op fail `std.os.ENOTSUP` without touching host `Libc`.
+    /// [[std.sys.Net.Live]] works on Linux, macOS and Windows, and fails `std.os.ENOSYS` on WASM.
+    fn set_keepalive(_fd: std.os.Fd, _keepalive: Option<std.sys.Keepalive>) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    /// The probing in force on `fd`, with every field `Some`, or `None` when it is off. Layers that
+    /// do not override this op fail `std.os.ENOTSUP`; WASM fails `std.os.ENOSYS`.
+    fn keepalive(_fd: std.os.Fd) -> Option<std.sys.Keepalive> fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    /// Limits how long bytes sent on TCP socket `fd` may stay unacknowledged before the connection
+    /// fails; `None` goes back to the system's own limit. A `timeout` that is not positive, or is
+    /// over `std.i32.MAX` milliseconds, fails `.Invalid`. Linux (`TCP_USER_TIMEOUT`) and Windows
+    /// (`TCP_MAXRTMS`, at least 20 ms) round up to whole milliseconds, macOS (`TCP_RXT_CONNDROPTIME`) to whole
+    /// seconds. On Linux it also ends an idle connection with keepalive, in place of
+    /// [[std.sys.Keepalive.probes]]. Layers that do not override this op fail `std.os.ENOTSUP`;
+    /// WASM fails `std.os.ENOSYS`.
+    fn set_user_timeout(_fd: std.os.Fd, _timeout: Option<std.time.Duration>) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
     /// Sets `IPV6_V6ONLY` on socket `fd` (`true` restricts an IPv6 socket to IPv6 only, `false`
     /// requests dual-stack). Must be called before `bind` on an IPv6 (`IpFamily.V6`) socket;
     /// calling it on an IPv4 socket fails with the OS error (`ENOPROTOOPT` on macOS/Windows,
@@ -1178,6 +1203,34 @@ pub layer std.sys.Net.Live: std.sys.Net {
             std.os.Errno { code } => fail std.sys.io_of(code, ""),
         }
     }
+    fn set_keepalive(fd: std.os.Fd, keepalive: Option<std.sys.Keepalive>) fails { std.sys.IoError } {
+        try {
+            if std.os.target() is .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
+            if fd.borrow().raw_fd() < 0 { fail std.os.Errno { code: std.os.EBADF } }
+            provide { std.os.Libc } { set_keepalive_at(fd, keepalive)? }
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, ""),
+        }
+    }
+    fn keepalive(fd: std.os.Fd) -> Option<std.sys.Keepalive> fails { std.sys.IoError } {
+        try {
+            if std.os.target() is .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
+            if fd.borrow().raw_fd() < 0 { fail std.os.Errno { code: std.os.EBADF } }
+            provide { std.os.Libc } { keepalive_at(fd)? }
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, ""),
+        }
+    }
+    fn set_user_timeout(fd: std.os.Fd, timeout: Option<std.time.Duration>) fails { std.sys.IoError } {
+        try {
+            if std.os.target() is .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
+            if fd.borrow().raw_fd() < 0 { fail std.os.Errno { code: std.os.EBADF } }
+            let (name, value): (i32, i32) = user_timeout_option(std.os.target(), timeout)?
+            provide { std.os.Libc } { std.os.set_option(fd, std.os.IPPROTO_TCP, name, value)? }
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, ""),
+        }
+    }
     fn set_v6_only(fd: std.os.Fd, on: bool) fails { std.sys.IoError } {
         try {
             match std.os.target() {
@@ -1213,6 +1266,80 @@ pub layer std.sys.Net.Live: std.sys.Net {
             std.os.Errno { code } => fail std.sys.io_of(code, ""),
         }
     }
+}
+
+/// How TCP probes an idle peer, for [[std.sys.Net.set_keepalive]]: the first probe after `idle`
+/// without traffic, then one every `interval`, until `probes` in a row went unanswered. A field
+/// left `None` keeps what the socket has, which is the system's own value unless it was set before.
+@derive(std.Eq, std.Show, Copy)
+pub struct std.sys.Keepalive {
+    pub idle: Option<std.time.Duration> = .None,
+    pub interval: Option<std.time.Duration> = .None,
+    pub probes: Option<u32> = .None,
+}
+
+/// The limits Linux puts on the three values, kept on every system so that a program behaves alike.
+priv const KEEPALIVE_MAX_SECONDS: i64 = 32767
+priv const KEEPALIVE_MAX_PROBES: u32 = 127
+priv const NS_PER_SECOND: i64 = 1000000000
+priv const NS_PER_MILLI: i64 = 1000000
+
+/// `d` in units of `unit_ns`, rounded up; `EINVAL` unless it is positive and at most `max` units.
+priv fn whole_units(d: std.time.Duration, unit_ns: i64, max: i64) -> i32 fails { std.os.Errno } {
+    if d.ns <= 0 { fail std.os.Errno { code: std.os.EINVAL } }
+    let units: i64 = (d.ns - 1) / unit_ns + 1
+    if units > max { fail std.os.Errno { code: std.os.EINVAL } }
+    units.to_i32()
+}
+
+priv fn keepalive_seconds(d: Option<std.time.Duration>) -> Option<i32> fails { std.os.Errno } {
+    let .Some(d) = d else { return .None }
+    .Some(whole_units(d, NS_PER_SECOND, KEEPALIVE_MAX_SECONDS)?)
+}
+
+/// The least Windows takes for `TCP_MAXRTMS`; it refuses anything shorter.
+priv const WIN_MAXRT_LEAST_MS: i32 = 20
+
+/// The option and value with which `os` limits unacknowledged bytes to `timeout`, or clears the limit.
+priv fn user_timeout_option(os: std.os.Os, timeout: Option<std.time.Duration>) -> (i32, i32) fails { std.os.Errno } {
+    let .Some(d) = timeout else {
+        return (if os is .Windows { std.os.TCP_MAXRT } else { std.os.TCP_USER_TIMEOUT }, 0)
+    }
+    let millis: i32 = whole_units(d, NS_PER_MILLI, std.i32.MAX.to_i64())?
+    let value: i32 = match os {
+        .MacOs => (millis - 1) / 1000 + 1,
+        .Windows => std.num.max<i32>(millis, WIN_MAXRT_LEAST_MS),
+        .Linux | .Wasm => millis,
+    }
+    (std.os.TCP_USER_TIMEOUT, value)
+}
+
+priv fn set_keepalive_at(fd: std.os.Fd, keepalive: Option<std.sys.Keepalive>) needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(k) = keepalive else {
+        std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_KEEPALIVE, 0)?
+        return
+    }
+    let idle: Option<i32> = keepalive_seconds(k.idle)?
+    let interval: Option<i32> = keepalive_seconds(k.interval)?
+    if k.probes is .Some(n) && (n == 0 || n > KEEPALIVE_MAX_PROBES) {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    if idle is .Some(s) { std.os.set_option(fd, std.os.IPPROTO_TCP, std.os.TCP_KEEPIDLE, s)? }
+    if interval is .Some(s) { std.os.set_option(fd, std.os.IPPROTO_TCP, std.os.TCP_KEEPINTVL, s)? }
+    if k.probes is .Some(n) { std.os.set_option(fd, std.os.IPPROTO_TCP, std.os.TCP_KEEPCNT, n.to_i32())? }
+    std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_KEEPALIVE, 1)?
+}
+
+priv fn keepalive_at(fd: std.os.Fd) -> Option<std.sys.Keepalive> needs { std.os.Libc } fails { std.os.Errno } {
+    if std.os.get_option(fd, std.os.SOL_SOCKET, std.os.SO_KEEPALIVE)? == 0 { return .None }
+    let idle: i32 = std.os.get_option(fd, std.os.IPPROTO_TCP, std.os.TCP_KEEPIDLE)?
+    let interval: i32 = std.os.get_option(fd, std.os.IPPROTO_TCP, std.os.TCP_KEEPINTVL)?
+    let probes: i32 = std.os.get_option(fd, std.os.IPPROTO_TCP, std.os.TCP_KEEPCNT)?
+    .Some(std.sys.Keepalive {
+        idle: .Some(std.time.seconds(idle.to_i64())),
+        interval: .Some(std.time.seconds(interval.to_i64())),
+        probes: .Some(probes.cast_unsigned()),
+    })
 }
 
 /// Listener bind options for [[std.sys.Net.listen]].
