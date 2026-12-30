@@ -1164,3 +1164,27 @@ test "pat view binds: a view that a call gives back of a binding outlives the pa
     for (label, src, want) in cases { pv_chk(mut errs, label, pv_or_reject("${pre}${src}", ".f"), want) }
     if errs != 0u64 { fail PvMismatch { msg: "a view of a binding from a call" } }
 }
+
+test "pat view binds: what a call shows of a payload can't be changed, moved or outlived while it's kept" {
+    let errs = 0u64
+    let pre = "struct One { v: std.Option<u64>, s: std.Option<str>, r: std.Option<Rec> }\nstruct Pr { a: u64, b: str }\nstruct Nest { o: std.Option<std.Option<Pr>> }\nenum Shape { Dot { n: u64 }, Line { a: str, b: u64 } }\nstruct Keep { s: Shape, k: u64 }\nfn num(w: view One) -> std.Option<view u64> from { w } { match w.v { std.Option.Some { value: x } => std.Option.Some { value: x }, std.Option.None => std.Option.None } }\nfn text(w: view One) -> std.Option<view str> from { w } { match w.s { std.Option.Some { value: x } => std.Option.Some { value: x }, std.Option.None => std.Option.None } }\nfn rec(w: view One) -> std.Option<view Rec> from { w } { match w.r { std.Option.Some { value: x } => std.Option.Some { value: x }, std.Option.None => std.Option.None } }\nfn nest(w: view Nest) -> std.Option<view Pr> from { w } { match w.o { std.Option.Some { value: std.Option.Some { value: x } } => std.Option.Some { value: x }, _ => std.Option.None } }\nfn shape(w: view Keep) -> std.Option<view str> from { w } { match w.s { Shape.Line { a, .. } => std.Option.Some { value: a }, _ => std.Option.None } }\nfn pick<T>(w: view std.Option<T>) -> std.Option<view T> from { w } { match w { std.Option.Some { value: x } => std.Option.Some { value: x }, std.Option.None => std.Option.None } }\nfn deep(n: u64, w: view One) -> std.Option<view u64> from { w } { if n > 0u64 { deep(n - 1u64, w) } else { num(w) } }\nfn one() -> One { One { v: std.Option.Some { value: 3u64 }, s: std.Option.Some { value: \"abc\" }, r: std.Option.Some { value: make_rec() } } }\nfn len(s: str) -> u64 { std.text.len(s) }\nfn is_num(p: std.Option<view u64>) -> bool { match p { std.Option.Some { value: x } => use_u64_view(x) == 3u64, std.Option.None => false } }\nfn is_text(p: std.Option<view str>) -> bool { match p { std.Option.Some { value: x } => len(x) == 3u64, std.Option.None => false } }\nfn is_rec(p: std.Option<view Rec>) -> bool { match p { std.Option.Some { value: x } => use_view(x) == 7u64, std.Option.None => false } }\nfn is_pr(p: std.Option<view Pr>) -> bool { match p { std.Option.Some { value: x } => x.a == 3u64, std.Option.None => false } }\nfn eat(move w: One) -> bool { is_num(num(w)) }\n"
+    let cases: Vec<(str, str, str)> = [
+        ("number", "fn f(mut w: One) -> bool { let p = num(w); w.v = std.Option.None; is_num(p) }", "live_view")
+        ("text", "fn f(mut w: One) -> bool { let p = text(w); w.s = std.Option.Some { value: \"other\" }; is_text(p) }", "live_view")
+        ("recursive", "fn f(mut w: One) -> bool { let p = rec(w); w.r = std.Option.None; is_rec(p) }", "live_view")
+        ("whole", "fn f(mut w: One) -> bool { let p = num(w); w = one(); is_num(p) }", "live_view")
+        ("nested", "fn f(mut w: Nest) -> bool { let p = nest(w); w.o = std.Option.None; is_pr(p) }", "live_view")
+        ("variant", "fn f(mut w: Keep) -> bool { let p = shape(w); w.s = Shape.Dot { n: 1u64 }; is_text(p) }", "live_view")
+        ("generic", "fn f(mut w: One) -> bool { let p = pick<Rec>(w.r); w.r = std.Option.None; is_rec(p) }", "live_view")
+        ("through_calls", "fn f(mut w: One) -> bool { let p = deep(2u64, w); w.v = std.Option.None; is_num(p) }", "live_view")
+        ("in_a_loop", "fn f(mut w: One) -> bool { let p = num(w); let ok = false; for i in 0u64..2u64 { ok = is_num(p); w.v = std.Option.None }; ok }", "live_view")
+        ("moved", "fn f(move w: One) -> bool { let p = num(w); let gone = eat(move w); is_num(p) && gone }", "live_view")
+        ("local_number", "fn f() -> std.Option<view u64> { let w = one(); num(w) }", "view_escapes")
+        ("local_text", "fn f() -> std.Option<view str> { let w = one(); text(w) }", "view_escapes")
+        ("local_nested", "fn f() -> std.Option<view Pr> { let w = Nest { o: std.Option.None }; nest(w) }", "view_escapes")
+        ("used_first", "fn f(mut w: One) -> bool { let ok = is_num(num(w)); w.v = std.Option.None; ok }", "accepted")
+        ("another_field", "fn f(mut w: One) -> bool { let ok = is_text(text(w)); w.v = std.Option.None; ok && is_text(text(w)) }", "accepted")
+    ]
+    for (label, src, want) in cases { pv_chk(mut errs, label, pv_or_reject("${pre}${src}", ".f"), want) }
+    if errs != 0u64 { fail PvMismatch { msg: "a payload that a call shows" } }
+}
