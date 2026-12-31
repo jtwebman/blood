@@ -259,7 +259,8 @@ priv fn unaudited_finish_write(
     match move res {
         .Ok(()) => unaudited_restore(state, move held, .Open { session })
         .Err(err) => {
-            unaudited_fail_session(state, move held, move session)
+            // TLS 1.2 refuses to change its keys, or to seal more than one key may, and stays as it was.
+            if session.is_alive() { unaudited_restore(state, move held, .Open { session }) } else { unaudited_fail_session(state, move held, move session) }
             fail err
         }
     }

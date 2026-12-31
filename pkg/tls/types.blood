@@ -387,6 +387,8 @@ pub enum Rule {
     InappropriateFallback
     /// RFC 7627 §5.2: a TLS 1.2 client without the extended master secret.
     NoExtendedMasterSecret
+    /// RFC 5746 §3.6: a first ClientHello that names a handshake before it.
+    RenegotiatedHello
 }
 
 pub fn Rule.alert(r: Rule) -> Alert {
@@ -416,7 +418,7 @@ pub fn Rule.alert(r: Rule) -> Alert {
         Rule.BadChangeCipherSpec => Alert.UnexpectedMessage
         Rule.InternalError => Alert.InternalError
         Rule.InappropriateFallback => Alert.InappropriateFallback
-        Rule.NoExtendedMasterSecret => Alert.HandshakeFailure
+        Rule.NoExtendedMasterSecret | Rule.RenegotiatedHello => Alert.HandshakeFailure
     }
 }
 

@@ -119,7 +119,11 @@ macOS or on Windows 10 and Server 2019. Whoever offers 1.3 gets 1.3, by the same
 `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` and its RSA twin. RSA keys sign with PSS or PKCS #1 v1.5, whichever the
 client names first; SHA-1 is never used. There is no CBC, no RSA or finite-field key exchange, no compression, no
 resumption and no client certificate. TLS 1.2 has no KeyUpdate, so an AES-GCM key does 24,296,003,584 blocks (388 GB)
-in one direction (RFC 8446 §5.5), then the session fails with `SeqOverflow`.
+in one direction (RFC 8446 §5.5). Then `seal` answers `SeqOverflow`, while `open` and `close_notify` go on. `update_keys`
+answers `Renegotiation` and changes nothing.
+
+After the peer's `close_notify` the session can still send, as in TLS 1.3. RFC 5246 §7.2.1 has the other side answer at
+once and drop what it hasn't sent; RFC 8446 §6.1 ended that because it cuts off answers that are still on their way.
 
 `tools/tls-bogo` runs BoringSSL's tests against it with `blood-dev tls-bogo --tls12-server`, and
 `tls12_openssl_tests.blood` replays exchanges with OpenSSL. `tls.awslc` speaks 1.3 only and refuses such a configuration

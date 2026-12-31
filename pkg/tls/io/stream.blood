@@ -467,7 +467,12 @@ priv fn stream_write_pair(move s: Stream, head: [u8], body: [u8]) -> (Stream, Fl
         .None => .Err(tls.Error.Protocol { rule: tls.Rule.SeqOverflow, at: tls.Phase.Connected })
     }
     if sealed is Result.Err(error) {
-        fail_stream(mut s)
+        // A TLS 1.2 key that may seal no more can still say goodbye.
+        let is_open: bool = match s.conn {
+            .Some(conn) => tls.Tls.is_alive(conn)
+            .None => false
+        }
+        if !is_open { fail_stream(mut s) }
         return (s, Flow.Failed { error })
     }
     if s.wire.drain() is .Err(error) {

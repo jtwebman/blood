@@ -431,6 +431,7 @@ priv fn srv_await_hello(move hello: ServerHello, mut rx: std.bytes.Bytes, mut tx
             SrvHelloTook.Sent12 { len, sent } => {
                 rx.consume(at + len)
                 at = 0u64
+                zeroize_bytes(mut h.seed)
                 srv_end_hello(move h)
                 break srv12_await_key(move sent, mut rx, mut tx)?
             }

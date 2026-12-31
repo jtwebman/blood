@@ -46,21 +46,27 @@ priv linear enum Tls12Wait {
     Finished { keyed: Server12Keyed }
 }
 
+/// Each wait is wiped by whoever holds it, before it's moved to be disarmed: a move can leave the
+/// bytes where they were (`Secret32.wipe`).
 priv fn srv12_wipe_sent(mut s: Server12Sent) {
     zeroize_bytes(mut s.private)
     s.transcript.zeroize()
 }
 
-priv fn srv12_end_sent(move s: Server12Sent) {
-    srv12_wipe_sent(mut s)
+priv fn srv12_disarm_sent(move s: Server12Sent) {
     let Server12Sent { transcript, .. } = s
     tls.internal.disarm_sha2(move transcript)
 }
 
-priv fn srv12_end_keyed(move k: Server12Keyed) {
+priv fn srv12_wipe_keyed(mut k: Server12Keyed) {
     k.read.retire()
     k.write.retire()
+    zeroize_bytes(mut k.client_verify)
+    zeroize_bytes(mut k.server_verify)
     zeroize_buffer(mut k.inbox)
+}
+
+priv fn srv12_disarm_keyed(move k: Server12Keyed) {
     let Server12Keyed { read, write, .. } = k
     tls.internal.disarm_half_conn(move read)
     tls.internal.disarm_half_conn(move write)
@@ -68,9 +74,21 @@ priv fn srv12_end_keyed(move k: Server12Keyed) {
 
 priv fn srv12_abort(move wait: Tls12Wait) -> Phase {
     match wait {
-        Tls12Wait.ClientKeyExchange { sent } => { srv12_end_sent(move sent); Phase.ClientKeyExchange }
-        Tls12Wait.ChangeCipherSpec { keyed } => { srv12_end_keyed(move keyed); Phase.ChangeCipherSpec }
-        Tls12Wait.Finished { keyed } => { srv12_end_keyed(move keyed); Phase.Finished }
+        Tls12Wait.ClientKeyExchange { sent } => {
+            srv12_wipe_sent(mut sent)
+            srv12_disarm_sent(move sent)
+            Phase.ClientKeyExchange
+        }
+        Tls12Wait.ChangeCipherSpec { keyed } => {
+            srv12_wipe_keyed(mut keyed)
+            srv12_disarm_keyed(move keyed)
+            Phase.ChangeCipherSpec
+        }
+        Tls12Wait.Finished { keyed } => {
+            srv12_wipe_keyed(mut keyed)
+            srv12_disarm_keyed(move keyed)
+            Phase.Finished
+        }
     }
 }
 
@@ -170,9 +188,17 @@ priv enum Srv12Took<T> {
     Stop { error: Error }
 }
 
+/// `record_frame` once the versions are agreed on, when every record must carry 3.3 (RFC 5246
+/// §6.2.1). An alert may not: a client that has just refused the ServerHello still says why.
+priv fn srv12_frame(rx: [u8]) -> Frame fails { RuleBroken } {
+    let frame: Frame = record_frame(rx)?
+    if rx.len >= RECORD_HEADER_LEN && rx[0] != RecordKind.Alert.code() && be16(rx, 1) != HS_LEGACY_VERSION { fail RuleBroken { rule: .BadRecord } }
+    frame
+}
+
 priv fn srv12_key_record(mut s: Server12Sent, rx: [u8]) -> Srv12Took<Server12Keyed> {
     try {
-        match record_frame(rx)? {
+        match srv12_frame(rx)? {
             Frame.Partial => Srv12Took.Partial
             Frame.Whole { kind, len } => {
                 let total: u64 = RECORD_HEADER_LEN + len
@@ -202,7 +228,7 @@ priv fn srv12_key_record(mut s: Server12Sent, rx: [u8]) -> Srv12Took<Server12Key
 /// ChangeCipherSpec is one byte of 1 in a record of its own, still in the clear (RFC 5246 §7.1).
 priv fn srv12_change_record(rx: [u8]) -> Srv12Took<()> {
     try {
-        match record_frame(rx)? {
+        match srv12_frame(rx)? {
             Frame.Partial => Srv12Took.Partial
             Frame.Whole { kind, len } => {
                 let total: u64 = RECORD_HEADER_LEN + len
@@ -225,7 +251,7 @@ priv fn srv12_change_record(rx: [u8]) -> Srv12Took<()> {
 /// The client's Finished, the first thing under its new keys.
 priv fn srv12_finished_record(mut k: Server12Keyed, rx: [u8]) -> Srv12Took<()> {
     try {
-        match record_frame(rx)? {
+        match srv12_frame(rx)? {
             Frame.Partial => Srv12Took.Partial
             Frame.Whole { kind, len } => {
                 let total: u64 = RECORD_HEADER_LEN + len
@@ -259,12 +285,15 @@ priv fn srv12_finished_record(mut k: Server12Keyed, rx: [u8]) -> Srv12Took<()> {
 priv fn srv12_establish(move k: Server12Keyed, mut tx: std.bytes.Bytes) -> ServerProgress {
     push_dummy_ccs(mut tx)
     k.write.seal(.Handshake, srv12_finished(k.server_verify), mut tx)
-    zeroize_buffer(mut k.inbox)
-    let Server12Keyed { suite, group, alpn, read, write, .. } = k
     let state = TrafficState {
-        suite, role: ConnectionRole.Server, read, write, read_secret: [0; 48], write_secret: [0; 48],
-        inbox: std.bytes.Bytes.new(), peer_closed: false, idle: 0,
+        suite: k.suite, role: ConnectionRole.Server, read: half12_again(k.read), write: half12_again(k.write),
+        read_secret: [0; 48], write_secret: [0; 48], inbox: std.bytes.Bytes.new(), peer_closed: false, idle: 0,
     }
+    let suite: CipherSuite = k.suite
+    let group: Group = k.group
+    let alpn: Option<str> = std.mem.take(mut k.alpn)
+    srv12_wipe_keyed(mut k)
+    srv12_disarm_keyed(move k)
     ServerProgress.Established { session: hs_established(move state), peer: ServerPeer { suite, group, alpn, version: .Tls12 } }
 }
 
@@ -279,12 +308,14 @@ priv fn srv12_await_key(move sent: Server12Sent, mut rx: std.bytes.Bytes, mut tx
             Srv12Took.More { len } => { rx.consume(len); continue(s) }
             Srv12Took.Next { len, value } => {
                 rx.consume(len)
-                srv12_end_sent(move s)
+                srv12_wipe_sent(mut s)
+                srv12_disarm_sent(move s)
                 break srv12_await_change(move value, mut rx, mut tx)?
             }
             Srv12Took.Stop { error } => {
                 hs_answer_plain(error, mut tx)
-                srv12_end_sent(move s)
+                srv12_wipe_sent(mut s)
+                srv12_disarm_sent(move s)
                 fail error
             }
         }
@@ -300,7 +331,8 @@ priv fn srv12_await_change(move keyed: Server12Keyed, mut rx: std.bytes.Bytes, m
         }
         Srv12Took.Stop { error } => {
             hs_answer_plain(error, mut tx)
-            srv12_end_keyed(move keyed)
+            srv12_wipe_keyed(mut keyed)
+            srv12_disarm_keyed(move keyed)
             fail error
         }
     }
@@ -318,7 +350,8 @@ priv fn srv12_await_finished(move keyed: Server12Keyed, mut rx: std.bytes.Bytes,
             }
             Srv12Took.Stop { error } => {
                 hs_answer_plain(error, mut tx)
-                srv12_end_keyed(move k)
+                srv12_wipe_keyed(mut k)
+                srv12_disarm_keyed(move k)
                 fail error
             }
         }

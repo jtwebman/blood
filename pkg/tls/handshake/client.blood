@@ -704,6 +704,7 @@ pub fn Session.seal_pair(mut s: Session, head: [u8], body: [u8], mut tx: std.byt
 /// `seal`, it does not start the idle count again: it carries no application data.
 pub fn Session.seal_empty(mut s: Session, mut tx: std.bytes.Bytes) -> Result<(), Error> {
     if hs_dead(s.state) { return Result.Err(Error.Protocol { rule: Rule.SeqOverflow, at: Phase.Connected }) }
+    if !half12_has_room(s.state.write, 0) { return Result.Err(Error.Protocol { rule: Rule.SeqOverflow, at: Phase.Connected }) }
     if s.state.write.is_spent() { hs_update_write(mut s.state, .NotRequested, mut tx) }
     s.state.write.seal(RecordKind.ApplicationData, "", mut tx)
     s.state.key_update_tail = .None
