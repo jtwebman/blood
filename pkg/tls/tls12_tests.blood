@@ -379,9 +379,9 @@ priv fn t12_whole(key: T12Key, move suites: Vec<CipherSuite>, move groups: Vec<G
     assert peer.version == .Tls12 && peer.group == client.group && peer.suite == t12_suite(client.suite_code)
     let text: Vec<u8> = Vec.filled(40000, 0x61u8)
     for i in 0..text.len() { text[i] = (i * 7 % 251).to_u8() }
-    let talked: bool = try { t12_talk(mut session, mut client, text.view_of())?; true } catch { _e: Error => false, _e: RuleBroken => false }
+    let talked: Option<()> = try t12_talk(mut session, mut client, text.view_of())
     session.abort()
-    assert talked
+    assert talked is .Some(_)
     (client.suite_code, client.sign_code, client.group)
 }
 
@@ -589,7 +589,7 @@ priv fn t12_act(acts: [T12Act]) -> (bool, bool) needs { std.test.Asserts } fails
             .NeedMore { hs: still } => { let _ = still.abort(); .Some(false) }
             .Established { session, .. } => { session.abort(); .Some(true) }
         }
-    } catch { _e: Error => .None }
+    } catch { _e => .None }
     match ended {
         .Some(false) => { assert tx.len() == 0; (true, false) }
         .Some(true) => (true, true)
@@ -818,9 +818,9 @@ test "TLS 1.2: keys stay for the whole session" {
         session.state.read.seq = HS_READ_UPDATE_AFTER
         client.read.seq = KEY_UPDATE_AFTER
         client.write.seq = HS_READ_UPDATE_AFTER
-        let talked: bool = try { t12_talk(mut session, mut client, "still the same keys")?; true } catch { _e: Error => false, _e: RuleBroken => false }
+        let talked: Option<()> = try t12_talk(mut session, mut client, "still the same keys")
         session.abort()
-        assert tx.len() == 0 && updated == .Err(Error.Protocol { rule: .Renegotiation, at: .Connected }) && talked
+        assert tx.len() == 0 && updated == .Err(Error.Protocol { rule: .Renegotiation, at: .Connected }) && talked is .Some(_)
     }
 }
 
@@ -980,18 +980,13 @@ priv fn t12_conn() -> (Conn, T12Client) needs { Tls, std.test.Asserts } fails { 
     let hello: Vec<u8> = t12_hello(T12Offer {})
     let rx: Vec<u8> = t12_record(.Handshake, hello.view_of())
     let tx: Vec<u8> = []
-    let client_res: Result<T12Client, Error> = try {
+    let made: Option<T12Client> = try {
         let _ = Tls.step(conn, mut rx, mut tx)?
-        .Ok(t12_client(hello.view_of(), tx.view_of())?)
-    } catch {
-        e: Error => .Err(e)
-        _e: RuleBroken => .Err(Error.Truncated { at: .Connected })
-        _e: BadSignature => .Err(Error.Truncated { at: .Connected })
-        _e: CertRejected => .Err(Error.Truncated { at: .Connected })
+        t12_client(hello.view_of(), tx.view_of())?
     }
-    let client: T12Client = match move client_res {
-        .Ok(c) => c
-        .Err(e) => { Tls.close(move conn); fail e }
+    let client: T12Client = match move made {
+        .Some(c) => c
+        .None => { Tls.close(move conn); fail Error.Truncated { at: .Connected } }
     }
     let flight: Vec<u8> = t12_client_flight(mut client)
     tx = []
@@ -1190,7 +1185,7 @@ test "fuzz TLS 1.2 client flight" {
                 .NeedMore { hs: still } => { let _ = still.abort(); waiting += 1 }
                 .Established { session, .. } => { session.abort(); std.test.fail_msg("a damaged flight got in") }
             }
-        } catch { _e: Error => { refused += 1 } }
+        } catch { _e => { refused += 1 } }
     }
     if refused < 1000 || waiting < 100 { std.test.fail_msg("${refused} refused, ${waiting} waiting") }
 }
@@ -1209,7 +1204,7 @@ test "fuzz TLS 1.2 session records" {
         let tx = std.bytes.Bytes.new()
         let failed: bool = try {
             loop { if session.open(mut rx, mut plain, mut tx)? is .NeedMore { break false } }
-        } catch { _e: Error => true }
+        } catch { _e => true }
         assert failed == !session.is_alive()
         session.abort()
         if failed { refused += 1 } else { whole += 1 }
