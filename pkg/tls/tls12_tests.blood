@@ -485,7 +485,7 @@ test "TLS 1.2: a ClientHello that can't be served is refused with the right aler
     t12_refused(.P256, T12Offer { more: "000b00020101" }, .IllegalParameter, 47)?
     t12_refused(.P256, T12Offer { more: "000b000100" }, .Decode, 50)?
     // renegotiation_info of a client in the middle of a renegotiation, and one cut short.
-    t12_refused(.P256, T12Offer { more: "ff01000403aabbcc" }, .Renegotiation, 10)?
+    t12_refused(.P256, T12Offer { more: "ff01000403aabbcc" }, .RenegotiatedHello, 40)?
     t12_refused(.P256, T12Offer { more: "ff010000" }, .Decode, 50)?
     t12_refused(.P256, T12Offer { more: "00170000" }, .IllegalParameter, 47)?
     t12_refused(.P256, T12Offer { master_secret: false, more: "0017000100" }, .Decode, 50)?
@@ -837,6 +837,8 @@ test "TLS 1.2: an AES-GCM key ends before it's used too much, and says so" {
         assert last == .Ok(()) && sent > 32
         assert over == if limited { .Err(Error.Protocol { rule: .SeqOverflow, at: .Connected }) } else { .Ok(()) }
         assert limited == (tx.len() == sent) && session.is_alive()
+        if limited { session.state.write.blocks = RECORD12_MAX_BLOCKS }
+        assert session.seal_empty(mut tx) is .Ok(()) == !limited && limited == (tx.len() == sent)
         session.close_notify(mut tx)
         let plain = std.bytes.Bytes.new()
         while tx.len() > 0 {
@@ -940,6 +942,212 @@ priv fn t12_damage(good: [u8], mut seed: u64) -> Vec<u8> {
     out
 }
 
+test "TLS 1.2: every plain record says it's 1.2, but for an alert" {
+    let ccs: u64 = RECORD_HEADER_LEN + t12_waiting_key_len()?
+    for (at, phase) in [(1u64, Phase.ClientKeyExchange), (2u64, Phase.ClientKeyExchange), (ccs + 1, Phase.ChangeCipherSpec), (ccs + 2, Phase.ChangeCipherSpec)] {
+        let (hs, client) = t12_waiting()?
+        let flight: Vec<u8> = t12_client_flight(mut client)
+        flight[at] = 1
+        assert t12_ends(move hs, flight.view_of()) == (.Some(Error.Protocol { rule: .BadRecord, at: phase }), hex("1503030002020a"))
+    }
+    // Someone who can't take the answer may say so in a record of any version.
+    let (hs, _client) = t12_waiting()?
+    assert t12_ends(move hs, hex("15030100020246").view_of()) == (.Some(Error.Alert { code: 70, at: .ClientKeyExchange }), [])
+}
+
+priv fn t12_waiting_key_len() -> u64 needs { std.test.Asserts } fails { Error, ServerConfigError, RuleBroken, BadSignature, CertRejected } {
+    let (hs, client) = t12_waiting()?
+    let _ = hs.abort()
+    client.key_exchange.len()
+}
+
+test "a hello that calls itself SSL 3.0 or older is refused, whatever it lists" {
+    for old in [0x0300u16, 0x0200u16, 0x0002u16, 0x0000u16] {
+        let hello: Vec<u8> = t12_hello(T12Offer { version: old, versions: [0x0303] })
+        assert t12_refusal(t12_server(.P256)?, hello.view_of()) == (Error.Protocol { rule: .VersionDowngrade, at: .ClientHello }, 70)
+    }
+}
+
+/// A 1.2 connection through the public service.
+priv fn t12_conn() -> (Conn, T12Client) needs { Tls, std.test.Asserts } fails { Error, ServerConfigError } {
+    let srv = Tls.open_server(ServerConfig {
+        identities: [ServerIdentity { chain: [hex(SHT_P256_LEAF)], key: ServerKey.p256(hex32(SHT_P256_KEY))?, names: ["example.test"] }],
+        fallback: .Some(0), min_version: .Tls12,
+    })?
+    let conn_res = try Tls.accept(srv, hex32(SHT_SERVER_SEED))
+    Tls.close_server(move srv)
+    let conn = conn_res?
+    let hello: Vec<u8> = t12_hello(T12Offer {})
+    let rx: Vec<u8> = t12_record(.Handshake, hello.view_of())
+    let tx: Vec<u8> = []
+    let client_res: Result<T12Client, Error> = try {
+        let _ = Tls.step(conn, mut rx, mut tx)?
+        .Ok(t12_client(hello.view_of(), tx.view_of())?)
+    } catch {
+        e: Error => .Err(e)
+        _e: RuleBroken => .Err(Error.Truncated { at: .Connected })
+        _e: BadSignature => .Err(Error.Truncated { at: .Connected })
+        _e: CertRejected => .Err(Error.Truncated { at: .Connected })
+    }
+    let client: T12Client = match move client_res {
+        .Ok(c) => c
+        .Err(e) => { Tls.close(move conn); fail e }
+    }
+    let flight: Vec<u8> = t12_client_flight(mut client)
+    tx = []
+    let step = try Tls.step(conn, mut flight, mut tx)
+    if !(step is .Ok(.ServerEstablished { .. })) { Tls.close(move conn); fail Error.Truncated { at: .Finished } }
+    (conn, client)
+}
+
+test "TLS 1.2: a call that only TLS 1.3 can answer leaves the connection open" {
+    provide { tls.Unaudited } {
+        let (conn, client) = t12_conn()?
+        let tx: Vec<u8> = []
+        let updated = try Tls.update_keys(conn, .NotRequested, mut tx)
+        let untouched: bool = tx.is_empty() && Tls.is_alive(conn)
+        let sealed = try Tls.seal(conn, "after", mut tx)
+        let queued: bool = Tls.close_notify(move conn, mut tx)
+        assert updated is .Err(.Protocol { rule: .Renegotiation, .. }) && untouched && sealed is .Ok(_) && queued
+        // Its Finished was the first record.
+        client.read.seq = 1
+        let plain = std.bytes.Bytes.new()
+        let rx = std.bytes.Bytes.from_vec(move tx)
+        while rx.len() > 0 {
+            let Frame.Whole { len, .. } = record_frame(rx.view_of())? else { fail RuleBroken { rule: .BadRecord } }
+            let _ = client.read.open(rx.view_of()[0..5 + len], mut plain)?
+            rx.consume(5 + len)
+        }
+        assert plain.view_of().eq(hex("61667465720100").view_of())
+    }
+}
+
+test "TLS 1.2: what's still to be sent goes out after the client's close_notify" {
+    let (session, client) = t12_session(.Aes128GcmSha256)?
+    let got = try { t12_hears(mut session, mut client, .Alert, "0100")? } catch { e => { session.abort(); fail e } }
+    let tx = std.bytes.Bytes.with_capacity(4096)
+    let sealed = session.seal("the end of an answer", mut tx)
+    session.abort()
+    let plain = std.bytes.Bytes.new()
+    let _ = client.read.open(tx.view_of(), mut plain)?
+    assert got.0 == .Some(.PeerClosed) && sealed == .Ok(()) && plain.view_of().eq("the end of an answer")
+}
+
+/// What a server makes of one hello: the error, the phase it then waits in, and what it sent.
+priv fn t12_answer(move server: TlsServer, hello: [u8], chunk: u64) -> (Option<Error>, Option<Phase>, Vec<u8>) {
+    let first: ServerHandshake = server.handshake(hex32(SHT_SERVER_SEED))
+    server.close()
+    let tx = std.bytes.Bytes.new()
+    let error: Option<Error> = .None
+    let phase: Option<Phase> = .None
+    try {
+        match t12_feed(move first, t12_record(.Handshake, hello).view_of(), chunk, mut tx)? {
+            .NeedMore { hs } => { phase = .Some(hs.abort()) }
+            .Established { session, .. } => session.abort()
+        }
+    } catch { e => { error = .Some(e) } }
+    (error, phase, tx.into_vec())
+}
+
+test "after a HelloRetryRequest a 1.2 hello is refused, with no bytes of 1.2" {
+    let suites: Vec<u16> = [0x1301, 0xc02b]
+    // A 1.3 hello with an empty key_share asks for a retry; then the same client drops 1.3.
+    let first: Vec<u8> = t12_hello(T12Offer { suites: suites.clone(), versions: [0x0304, 0x0303], more: "003300020000" })
+    let second: Vec<u8> = t12_hello(T12Offer { suites: suites.clone() })
+    let server: TlsServer = t12_server(.P256)?
+    let hs: ServerHandshake = server.handshake(hex32(SHT_SERVER_SEED))
+    server.close()
+    let tx = std.bytes.Bytes.new()
+    let waiting: ServerHandshake = match t12_feed(move hs, t12_record(.Handshake, first.view_of()).view_of(), 1 << 20, mut tx)? {
+        .NeedMore { hs: next } => next
+        .Established { session, .. } => { session.abort(); fail Error.Truncated { at: .Connected } }
+    }
+    // It was a HelloRetryRequest: its random starts so.
+    let retried: bool = tx.view_of()[11..15].eq(hex("cf21ad74").view_of())
+    let got: (Option<Error>, Vec<u8>) = t12_ends(move waiting, t12_record(.Handshake, second.view_of()).view_of())
+    assert retried
+    assert got.0 == .Some(Error.Protocol { rule: .VersionDowngrade, at: .ClientHello }) && got.1 == hex("15030300020246")
+}
+
+test "a second supported_versions that offers 1.3 is refused, not 1.2" {
+    let hello: Vec<u8> = t12_hello(T12Offer { versions: [0x0303], more: "002b0003020304" })
+    let got = t12_refusal(t12_server(.P256)?, hello.view_of())
+    assert got == (Error.Protocol { rule: .IllegalParameter, at: .ClientHello }, 47)
+}
+
+test "a damaged hello that offered 1.3 gets the same answer whether 1.2 is on or not" {
+    let both = hex(HS_B_CLIENT_HELLO)
+    let good: Vec<u8> = std.slice.to_vec(both.view_of()[5..both.len()])
+    let seed: u64 = 0x1234567890abcdef
+    let as12: u64 = 0
+    let same: u64 = 0
+    for _ in 0..1000 {
+        let bad: Vec<u8> = t12_damage(good.view_of(), mut seed)
+        if bad.len() < 5 { continue }
+        // Keep the message whole, so that damage reaches the reader.
+        let n: u64 = bad.len() - 4
+        bad[0] = 1; bad[1] = 0; bad[2] = (n >> 8).to_u8(); bad[3] = (n & 0xff).to_u8()
+        let on = t12_answer(t12_server(.Ed25519)?, bad.view_of(), 1 << 20)
+        let off = t12_answer(t12_server(.Ed25519, [], [], [], .Tls13)?, bad.view_of(), 1 << 20)
+        if on.0 == off.0 && on.1 == off.1 && on.2.view_of().eq(off.2.view_of()) { same += 1 } else {
+            as12 += 1
+            if !srv12_is_offer(bad.view_of()) { std.test.fail_msg("differs and is no 1.2 offer") }
+            // The bytes of an offer of 1.3 (002b .. 0304) must be gone.
+            for i in 0..bad.len() - 7 {
+                if bad[i] == 0 && bad[i + 1] == 0x2b && bad[i + 2] == 0 && bad[i + 3] == 3 && bad[i + 4] == 2 && bad[i + 5] == 3 && bad[i + 6] == 4 {
+                    // It may stand behind a length that swallows it: then the walk never meets it.
+                    if on.1 == .Some(.ClientKeyExchange) { std.test.fail_msg("1.2 for a hello that still lists 1.3") }
+                }
+            }
+        }
+    }
+    if same < 500 { std.test.fail_msg("same=${same} as12=${as12}") }
+}
+
+priv fn t12_pick(pool: [u16], mut seed: u64) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for _ in 0..fuzz_step(mut seed) % 5 { out.push(pool[fuzz_step(mut seed) % pool.len]) }
+    out
+}
+
+priv fn t12_has(list: Vec<u16>, code: u16) -> bool { for c in list { if c == code { return true } }; false }
+
+test "random TLS 1.2 offers are taken exactly when a model from the RFCs says so" {
+    let seed: u64 = 0xfeedface12345678
+    let suites: [u16] = [0xc02bu16, 0xc02fu16, 0xc02cu16, 0xc030u16, 0xcca9u16, 0xcca8u16, 0x1301u16, 0x00ffu16, 0xc013u16, 0x5600u16, 0x0a0au16]
+    let groups: [u16] = [29u16, 23u16, 24u16, 25u16, 0x11ecu16]
+    let signs: [u16] = [0x0403u16, 0x0503u16, 0x0807u16, 0x0804u16, 0x0805u16, 0x0401u16, 0x0601u16, 0x0201u16, 0x0203u16, 0x0809u16]
+    let taken: u64 = 0
+    for i in 0..1500 {
+        let key: T12Key = match i % 16 { 0 => .Rsa, 1 => .P384, n => if n % 2 == 0 { .P256 } else { .Ed25519 } }
+        let offer = T12Offer {
+            suites: t12_pick(suites, mut seed), groups: t12_pick(groups, mut seed), signs: t12_pick(signs, mut seed),
+            master_secret: fuzz_step(mut seed) % 8 != 0,
+        }
+        if offer.suites.len() == 0 { offer.suites.push(0xc02b); offer.suites.push(0xc030) }
+        let rsa: bool = key is .Rsa
+        let suite: bool = if rsa { t12_has(offer.suites, 0xc02f) || t12_has(offer.suites, 0xc030) || t12_has(offer.suites, 0xcca8) } else { t12_has(offer.suites, 0xc02b) || t12_has(offer.suites, 0xc02c) || t12_has(offer.suites, 0xcca9) }
+        let sign: bool = match key {
+            .Rsa => t12_has(offer.signs, 0x0804) || t12_has(offer.signs, 0x0805) || t12_has(offer.signs, 0x0401) || t12_has(offer.signs, 0x0601)
+            .P256 => t12_has(offer.signs, 0x0403) && t12_has(offer.groups, 23)
+            .P384 => t12_has(offer.signs, 0x0503) && t12_has(offer.groups, 24)
+            .Ed25519 => t12_has(offer.signs, 0x0807)
+        }
+        let group: bool = t12_has(offer.groups, 29) || t12_has(offer.groups, 23) || t12_has(offer.groups, 24)
+        let want: bool = suite && sign && group && offer.master_secret && !t12_has(offer.suites, 0x5600)
+        let hello: Vec<u8> = t12_hello(offer)
+        let (error, phase, tx) = t12_answer(t12_server(key)?, hello.view_of(), 1 + fuzz_step(mut seed) % 400)
+        if want {
+            if !(phase == .Some(.ClientKeyExchange)) { std.test.fail_msg("round $i refused") }
+            // Every length, the signature and the choices are checked in there.
+            let c: T12Client = t12_client(hello.view_of(), tx.view_of())?
+            if !t12_has(offer.suites, c.suite_code) || !t12_has(offer.groups, c.group.code()) || !t12_has(offer.signs, c.sign_code) { std.test.fail_msg("round $i chose what wasn't offered") }
+            taken += 1
+        } else if error is .None || tx.len() != 7 { std.test.fail_msg("round $i taken") }
+    }
+    if taken < 50 { std.test.fail_msg("taken=${taken}") }
+}
+
 test "fuzz TLS 1.2 ClientHello" {
     // Every extension the reader looks into, and a few it doesn't.
     let good: Vec<u8> = t12_hello(T12Offer { alpn: ["h2", "postgresql"], versions: [0x0303, 0x0302], more: "000b00020100ff0100010000230000000500050100000000" })
@@ -974,11 +1182,8 @@ test "fuzz TLS 1.2 client flight" {
         let (hs, client) = t12_meet(t12_server(.Ed25519, [], [.X25519])?, T12Offer {})?
         let good: Vec<u8> = t12_client_flight(mut client)
         let bad: Vec<u8> = t12_damage(good.view_of(), mut seed)
-        // Damage behind a whole flight comes too late to matter, and a record's version is read only
-        // once it's protected (RFC 5246 appendix E.1).
-        let harmless: bool = bad.len() >= good.len() && bad.view_of()[0..good.len()].eq(good.view_of())
-        for at in [1u64, 2u64, 43u64, 44u64] { if at < bad.len() { bad[at] = good[at] } }
-        if harmless || (bad.len() >= good.len() && bad.view_of()[0..good.len()].eq(good.view_of())) { let _ = hs.abort(); continue }
+        // Damage behind a whole flight comes too late to matter.
+        if bad.len() >= good.len() && bad.view_of()[0..good.len()].eq(good.view_of()) { let _ = hs.abort(); continue }
         let tx = std.bytes.Bytes.new()
         try {
             match t12_feed(move hs, bad.view_of(), 1 + fuzz_step(mut seed) % 200, mut tx)? {

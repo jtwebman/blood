@@ -1591,3 +1591,44 @@ test "Stream.from_conn with peer_closed fails closed when draining queued output
     }
     }
 }
+
+/// Connections that refuse to seal, and are fine otherwise, as with TLS 1.2 once its key may do no more.
+priv layer SealsNoMore: tls.Tls {
+    fn open_client(_server_name: tls.ServerName, _roots: std.sync.Shared<tls.TrustStore>, _alpn: [str], _sig_schemes: [tls.SigScheme], _seed: [u8; 32], _now: std.time.Timestamp) -> tls.Conn fails { tls.Error } { fail tls.Error.Disabled }
+    fn open_server(move config: tls.ServerConfig) -> tls.Server fails { tls.Error, tls.ServerConfigError } {
+        config.wipe()
+        fail tls.Error.Disabled
+    }
+    fn accept(_server: tls.Server, _seed: [u8; 32]) -> tls.Conn fails { tls.Error } { fail tls.Error.Disabled }
+    fn close_server(move server: tls.Server) { server.abandon() }
+    fn step(_c: tls.Conn, mut _rx: Vec<u8>, mut _tx: Vec<u8>) -> tls.Step fails { tls.Error } { fail tls.Error.Disabled }
+    fn open_record(_c: tls.Conn, mut _rx: Vec<u8>, mut _plain: Vec<u8>, mut _tx: Vec<u8>) -> tls.Opened fails { tls.Error } { fail tls.Error.Disabled }
+    fn seal_pair(_c: tls.Conn, _head: [u8], _body: [u8], mut _tx: Vec<u8>) fails { tls.Error } { fail tls.Error.Protocol { rule: .SeqOverflow, at: .Connected } }
+    fn update_keys(_c: tls.Conn, _request: tls.UpdateRequest, mut _tx: Vec<u8>) fails { tls.Error } { fail tls.Error.Disabled }
+    fn is_alive(_c: tls.Conn) -> bool { true }
+    fn peer_closed(_c: tls.Conn) -> bool { false }
+    fn close_notify(move c: tls.Conn, mut tx: Vec<u8>) -> bool {
+        c.abandon()
+        for byte in std.bytes.of_str("goodbye") { tx.push(byte) }
+        true
+    }
+    fn close(move c: tls.Conn) { c.abandon() }
+}
+
+test "a stream whose connection seals no more still says goodbye" {
+    provide { std.sys.Net.Live } {
+        provide { SealsNoMore } {
+            let (listener, near, far) = pair()?
+            std.sys.Net.close(move listener) ?? ()
+            let stream = Stream.from_conn(Wire.new(move near), tls.Conn.mint(tls.Conn.Issuer.next(), 0, 0), .None)
+            let (left, flow) = stream.write("too much")
+            let alive: bool = left.is_alive()
+            let closed: Flush = left.shutdown_write().close()
+            let got = std.bytes.Bytes.new()
+            while got.len() < 7 { if (std.sys.Net.recv_upto(far, mut got, 64) ?? 0) == 0 { break } }
+            std.sys.Net.close(move far) ?? ()
+            assert flow == Flow.Failed { error: tls.Error.Protocol { rule: .SeqOverflow, at: .Connected } }
+            assert alive && closed == Flush.Done && got.view_of().eq("goodbye")
+        }
+    }
+}

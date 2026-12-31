@@ -115,10 +115,12 @@ priv fn srv12_parts(msg: [u8]) -> Hello12Parts fails { RuleBroken } {
 
 /// Whether the hello in `msg` is one for TLS 1.2: it offers 1.2 and not 1.3. Where the client
 /// lists its versions that list alone decides, and otherwise the hello's own (RFC 8446 §4.2.1).
-/// Any other hello, a malformed one too, is for `srv_read_client_hello` to judge.
+/// Any other hello, a malformed one too, is for `srv_read_client_hello` to judge, and so is one that
+/// calls itself SSL 3.0 or older, whatever it lists (§D.5).
 priv fn srv12_is_offer(msg: [u8]) -> bool {
     try {
         let parts: Hello12Parts = srv12_parts(msg)?
+        if parts.version <= 0x0300 { return false }
         let exts: HsReader = parts.exts
         while exts.at < exts.end {
             let ty: u16 = hs_u16(mut exts, msg)?
@@ -224,7 +226,7 @@ priv fn srv12_read_client_hello(cfg: SharedServerConfig, msg: [u8]) -> Hello12 f
             let verify_data: HsReader = hs_vec(mut r, msg, 1)?
             hs_done(r)?
             // RFC 5746 §3.6: what a client that is renegotiating fills in.
-            if hs_left(verify_data) != 0 { fail RuleBroken { rule: .Renegotiation } }
+            if hs_left(verify_data) != 0 { fail RuleBroken { rule: .RenegotiatedHello } }
             renegotiation_info = true
         }
     }

@@ -132,7 +132,7 @@ Migration {
         .Note { symbol: "parquet.FilterSumResult", message: "replaces parallel sums: Vec<I128> and has_val: Vec<bool> with sums: Vec<Option<I128>> (.None when no non-null row matched)", origin: .Blood }
         .Note { symbol: "tls.Alert", message: "gains InappropriateFallback (RFC 7507), so an exhaustive match needs an arm for it", origin: .Blood }
         .Note { symbol: "tls.Phase", message: "gains ClientKeyExchange and ChangeCipherSpec, which only a TLS 1.2 server gives, so an exhaustive match needs arms for them", origin: .Blood }
-        .Note { symbol: "tls.Rule", message: "gains InappropriateFallback and NoExtendedMasterSecret, which only a TLS 1.2 server gives, so an exhaustive match needs arms for them", origin: .Blood }
+        .Note { symbol: "tls.Rule", message: "gains InappropriateFallback, NoExtendedMasterSecret and RenegotiatedHello, which only a TLS 1.2 server gives, so an exhaustive match needs arms for them", origin: .Blood }
         .Note { symbol: "tls.ServerConfig", message: "gains min_version: Version = .Tls13; set .Tls12 to take clients without TLS 1.3 as well", origin: .Blood }
         .Note { symbol: "tls.ServerConfigError", message: "gains UnsupportedVersion, which tls.awslc fails with for min_version .Tls12, so an exhaustive match needs an arm for it", origin: .Blood }
         .Note { symbol: "tls.ServerPeer", message: "gains version: Version = .Tls13", origin: .Blood }

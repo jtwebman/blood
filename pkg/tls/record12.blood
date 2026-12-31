@@ -57,6 +57,12 @@ priv fn half12(alg: AeadAlg, key: [u8], iv: [u8]) -> HalfConn
     h
 }
 
+/// The same direction once more, so that `h` can be wiped where it is instead of being moved.
+priv fn half12_again(h: HalfConn) -> HalfConn {
+    let alg: AeadAlg = h.key.alg()
+    HalfConn { key: AeadKey.new(alg, h.key.key[0..alg.key_len()]), iv: h.iv, seq: h.seq, version: h.version, blocks: h.blocks }
+}
+
 /// additional_data = seq_num || type || version || length of the content (RFC 5246 §6.2.3.3).
 priv fn half12_aad(seq: u64, kind: RecordKind, len: u64) -> [u8; 13] {
     let aad: [u8; 13] = [0; 13]
