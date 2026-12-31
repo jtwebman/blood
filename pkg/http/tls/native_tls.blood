@@ -230,6 +230,8 @@ priv fn map_rule(rule: tls.Rule) -> http.TlsErrorKind {
             | tls.Rule.BadCertificateVerify
             | tls.Rule.BadFinished
             | tls.Rule.UnsupportedPsk
+            | tls.Rule.InappropriateFallback
+            | tls.Rule.NoExtendedMasterSecret
             | tls.Rule.SecondHelloRetry => http.TlsErrorKind.Handshake,
         tls.Rule.ChainTooLarge => http.TlsErrorKind.BadCert,
         tls.Rule.BadRecord

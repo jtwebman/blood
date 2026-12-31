@@ -1,0 +1,1030 @@
+/// TLS 1.2 server tests. The client here is written from RFC 5246 and knows both sides' messages;
+/// `tls12_openssl_tests.blood` replays what OpenSSL sent.
+namespace tls
+
+test "prf12 gives the published answers" {
+    // The vectors for P_SHA256 and P_SHA384 that went round the TLS working group, again by
+    // `openssl kdf TLS1-PRF`.
+    let secret: Vec<u8> = hex("9bbe436ba940f017b17652849a71db35")
+    let seed: Vec<u8> = hex("a0ba9f936cda311827a6f796ffd5198c")
+    let out: [u8; 100] = [0; 100]
+    prf12(.Sha256, secret.view_of(), "test label", seed.view_of(), mut out)
+    assert out.eq(hex("e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66").view_of())
+    prf12(.Sha384, secret.view_of(), "test label", seed.view_of(), mut out)
+    assert out.eq(hex("dd88775cd827187b67a3f7652b5c13f715791cc46e0274a6d3fb16651103defc544cd8afb68369a219bb918b8b21ddb1764af0a70339e6dec085e574f655851ba692513203536bdfc3675e53768210f0a2389dd324311a440c7c30ef44b391d914c3b0c7").view_of())
+    // A shorter answer is the start of a longer one.
+    let short: [u8; 12] = [0; 12]
+    prf12(.Sha384, secret.view_of(), "test label", seed.view_of(), mut short)
+    assert short.eq(out[0..12])
+}
+
+test "rsa_pkcs1_sign_message makes the signature OpenSSL makes" {
+    let key = ServerKey.from_pem(RSRP_RSA2048_KEY)?
+    let secret: Vec<u8> = std.slice.to_vec(key.expose_secret())
+    key.wipe()
+    let hashes: [HashAlg] = [.Sha256, .Sha384, .Sha512]
+    let want: [str] = [
+        "c4ae45edf995a87b5a2c2cebdeddfac7832dd657de10081516da928c61f03145",
+        "10b2b11c5dcb5ad7ef0a46604ac3f612d94fecc98dd230c2c2ebad15bbd474b6",
+        "d5f03ce7fe37a2bd02600cebac7ffb7f9cc5a4b59ab2eee970a4181dfc430131",
+    ]
+    for i in 0..3 {
+        let sig: Vec<u8> = rsa_pkcs1_sign_message(secret.view_of(), hashes[i], "tls 1.2", [i.to_u8(); 32])?
+        let digest: [u8; 32] = [0; 32]
+        hash_into(.Sha256, sig.view_of(), mut digest)
+        assert sig.len() == 256 && digest.eq(hex(want[i]).view_of())
+    }
+}
+
+test "rsa_pkcs1_sign_message refuses a secret that isn't an RSA key" {
+    let is_refused: bool = try { let _ = rsa_pkcs1_sign_message("short", .Sha256, "m", [0; 32])?; false } catch { BadSignature { .. } => true }
+    assert is_refused
+}
+
+test "tls12_suite_code names each suite of RFC 5289 and RFC 7905" {
+    let want: [u16] = [0xc02bu16, 0xc02fu16, 0xc02cu16, 0xc030u16, 0xcca9u16, 0xcca8u16]
+    let got: Vec<u16> = []
+    for suite in SUITES { got.push(tls12_suite_code(suite, .P256)); got.push(tls12_suite_code(suite, .Rsa)) }
+    assert got.view_of().eq(want)
+}
+
+/// What a test client offers. The defaults complete with every key of `t12_server`.
+priv struct T12Offer {
+    priv version: u16 = 0x0303
+    priv versions: Vec<u16> = []
+    priv suites: Vec<u16> = [0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8]
+    priv compression: Vec<u8> = [0]
+    priv groups: Vec<u16> = [29, 23, 24]
+    priv signs: Vec<u16> = [0x0403, 0x0503, 0x0807, 0x0804, 0x0401]
+    priv name: str = "example.test"
+    priv alpn: Vec<str> = []
+    priv master_secret: bool = true
+    /// Whole extensions to put behind the others.
+    priv more: str = ""
+}
+
+priv fn t12_codes(ty: u16, codes: Vec<u16>, width: u64, mut out: std.bytes.Bytes) {
+    if codes.len() == 0 { return }
+    push_be16(mut out, ty)
+    let ext: u64 = hs_open_len(mut out, 2)
+    let list: u64 = hs_open_len(mut out, width)
+    for code in codes { push_be16(mut out, code) }
+    hs_close_len(mut out, list, width)
+    hs_close_len(mut out, ext, 2)
+}
+
+priv const T12_CLIENT_RANDOM: [u8; 32] = [0xc1; 32]
+
+priv fn t12_hello(offer: T12Offer) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(1)
+    let body: u64 = hs_open_len(mut out, 3)
+    push_be16(mut out, offer.version)
+    out.push_bytes(T12_CLIENT_RANDOM)
+    out.push_byte(0)
+    let suites: u64 = hs_open_len(mut out, 2)
+    for code in offer.suites { push_be16(mut out, code) }
+    hs_close_len(mut out, suites, 2)
+    let compression: u64 = hs_open_len(mut out, 1)
+    out.push_bytes(offer.compression.view_of())
+    hs_close_len(mut out, compression, 1)
+    let exts: u64 = hs_open_len(mut out, 2)
+    if offer.name.len > 0 {
+        push_be16(mut out, 0)
+        let ext: u64 = hs_open_len(mut out, 2)
+        let list: u64 = hs_open_len(mut out, 2)
+        out.push_byte(0)
+        let name: u64 = hs_open_len(mut out, 2)
+        out.push_str(offer.name)
+        hs_close_len(mut out, name, 2)
+        hs_close_len(mut out, list, 2)
+        hs_close_len(mut out, ext, 2)
+    }
+    t12_codes(43, offer.versions, 1, mut out)
+    t12_codes(10, offer.groups, 2, mut out)
+    t12_codes(13, offer.signs, 2, mut out)
+    if offer.alpn.len() > 0 {
+        push_be16(mut out, 16)
+        let ext: u64 = hs_open_len(mut out, 2)
+        let list: u64 = hs_open_len(mut out, 2)
+        for proto in offer.alpn { out.push_byte(proto.len.to_u8()); out.push_str(proto) }
+        hs_close_len(mut out, list, 2)
+        hs_close_len(mut out, ext, 2)
+    }
+    if offer.master_secret { push_be16(mut out, 23); push_be16(mut out, 0) }
+    out.push_bytes(hex(offer.more).view_of())
+    hs_close_len(mut out, exts, 2)
+    hs_close_len(mut out, body, 3)
+    out.into_vec()
+}
+
+priv fn t12_record(kind: RecordKind, content: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_plain_record(kind, 0x0303, content, mut out)
+    out.into_vec()
+}
+
+@derive(Copy)
+priv enum T12Key { Ed25519, P256, P384, Rsa }
+
+priv fn t12_server(key: T12Key, move suites: Vec<CipherSuite> = [], move groups: Vec<Group> = [], move alpn: Vec<str> = [], min_version: Version = .Tls12) -> TlsServer fails { ServerConfigError } {
+    let names: Vec<str> = ["example.test"]
+    let identity: ServerIdentity = match key {
+        .Ed25519 => ServerIdentity { chain: [hex(SHT_LEAF)], key: ServerKey.ed25519(hex32(SHT_KEY)), names }
+        .P256 => ServerIdentity { chain: [hex(SHT_P256_LEAF)], key: ServerKey.p256(hex32(SHT_P256_KEY))?, names }
+        .P384 => ServerIdentity.from_pem(RSRP_P384_CHAIN, RSRP_P384_KEY, names)?
+        .Rsa => ServerIdentity.from_pem(RSRP_RSA2048_CHAIN, RSRP_RSA2048_KEY, names)?
+    }
+    TlsServer.from_config(ServerConfig { identities: [identity], fallback: .Some(0), suites, groups, alpn, min_version })?
+}
+
+/// What the client makes of the server's flight.
+priv struct T12Client {
+    priv suite_code: u16
+    priv group: Group
+    priv server_random: [u8; 32]
+    priv hello_exts: Vec<u8>
+    priv sign_code: u16
+    /// ClientKeyExchange, whole.
+    priv key_exchange: Vec<u8>
+    priv client_finished: [u8; 16]
+    priv server_finished: [u8; 16]
+    priv write: T12Half
+    priv read: T12Half
+}
+
+/// One direction, as plain values: each record builds its `HalfConn` and wipes it again.
+priv struct T12Half { priv alg: AeadAlg, priv key: Vec<u8>, priv iv: Vec<u8>, priv seq: u64 = 0 }
+
+priv fn T12Half.seal(mut h: T12Half, kind: RecordKind, content: [u8], mut out: std.bytes.Bytes) {
+    let half: HalfConn = half12(h.alg, h.key.view_of(), h.iv.view_of())
+    half.seq = h.seq
+    half.seal(kind, content, mut out)
+    half.wipe()
+    h.seq += 1
+}
+
+priv fn T12Half.open(mut h: T12Half, record: [u8], mut plain: std.bytes.Bytes) -> RecordKind fails { RuleBroken } {
+    let half: HalfConn = half12(h.alg, h.key.view_of(), h.iv.view_of())
+    half.seq = h.seq
+    let kind: Result<RecordKind, RuleBroken> = try { .Ok(half.open(record, mut plain)?) } catch { e => .Err(e) }
+    half.wipe()
+    h.seq += 1
+    kind?
+}
+
+priv fn t12_suite(code: u16) -> CipherSuite {
+    if code == 0xc02b || code == 0xc02f { .Aes128GcmSha256 } else if code == 0xc02c || code == 0xc030 { .Aes256GcmSha384 } else { .ChaCha20Poly1305Sha256 }
+}
+
+/// Reads ServerHello..ServerHelloDone from one record or several, checks the signature with the
+/// leaf's key, and works out everything the client still has to send.
+priv fn t12_client(hello: [u8], records: [u8]) -> T12Client needs { std.test.Asserts } fails { RuleBroken, BadSignature, CertRejected } {
+    let flight = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < records.len {
+        let Frame.Whole { kind: RecordKind.Handshake, len } = record_frame(records[at..records.len])? else { fail RuleBroken { rule: .BadRecord } }
+        assert records[at + 1] == 3 && records[at + 2] == 3
+        flight.push_bytes(records[at + 5..at + 5 + len])
+        at += 5 + len
+    }
+    let src: [u8] = flight.view_of()
+    let r = HsReader { at: 0, end: src.len }
+
+    assert hs_u8(mut r, src)? == 2
+    let sh: HsReader = hs_vec(mut r, src, 3)?
+    assert hs_u16(mut sh, src)? == 0x0303
+    let random_at: u64 = hs_take(mut sh, 32)?
+    let server_random: [u8; 32] = array32(src[random_at..random_at + 32])
+    assert hs_left(hs_vec(mut sh, src, 1)?) == 0
+    let suite_code: u16 = hs_u16(mut sh, src)?
+    assert hs_u8(mut sh, src)? == 0
+    let exts: HsReader = hs_vec(mut sh, src, 2)?
+    hs_done(sh)?
+    let hello_exts: Vec<u8> = std.slice.to_vec(src[exts.at..exts.end])
+
+    assert hs_u8(mut r, src)? == 11
+    let cert_msg: HsReader = hs_vec(mut r, src, 3)?
+    let certs: HsReader = hs_vec(mut cert_msg, src, 3)?
+    hs_done(cert_msg)?
+    let leaf: HsReader = hs_vec(mut certs, src, 3)?
+    let der: [u8] = src[leaf.at..leaf.end]
+
+    assert hs_u8(mut r, src)? == 12
+    let ske: HsReader = hs_vec(mut r, src, 3)?
+    let params_at: u64 = ske.at
+    assert hs_u8(mut ske, src)? == 3
+    let group: Group = Group.from_code(hs_u16(mut ske, src)?) ?? fail RuleBroken { rule: .NoCommonGroup }
+    let point: HsReader = hs_vec(mut ske, src, 1)?
+    let signed = std.bytes.Bytes.new()
+    signed.push_bytes(T12_CLIENT_RANDOM)
+    signed.push_bytes(server_random)
+    signed.push_bytes(src[params_at..ske.at])
+    let sign_code: u16 = hs_u16(mut ske, src)?
+    let sig: HsReader = hs_vec(mut ske, src, 2)?
+    hs_done(ske)?
+    t12_check_signature(der, sign_code, signed.view_of(), src[sig.at..sig.end])?
+
+    assert hs_u8(mut r, src)? == 14
+    assert hs_left(hs_vec(mut r, src, 3)?) == 0
+    hs_done(r)?
+
+    let suite: CipherSuite = t12_suite(suite_code)
+    let private: [u8; 48] = [0; 48]
+    hs_private_into([0x5e; 32], group, .Client, mut private)
+    let public: [u8; 97] = [0; 97]
+    let public_len: u64 = hs_share_into(private, group, mut public)
+    let cke = std.bytes.Bytes.new()
+    cke.push_byte(16)
+    let body: u64 = hs_open_len(mut cke, 3)
+    cke.push_byte(public_len.to_u8())
+    cke.push_bytes(public[0..public_len])
+    hs_close_len(mut cke, body, 3)
+    let shared = Secret48.from_array([0; 48])
+    let shared_len: u64 = try { hs_shared_into(mut private, group, src[point.at..point.end], mut shared)? } catch { err => { shared.wipe(); fail err } }
+
+    let hash: HashAlg = suite.hash()
+    let n: u64 = hash.len()
+    let log = std.bytes.Bytes.new()
+    log.push_bytes(hello)
+    log.push_bytes(src)
+    log.push_bytes(cke.view_of())
+    let digest: [u8; 64] = [0; 64]
+    hash_into(hash, log.view_of(), mut digest[0..n])
+    let master: [u8; 48] = [0; 48]
+    prf12(hash, shared.bytes[0..shared_len], "extended master secret", digest[0..n], mut master)
+    shared.wipe()
+    let seed = std.bytes.Bytes.new()
+    seed.push_bytes(server_random)
+    seed.push_bytes(T12_CLIENT_RANDOM)
+    let key_len: u64 = suite.aead().key_len()
+    let iv_len: u64 = if suite is .ChaCha20Poly1305Sha256 { 12 } else { 4 }
+    let keys: Vec<u8> = Vec.filled(2 * key_len + 2 * iv_len, 0u8)
+    prf12(hash, master, "key expansion", seed.view_of(), mut keys)
+    let client_finished: [u8; 16] = t12_finished(hash, master, "client finished", log.view_of())
+    log.push_bytes(client_finished)
+    let all: [u8] = keys.view_of()
+    T12Client {
+        suite_code, group, server_random, hello_exts, sign_code, key_exchange: cke.into_vec(), client_finished,
+        server_finished: t12_finished(hash, master, "server finished", log.view_of()),
+        write: T12Half { alg: suite.aead(), key: std.slice.to_vec(all[0..key_len]), iv: std.slice.to_vec(all[2 * key_len..2 * key_len + iv_len]) },
+        read: T12Half { alg: suite.aead(), key: std.slice.to_vec(all[key_len..2 * key_len]), iv: std.slice.to_vec(all[2 * key_len + iv_len..all.len]) },
+    }
+}
+
+priv fn t12_finished(hash: HashAlg, master: [u8; 48], label: str, log: [u8]) -> [u8; 16] {
+    let digest: [u8; 64] = [0; 64]
+    hash_into(hash, log, mut digest[0..hash.len()])
+    let msg: [u8; 16] = [0; 16]
+    msg[0] = 20
+    msg[3] = 12
+    prf12(hash, master, label, digest[0..hash.len()], mut msg[4..16])
+    msg
+}
+
+priv fn t12_check_signature(leaf: [u8], code: u16, signed: [u8], sig: [u8]) fails { RuleBroken, BadSignature, CertRejected } {
+    let cert: Cert = Cert.parse(leaf)?
+    let hash: HashAlg = match code { 0x0401 | 0x0403 | 0x0804 => .Sha256, 0x0501 | 0x0503 | 0x0805 => .Sha384, _ => .Sha512 }
+    let digest: [u8; 64] = [0; 64]
+    hash_into(hash, signed, mut digest[0..hash.len()])
+    if code == 0x0401 || code == 0x0501 || code == 0x0601 {
+        let PublicKey.Rsa { n, e, .. } = cert.key else { fail BadSignature {} }
+        rsa_pkcs1_verify(span_bytes(leaf, n), span_bytes(leaf, e), hash, digest[0..hash.len()], sig)?
+    } else {
+        let scheme: SigScheme = SigScheme.from_code(code) ?? fail RuleBroken { rule: .BadSignatureScheme }
+        verify_signature(scheme.alg(), cert.key, leaf, signed, sig)?
+    }
+}
+
+/// Gives the server `bytes`, `chunk` at a time, until it has them all, is done or fails.
+priv fn t12_feed(move first: ServerHandshake, bytes: [u8], chunk: u64, mut tx: std.bytes.Bytes) -> ServerProgress fails { Error } {
+    let rx = std.bytes.Bytes.new()
+    sht_drive(move first, bytes, chunk, mut rx, mut tx)?
+}
+
+/// A server that has answered `offer` and waits, and the client it answered.
+priv fn t12_meet(move server: TlsServer, offer: T12Offer) -> (ServerHandshake, T12Client) needs { std.test.Asserts } fails { Error, RuleBroken, BadSignature, CertRejected } {
+    let first: ServerHandshake = server.handshake(hex32(SHT_SERVER_SEED))
+    server.close()
+    let hello: Vec<u8> = t12_hello(offer)
+    let tx = std.bytes.Bytes.new()
+    match t12_feed(move first, t12_record(.Handshake, hello.view_of()).view_of(), 1 << 20, mut tx)? {
+        .NeedMore { hs } => {
+            let client: T12Client = try { t12_client(hello.view_of(), tx.view_of())? } catch { e => { let _ = hs.abort(); fail e } }
+            (hs, client)
+        }
+        .Established { session, .. } => { session.abort(); fail Error.Truncated { at: .Connected } }
+    }
+}
+
+/// ClientKeyExchange, ChangeCipherSpec and Finished, as three records.
+priv fn t12_client_flight(mut c: T12Client) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_plain_record(.Handshake, 0x0303, c.key_exchange.view_of(), mut out)
+    push_dummy_ccs(mut out)
+    c.write.seal(.Handshake, c.client_finished, mut out)
+    out.into_vec()
+}
+
+/// Finishes the handshake and checks the server's ChangeCipherSpec and Finished.
+priv fn t12_finish(move hs: ServerHandshake, mut client: T12Client, chunk: u64) -> (Session, ServerPeer) fails { Error } {
+    let flight: Vec<u8> = t12_client_flight(mut client)
+    let tx = std.bytes.Bytes.new()
+    match t12_feed(move hs, flight.view_of(), chunk, mut tx)? {
+        .NeedMore { hs: still } => fail Error.Truncated { at: still.abort() }
+        .Established { session, peer } => {
+            let sent: [u8] = tx.view_of()
+            let plain = std.bytes.Bytes.new()
+            let ok: bool = try {
+                sent.len > 6 && sent[0..6].eq(DUMMY_CCS) && (client.read.open(sent[6..sent.len], mut plain)? is .Handshake) && plain.view_of().eq(client.server_finished)
+            } catch { RuleBroken { .. } => false }
+            if !ok { session.abort(); fail Error.Protocol { rule: .BadFinished, at: .Connected } }
+            (session, peer)
+        }
+    }
+}
+
+/// Both sides send `text`, and the server ends with close_notify.
+priv fn t12_talk(mut s: Session, mut client: T12Client, text: [u8]) needs { std.test.Asserts } fails { Error, RuleBroken } {
+    let rx = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len {
+        let end: u64 = std.num.min<u64>(at + 16384, text.len)
+        client.write.seal(.ApplicationData, text[at..end], mut rx)
+        at = end
+    }
+    let plain = std.bytes.Bytes.new()
+    let tx = std.bytes.Bytes.new()
+    while rx.len() > 0 { assert s.open(mut rx, mut plain, mut tx)? == .Data }
+    assert plain.view_of().eq(text) && tx.len() == 0
+    tx.reserve(sealed_len(text.len))
+    let cut: u64 = text.len / 3
+    match s.seal_pair(text[0..cut], text[cut..text.len], mut tx) { .Ok(_) => (), .Err(e) => fail e }
+    s.close_notify_in_place(mut tx)
+    let back = std.bytes.Bytes.new()
+    loop {
+        let Frame.Whole { len, .. } = record_frame(tx.view_of())? else { fail RuleBroken { rule: .BadRecord } }
+        let kind: RecordKind = client.read.open(tx.view_of()[0..5 + len], mut back)?
+        tx.consume(5 + len)
+        if kind is .Alert { break }
+        assert kind == .ApplicationData
+    }
+    assert tx.len() == 0 && back.len() == text.len + 2
+    assert back.view_of()[0..text.len].eq(text) && back.view_of()[text.len..back.len()].eq(hex("0100").view_of())
+}
+
+priv fn t12_whole(key: T12Key, move suites: Vec<CipherSuite>, move groups: Vec<Group>, offer: T12Offer, chunk: u64) -> (u16, u16, Group) needs { std.test.Asserts } fails { Error, ServerConfigError, RuleBroken, BadSignature, CertRejected } {
+    let (hs, client) = t12_meet(t12_server(key, suites, groups)?, offer)?
+    let (session, peer) = t12_finish(move hs, mut client, chunk)?
+    assert peer.version == .Tls12 && peer.group == client.group && peer.suite == t12_suite(client.suite_code)
+    let text: Vec<u8> = Vec.filled(40000, 0x61u8)
+    for i in 0..text.len() { text[i] = (i * 7 % 251).to_u8() }
+    let talked: bool = try { t12_talk(mut session, mut client, text.view_of())?; true } catch { _e: Error => false, _e: RuleBroken => false }
+    session.abort()
+    assert talked
+    (client.suite_code, client.sign_code, client.group)
+}
+
+test "TLS 1.2: every suite, key and group completes and carries data both ways" {
+    for suite in SUITES {
+        for group in GROUPS {
+            assert t12_whole(.Ed25519, [suite], [group], T12Offer {}, 1 << 20)? == (tls12_suite_code(suite, .P256), 0x0807, group)
+            assert t12_whole(.P256, [suite], [group], T12Offer {}, 1 << 20)? == (tls12_suite_code(suite, .P256), 0x0403, group)
+            assert t12_whole(.P384, [suite], [group], T12Offer {}, 1 << 20)? == (tls12_suite_code(suite, .P256), 0x0503, group)
+            assert t12_whole(.Rsa, [suite], [group], T12Offer {}, 1 << 20)? == (tls12_suite_code(suite, .Rsa), 0x0804, group)
+        }
+    }
+}
+
+test "TLS 1.2: an RSA key signs in the way the client puts first" {
+    let ways: [u16] = [0x0401u16, 0x0501u16, 0x0601u16, 0x0804u16, 0x0805u16, 0x0806u16]
+    for way in ways {
+        let got: (u16, u16, Group) = t12_whole(.Rsa, [], [], T12Offer { signs: [0x0201, 0x0809, way, 0x0401, 0x0804] }, 1 << 20)?
+        assert got.1 == way
+    }
+}
+
+test "TLS 1.2: the bytes may come in any pieces" {
+    let chunks: [u64] = [1u64, 2u64, 3u64, 7u64, 64u64]
+    for chunk in chunks { let _ = t12_whole(.P256, [], [], T12Offer {}, chunk)? }
+}
+
+test "TLS 1.2: messages may be cut over records anywhere, but records may not join two states" {
+    for cut in 1..69 {
+        let (hs, client) = t12_meet(t12_server(.P256, [], [.Secp256r1])?, T12Offer {})?
+        let bytes = std.bytes.Bytes.new()
+        push_plain_record(.Handshake, 0x0303, client.key_exchange.view_of()[0..cut], mut bytes)
+        push_plain_record(.Handshake, 0x0303, client.key_exchange.view_of()[cut..client.key_exchange.len()], mut bytes)
+        push_dummy_ccs(mut bytes)
+        let at: u64 = std.num.min<u64>(cut, 15)
+        client.write.seal(.Handshake, client.client_finished[0..at], mut bytes)
+        client.write.seal(.Handshake, client.client_finished[at..16], mut bytes)
+        let tx = std.bytes.Bytes.new()
+        match t12_feed(move hs, bytes.view_of(), 1 << 20, mut tx)? {
+            .Established { session, .. } => session.abort()
+            .NeedMore { hs: still } => { let _ = still.abort(); std.test.fail_msg("cut at $cut") }
+        }
+    }
+}
+
+/// The alert a server answers `offer` with, and why.
+priv fn t12_refusal(move server: TlsServer, hello: [u8]) -> (Error, u8) needs { std.test.Asserts } {
+    let first: ServerHandshake = server.handshake(hex32(SHT_SERVER_SEED))
+    server.close()
+    let tx = std.bytes.Bytes.new()
+    let error: Option<Error> = try {
+        match t12_feed(move first, t12_record(.Handshake, hello).view_of(), 1 << 20, mut tx)? {
+            .NeedMore { hs } => { let _ = hs.abort() }
+            .Established { session, .. } => session.abort()
+        }
+        .None
+    } catch { e => .Some(e) }
+    match error {
+        .Some(e) => {
+            // One fatal alert, in the clear, and nothing before it.
+            assert tx.len() == 7 && tx.view_of()[0..6].eq(hex("150303000202").view_of())
+            (e, tx.byte(6))
+        }
+        .None => (Error.Truncated { at: .Connected }, 0)
+    }
+}
+
+priv fn t12_refused(key: T12Key, offer: T12Offer, rule: Rule, alert: u8) needs { std.test.Asserts } fails { ServerConfigError } {
+    let hello: Vec<u8> = t12_hello(offer)
+    let got: (Error, u8) = t12_refusal(t12_server(key)?, hello.view_of())
+    assert got == (Error.Protocol { rule, at: .ClientHello }, alert)
+}
+
+test "TLS 1.2 is refused unless the server asks for it" {
+    let hello: Vec<u8> = t12_hello(T12Offer {})
+    assert t12_refusal(t12_server(.P256, [], [], [], .Tls13)?, hello.view_of()) == (Error.Protocol { rule: .VersionDowngrade, at: .ClientHello }, 70)
+    let plain: ServerConfig = ServerConfig { identities: [] }
+    assert plain.min_version == .Tls13
+    plain.wipe()
+}
+
+test "TLS 1.2: a ClientHello that can't be served is refused with the right alert" {
+    t12_refused(.P256, T12Offer { version: 0x0302 }, .VersionDowngrade, 70)?
+    t12_refused(.P256, T12Offer { versions: [0x0302, 0x0301] }, .VersionDowngrade, 70)?
+    t12_refused(.P256, T12Offer { master_secret: false }, .NoExtendedMasterSecret, 40)?
+    t12_refused(.P256, T12Offer { suites: [0xc02b, 0x5600] }, .InappropriateFallback, 86)?
+    // CBC, RSA key exchange and DHE.
+    t12_refused(.P256, T12Offer { suites: [0xc023, 0x009c, 0x009e] }, .NoCommonSuite, 40)?
+    t12_refused(.P256, T12Offer { suites: [0xc02f] }, .NoCommonSignature, 40)?
+    t12_refused(.Rsa, T12Offer { suites: [0xc02b] }, .NoCommonSignature, 40)?
+    // SHA-1 alone, and nothing at all, which stands for SHA-1 (RFC 5246 §7.4.1.4.1).
+    t12_refused(.Rsa, T12Offer { signs: [0x0201, 0x0203] }, .NoCommonSignature, 40)?
+    t12_refused(.Rsa, T12Offer { signs: [] }, .NoCommonSignature, 40)?
+    t12_refused(.Rsa, T12Offer { groups: [25, 30] }, .NoCommonGroup, 40)?
+    t12_refused(.Rsa, T12Offer { groups: [] }, .NoCommonGroup, 40)?
+    // The client can't use the curve of the certificate's key.
+    t12_refused(.P256, T12Offer { groups: [29] }, .NoCommonSignature, 40)?
+    t12_refused(.P384, T12Offer { groups: [29, 23] }, .NoCommonSignature, 40)?
+    t12_refused(.P256, T12Offer { compression: [1] }, .IllegalParameter, 47)?
+    // A list of point formats without the uncompressed one, and an empty list.
+    t12_refused(.P256, T12Offer { more: "000b00020101" }, .IllegalParameter, 47)?
+    t12_refused(.P256, T12Offer { more: "000b000100" }, .Decode, 50)?
+    // renegotiation_info of a client in the middle of a renegotiation, and one cut short.
+    t12_refused(.P256, T12Offer { more: "ff01000403aabbcc" }, .Renegotiation, 10)?
+    t12_refused(.P256, T12Offer { more: "ff010000" }, .Decode, 50)?
+    t12_refused(.P256, T12Offer { more: "00170000" }, .IllegalParameter, 47)?
+    t12_refused(.P256, T12Offer { master_secret: false, more: "0017000100" }, .Decode, 50)?
+}
+
+test "TLS 1.2: a hello without extensions is an old client's" {
+    let hello: Vec<u8> = hex("010000290303c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1000002c02b0100")
+    assert t12_refusal(t12_server(.P256)?, hello.view_of()) == (Error.Protocol { rule: .NoExtendedMasterSecret, at: .ClientHello }, 40)
+}
+
+test "TLS 1.2: names, ALPN and the old signals are answered as they were asked" {
+    let (hs, client) = t12_meet(t12_server(.P256, [], [], ["postgresql"])?, T12Offer { alpn: ["h2", "postgresql"], more: "000b00020100ff01000100" })?
+    // extended_master_secret, renegotiation_info, ec_point_formats, server_name and ALPN.
+    assert client.hello_exts.view_of().eq(hex("00170000ff01000100000b00020100000000000010000d000b0a706f737467726573716c").view_of())
+    let (session, peer) = t12_finish(move hs, mut client, 1 << 20)?
+    assert peer.alpn == .Some("postgresql")
+    session.abort()
+
+    let (hs2, client2) = t12_meet(t12_server(.P256)?, T12Offer { name: "", suites: [0xc02b, 0x00ff] })?
+    assert client2.hello_exts.view_of().eq(hex("00170000ff01000100").view_of())
+    let _ = hs2.abort()
+
+    let (hs3, client3) = t12_meet(t12_server(.P256)?, T12Offer { name: "other.test" })?
+    assert client3.hello_exts.view_of().eq(hex("00170000").view_of())
+    let _ = hs3.abort()
+    let hello: Vec<u8> = t12_hello(T12Offer { alpn: ["h2"] })
+    assert t12_refusal(t12_server(.P256, [], [], ["postgresql"])?, hello.view_of()) == (Error.Protocol { rule: .NoApplicationProtocol, at: .ClientHello }, 120)
+}
+
+test "TLS 1.2: ServerHello says that the server could do better" {
+    let (hs, client) = t12_meet(t12_server(.P256)?, T12Offer {})?
+    assert client.server_random[24..32].eq(hex("444f574e47524401").view_of())
+    let _ = hs.abort()
+}
+
+test "a client that offers both versions gets TLS 1.3" {
+    let both = hex(HS_B_CLIENT_HELLO)
+    let msg: [u8] = both.view_of()[5..both.len()]
+    assert !srv12_is_offer(msg)
+    // The list decides, whatever the hello itself calls its version.
+    assert srv12_is_offer(t12_hello(T12Offer { version: 0x0301, versions: [0x0303, 0x0302] }).view_of())
+    assert !srv12_is_offer(t12_hello(T12Offer { versions: [0x0303, 0x0304] }).view_of())
+    let server: TlsServer = t12_server(.Ed25519)?
+    let first: ServerHandshake = server.handshake(hex32(SHT_SERVER_SEED))
+    server.close()
+    let tx = std.bytes.Bytes.new()
+    match t12_feed(move first, both.view_of(), 1 << 20, mut tx)? {
+        .NeedMore { hs } => { assert hs.abort() == .Finished }
+        .Established { session, .. } => { session.abort(); std.test.fail_msg("established") }
+    }
+}
+
+test "each state a TLS 1.2 server waits in can be left" {
+    let want: [Phase] = [.ClientKeyExchange, .ClientKeyExchange, .ChangeCipherSpec, .Finished, .Finished]
+    for i in 0..5 {
+        let (hs, client) = t12_meet(t12_server(.P256)?, T12Offer {})?
+        let bytes = std.bytes.Bytes.new()
+        if i == 1 { push_plain_record(.Handshake, 0x0303, client.key_exchange.view_of()[0..20], mut bytes) }
+        if i >= 2 { push_plain_record(.Handshake, 0x0303, client.key_exchange.view_of(), mut bytes) }
+        if i >= 3 { push_dummy_ccs(mut bytes) }
+        if i == 4 { client.write.seal(.Handshake, client.client_finished[0..10], mut bytes) }
+        let tx = std.bytes.Bytes.new()
+        match t12_feed(move hs, bytes.view_of(), 1 << 20, mut tx)? {
+            .NeedMore { hs: still } => { assert still.abort() == want[i] && tx.len() == 0 }
+            .Established { session, .. } => { session.abort(); std.test.fail_msg("established") }
+        }
+    }
+}
+
+/// What a client may do next, in the words of the model.
+@derive(Copy, Eq, Show)
+priv enum T12Act { KeyExchange, Change, Finished, PlainFinished, Hello, Data, Certificate }
+
+priv const T12_ACTS: [T12Act; 7] = [.KeyExchange, .Change, .Finished, .PlainFinished, .Hello, .Data, .Certificate]
+
+/// The rule RFC 5246 §7.3 gives a server: these three things, in this order, and only these.
+priv fn t12_model(acts: [T12Act]) -> bool {
+    let order: [T12Act] = [.KeyExchange, .Change, .Finished]
+    acts.len <= 3 && acts.eq(order[0..acts.len])
+}
+
+/// Whether the server puts up with `acts`, and whether it's done after them. Whatever it refuses
+/// it says so, once, and never with anything under a key it hasn't been told to change to.
+priv fn t12_act(acts: [T12Act]) -> (bool, bool) needs { std.test.Asserts } fails { Error, ServerConfigError, RuleBroken, BadSignature, CertRejected } {
+    let (hs, client) = t12_meet(t12_server(.Ed25519, [.ChaCha20Poly1305Sha256], [.X25519])?, T12Offer {})?
+    let bytes = std.bytes.Bytes.new()
+    for act in acts {
+        match act {
+            .KeyExchange => push_plain_record(.Handshake, 0x0303, client.key_exchange.view_of(), mut bytes)
+            .Change => push_dummy_ccs(mut bytes)
+            .Finished => client.write.seal(.Handshake, client.client_finished, mut bytes)
+            .PlainFinished => push_plain_record(.Handshake, 0x0303, client.client_finished, mut bytes)
+            .Hello => push_plain_record(.Handshake, 0x0303, t12_hello(T12Offer {}).view_of(), mut bytes)
+            .Data => client.write.seal(.ApplicationData, "data", mut bytes)
+            .Certificate => push_plain_record(.Handshake, 0x0303, hex("0b000003000000").view_of(), mut bytes)
+        }
+    }
+    let tx = std.bytes.Bytes.new()
+    let ended: Option<bool> = try {
+        match t12_feed(move hs, bytes.view_of(), 1 << 20, mut tx)? {
+            .NeedMore { hs: still } => { let _ = still.abort(); .Some(false) }
+            .Established { session, .. } => { session.abort(); .Some(true) }
+        }
+    } catch { _e: Error => .None }
+    match ended {
+        .Some(false) => { assert tx.len() == 0; (true, false) }
+        .Some(true) => (true, true)
+        .None => { assert tx.len() == 7 && tx.view_of()[0..6].eq(hex("150303000202").view_of()); (false, false) }
+    }
+}
+
+test "TLS 1.2: of all orders of messages one is taken" {
+    let tried: u64 = 0
+    let taken: u64 = 0
+    let counts: [u64] = [1u64, 7u64, 49u64, 343u64]
+    for len in 0..4 {
+        for n in 0..counts[len] {
+            let acts: Vec<T12Act> = []
+            loop (left: u64 = n, i: u64 = 0) {
+                if i == len { break }
+                acts.push(T12_ACTS[left % 7])
+                continue(left / 7, i + 1)
+            }
+            let (allowed, done): (bool, bool) = t12_act(acts.view_of())?
+            if allowed != t12_model(acts.view_of()) || done != (allowed && len == 3) { std.test.fail_msg("${acts}: ${allowed} ${done}") }
+            tried += 1
+            if allowed { taken += 1 }
+        }
+    }
+    assert tried == 400 && taken == 4
+}
+
+/// How a server that waits for `client`'s flight ends when it gets `bytes`, and the alert it sends.
+priv fn t12_ends(move hs: ServerHandshake, bytes: [u8]) -> (Option<Error>, Vec<u8>) {
+    let tx = std.bytes.Bytes.new()
+    let error: Option<Error> = try {
+        match t12_feed(move hs, bytes, 1 << 20, mut tx)? {
+            .NeedMore { hs: still } => { let _ = still.abort() }
+            .Established { session, .. } => session.abort()
+        }
+        .None
+    } catch { e => .Some(e) }
+    (error, tx.into_vec())
+}
+
+priv fn t12_broken(rule: Rule, at: Phase, alert: str) -> (Option<Error>, Vec<u8>) {
+    (.Some(Error.Protocol { rule, at }), hex("150303000202${alert}"))
+}
+
+priv fn t12_waiting() -> (ServerHandshake, T12Client) needs { std.test.Asserts } fails { Error, ServerConfigError, RuleBroken, BadSignature, CertRejected } {
+    t12_meet(t12_server(.P256, [.Aes128GcmSha256], [.X25519])?, T12Offer {})?
+}
+
+/// The ClientKeyExchange with `len` bytes of `fill` for a share, behind which `more` follows.
+priv fn t12_share(len: u64, fill: u8, more: str) -> Vec<u8> {
+    let msg = std.bytes.Bytes.new()
+    msg.push_byte(16)
+    let body: u64 = hs_open_len(mut msg, 3)
+    msg.push_byte(len.to_u8())
+    msg.push_bytes(Vec.filled(len, fill).view_of())
+    msg.push_bytes(hex(more).view_of())
+    hs_close_len(mut msg, body, 3)
+    t12_record(.Handshake, msg.view_of())
+}
+
+test "TLS 1.2: a bad ClientKeyExchange is refused" {
+    let at: Phase = .ClientKeyExchange
+    let cases: Vec<(Vec<u8>, Rule, str)> = [
+        // The point at zero, which gives a secret of zeros (RFC 7748 §6.1).
+        (t12_share(32, 0, ""), .BadKeyShare, "2f")
+        (t12_share(31, 9, ""), .BadKeyShare, "2f")
+        (t12_share(0, 9, ""), .BadKeyShare, "2f")
+        (t12_share(33, 9, ""), .Decode, "32")
+        (t12_share(31, 9, "00"), .Decode, "32")
+        // A length that needn't arrive to be refused.
+        (t12_record(.Handshake, hex("10ffffff").view_of()), .Decode, "32")
+        (t12_record(.Handshake, "\x0b"), .UnexpectedMessage, "0a")
+        (t12_record(.ApplicationData, "data"), .UnexpectedMessage, "0a")
+    ]
+    for (bytes, rule, alert) in cases {
+        let (hs, _client) = t12_waiting()?
+        assert t12_ends(move hs, bytes.view_of()) == t12_broken(rule, at, alert)
+    }
+    let (hs, client) = t12_waiting()?
+    let more = std.bytes.Bytes.from_vec(client.key_exchange.clone())
+    more.push_bytes(client.client_finished)
+    assert t12_ends(move hs, t12_record(.Handshake, more.view_of()).view_of()) == t12_broken(.UnexpectedMessage, at, "0a")
+}
+
+test "TLS 1.2: ChangeCipherSpec is one byte of 1" {
+    let bad: [str] = ["00", "02", "0101"]
+    for content in bad {
+        let (hs, client) = t12_waiting()?
+        let bytes = std.bytes.Bytes.from_vec(t12_record(.Handshake, client.key_exchange.view_of()))
+        bytes.push_bytes(t12_record(.ChangeCipherSpec, hex(content).view_of()).view_of())
+        assert t12_ends(move hs, bytes.view_of()) == t12_broken(.BadChangeCipherSpec, .ChangeCipherSpec, "0a")
+    }
+}
+
+test "TLS 1.2: a Finished with any bit wrong is refused, and so is any other tampering" {
+    for bit in 0..128 {
+        let (hs, client) = t12_waiting()?
+        let bytes = std.bytes.Bytes.from_vec(t12_record(.Handshake, client.key_exchange.view_of()))
+        push_dummy_ccs(mut bytes)
+        let msg: [u8; 16] = client.client_finished
+        msg[bit / 8] = msg[bit / 8] ^ (1u8 << (bit % 8).to_u8())
+        client.write.seal(.Handshake, msg, mut bytes)
+        let want: (Rule, str) = if bit < 8 { (.UnexpectedMessage, "0a") } else if bit < 32 { (.Decode, "32") } else { (.BadFinished, "33") }
+        assert t12_ends(move hs, bytes.view_of()) == t12_broken(want.0, .Finished, want.1)
+    }
+    // Header, explicit nonce, content and tag.
+    for at in 0..45 {
+        let (hs, client) = t12_waiting()?
+        let bytes = std.bytes.Bytes.from_vec(t12_client_flight(mut client))
+        let place: u64 = bytes.len() - 45 + at
+        bytes.set(place, bytes.byte(place) ^ 0x40)
+        let (error, alert): (Option<Error>, Vec<u8>) = t12_ends(move hs, bytes.view_of())
+        // A longer length only means that the rest of the record is still to come.
+        if at == 3 { assert error is .Some(_) || alert.len() == 0 } else { assert (error is .Some(_)) == (at != 4) && (alert.len() == 7 || at == 4) }
+    }
+}
+
+test "TLS 1.2: the client's Finished is not taken from the server's keys or from another place" {
+    let (hs, client) = t12_waiting()?
+    let bytes = std.bytes.Bytes.from_vec(t12_record(.Handshake, client.key_exchange.view_of()))
+    push_dummy_ccs(mut bytes)
+    let mark: u64 = bytes.len()
+    client.read.seal(.Handshake, client.client_finished, mut bytes)
+    assert t12_ends(move hs, bytes.view_of()) == t12_broken(.BadRecordMac, .Finished, "14")
+
+    let (hs2, client2) = t12_waiting()?
+    bytes.truncate(mark)
+    client2.write.seq = 1
+    client2.write.seal(.Handshake, client2.client_finished, mut bytes)
+    assert t12_ends(move hs2, bytes.view_of()) == t12_broken(.BadRecordMac, .Finished, "14")
+}
+
+test "TLS 1.2: an alert ends each wait and isn't answered" {
+    let want: [Phase] = [.ClientKeyExchange, .ChangeCipherSpec, .Finished]
+    for i in 0..3 {
+        let (hs, client) = t12_waiting()?
+        let bytes = std.bytes.Bytes.new()
+        if i >= 1 { push_plain_record(.Handshake, 0x0303, client.key_exchange.view_of(), mut bytes) }
+        if i == 2 { push_dummy_ccs(mut bytes); client.write.seal(.Alert, hex("022a").view_of(), mut bytes) } else {
+            push_plain_record(.Alert, 0x0303, hex("022a").view_of(), mut bytes)
+        }
+        let none: Vec<u8> = []
+        assert t12_ends(move hs, bytes.view_of()) == (.Some(Error.Alert { code: 42, at: want[i] }), none)
+    }
+    // Once the client has its keys, it can't go back to speaking in the open.
+    let (hs, client) = t12_waiting()?
+    let bytes = std.bytes.Bytes.from_vec(t12_record(.Handshake, client.key_exchange.view_of()))
+    push_dummy_ccs(mut bytes)
+    push_plain_record(.Alert, 0x0303, hex("022a").view_of(), mut bytes)
+    assert t12_ends(move hs, bytes.view_of()) == t12_broken(.BadRecordMac, .Finished, "14")
+}
+
+priv fn t12_session(suite: CipherSuite) -> (Session, T12Client) needs { std.test.Asserts } fails { Error, ServerConfigError, RuleBroken, BadSignature, CertRejected } {
+    let (hs, client) = t12_meet(t12_server(.P256, [suite], [.X25519])?, T12Offer {})?
+    let (session, _peer) = t12_finish(move hs, mut client, 1 << 20)?
+    (session, client)
+}
+
+/// What `session` makes of one record of the client, and all it sends for it, opened.
+priv fn t12_hears(mut session: Session, mut client: T12Client, kind: RecordKind, content: str) -> (Option<Opened>, Option<Error>, Vec<u8>) fails { RuleBroken } {
+    let rx = std.bytes.Bytes.new()
+    client.write.seal(kind, hex(content).view_of(), mut rx)
+    let plain = std.bytes.Bytes.new()
+    let tx = std.bytes.Bytes.new()
+    let opened: Option<Opened> = .None
+    let error: Option<Error> = .None
+    try { opened = .Some(session.open(mut rx, mut plain, mut tx)?) } catch { e => { error = .Some(e) } }
+    if tx.len() > 0 { let _ = client.read.open(tx.view_of(), mut plain)? }
+    (opened, error, plain.into_vec())
+}
+
+test "TLS 1.2: a session hears data, alerts and nothing else" {
+    let cases: Vec<(RecordKind, str, Option<Opened>, Option<Error>, str)> = [
+        (.ApplicationData, "616263", .Some(.Data), .None, "616263")
+        (.ApplicationData, "", .Some(.Data), .None, "")
+        (.Alert, "0100", .Some(.PeerClosed), .None, "")
+        (.Alert, "015a", .Some(.Handled), .None, "")
+        (.Alert, "0228", .None, .Some(Error.Alert { code: 40, at: .Connected }), "")
+        (.Alert, "01", .None, .Some(Error.Protocol { rule: .Decode, at: .Connected }), "0232")
+        // A client that wants to renegotiate, and a request to, which only a server may send.
+        (.Handshake, "01000000", .None, .Some(Error.Protocol { rule: .Renegotiation, at: .Connected }), "020a")
+        (.Handshake, "00000000", .None, .Some(Error.Protocol { rule: .Renegotiation, at: .Connected }), "020a")
+        // KeyUpdate belongs to TLS 1.3.
+        (.Handshake, "1800000101", .None, .Some(Error.Protocol { rule: .Renegotiation, at: .Connected }), "020a")
+    ]
+    for (kind, content, opened, error, said) in cases {
+        let (session, client) = t12_session(.Aes128GcmSha256)?
+        let got: (Option<Opened>, Option<Error>, Vec<u8>) = try { t12_hears(mut session, mut client, kind, content)? } catch { e => { session.abort(); fail e } }
+        let alive: bool = session.is_alive()
+        session.abort()
+        assert alive == (error is .None)
+        assert got.0 == opened && got.1 == error && got.2 == hex(said)
+    }
+}
+
+test "TLS 1.2: ChangeCipherSpec has no place in a session" {
+    let (session, _client) = t12_session(.ChaCha20Poly1305Sha256)?
+    let rx = std.bytes.Bytes.from_vec(std.slice.to_vec(DUMMY_CCS))
+    let plain = std.bytes.Bytes.new()
+    let tx = std.bytes.Bytes.new()
+    let error: Option<Error> = try { let _ = session.open(mut rx, mut plain, mut tx)?; .None } catch { e => .Some(e) }
+    session.abort()
+    assert error == .Some(Error.Protocol { rule: .BadChangeCipherSpec, at: .Connected })
+}
+
+test "TLS 1.2: empty records can't keep a session busy for ever" {
+    let (session, client) = t12_session(.Aes256GcmSha384)?
+    let rx = std.bytes.Bytes.new()
+    for _ in 0..33 { client.write.seal(.ApplicationData, "", mut rx) }
+    let plain = std.bytes.Bytes.new()
+    let tx = std.bytes.Bytes.new()
+    let heard: u64 = 0
+    let error: Option<Error> = try { loop { let _ = session.open(mut rx, mut plain, mut tx)?; heard += 1 } } catch { e => .Some(e) }
+    session.abort()
+    assert heard == 32 && error == .Some(Error.Protocol { rule: .UnexpectedMessage, at: .Connected })
+}
+
+test "TLS 1.2: keys stay for the whole session" {
+    for suite in SUITES {
+        let (session, client) = t12_session(suite)?
+        let tx = std.bytes.Bytes.new()
+        let updated: Result<(), Error> = session.update_keys(.Requested, mut tx)
+        // Where TLS 1.3 would send its KeyUpdate, on the way out and on the way in.
+        session.state.write.seq = KEY_UPDATE_AFTER
+        session.state.read.seq = HS_READ_UPDATE_AFTER
+        client.read.seq = KEY_UPDATE_AFTER
+        client.write.seq = HS_READ_UPDATE_AFTER
+        let talked: bool = try { t12_talk(mut session, mut client, "still the same keys")?; true } catch { _e: Error => false, _e: RuleBroken => false }
+        session.abort()
+        assert tx.len() == 0 && updated == .Err(Error.Protocol { rule: .Renegotiation, at: .Connected }) && talked
+    }
+}
+
+test "TLS 1.2: an AES-GCM key ends before it's used too much, and says so" {
+    for suite in SUITES {
+        let (session, client) = t12_session(suite)?
+        let tx = std.bytes.Bytes.with_capacity(4 * RECORD_MAX_PLAIN)
+        session.state.write.blocks = RECORD12_MAX_BLOCKS - 4
+        // 32 bytes take four of the blocks at most, 33 more than are left.
+        let last: Result<(), Error> = session.seal("0123456789abcdef0123456789abcdef", mut tx)
+        let sent: u64 = tx.len()
+        let over: Result<(), Error> = session.seal("0123456789abcdef0123456789abcdef", mut tx)
+        let limited: bool = !(suite is .ChaCha20Poly1305Sha256)
+        assert last == .Ok(()) && sent > 32
+        assert over == if limited { .Err(Error.Protocol { rule: .SeqOverflow, at: .Connected }) } else { .Ok(()) }
+        assert limited == (tx.len() == sent) && session.is_alive()
+        session.close_notify(mut tx)
+        let plain = std.bytes.Bytes.new()
+        while tx.len() > 0 {
+            let Frame.Whole { len, .. } = record_frame(tx.view_of())? else { fail RuleBroken { rule: .BadRecord } }
+            let _ = client.read.open(tx.view_of()[0..5 + len], mut plain)?
+            tx.consume(5 + len)
+        }
+        assert plain.view_of()[plain.len() - 2..plain.len()].eq(hex("0100").view_of())
+    }
+}
+
+test "TLS 1.2 records are what OpenSSL makes of the same keys" {
+    // AES-128-GCM and ChaCha20-Poly1305 by OpenSSL, through Node's crypto: key 00..0f and 00..1f,
+    // IV a0a1a2a3 and a0..ab, "hello" as application data with sequence number 7.
+    let gcm: HalfConn = half12(.Aes128Gcm, hex("000102030405060708090a0b0c0d0e0f").view_of(), hex("a0a1a2a3").view_of())
+    gcm.seq = 7
+    let out = std.bytes.Bytes.new()
+    gcm.seal(.ApplicationData, "hello", mut out)
+    gcm.wipe()
+    assert out.view_of().eq(hex("170303001d000000000000000754d28f9cb058b0b229afd49aafe64b184dc35a76cb").view_of())
+    let chacha: HalfConn = half12(.ChaCha20Poly1305, hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f").view_of(), hex("a0a1a2a3a4a5a6a7a8a9aaab").view_of())
+    chacha.seq = 7
+    out.clear()
+    chacha.seal(.ApplicationData, "hello", mut out)
+    chacha.wipe()
+    assert out.view_of().eq(hex("17030300159be56f42b3d890b3ba975d136961ae99c97a8f473e").view_of())
+}
+
+/// What `half12_open` says of `record` under the keys above, at `seq`.
+priv fn t12_opens(alg: AeadAlg, seq: u64, record: [u8]) -> (Option<Rule>, u64) {
+    let key: [u8; 32] = [7; 32]
+    let iv: [u8; 12] = [9; 12]
+    let half: HalfConn = half12(alg, key[0..alg.key_len()], iv[0..iv12_len(alg)])
+    half.seq = seq
+    let plain = std.bytes.Bytes.from_vec(std.bytes.of_str("kept"))
+    let broken: Option<Rule> = try { let _ = half.open(record, mut plain)?; .None } catch { RuleBroken { rule } => .Some(rule) }
+    let after: u64 = half.seq()
+    half.wipe()
+    // A refusal leaves everything as it was.
+    if broken is .Some(_) && (after != seq || !plain.view_of().eq("kept")) { return (.None, 99) }
+    (broken, plain.len() - 4)
+}
+
+priv fn t12_sealed(alg: AeadAlg, seq: u64, kind: RecordKind, content: [u8]) -> Vec<u8> {
+    let key: [u8; 32] = [7; 32]
+    let iv: [u8; 12] = [9; 12]
+    let half: HalfConn = half12(alg, key[0..alg.key_len()], iv[0..iv12_len(alg)])
+    half.seq = seq
+    let out = std.bytes.Bytes.new()
+    half.seal(kind, content, mut out)
+    half.wipe()
+    out.into_vec()
+}
+
+test "TLS 1.2 records: every bit counts, and so does the place" {
+    let algs: [AeadAlg] = [.Aes128Gcm, .Aes256Gcm, .ChaCha20Poly1305]
+    for alg in algs {
+        let record: Vec<u8> = t12_sealed(alg, 5, .ApplicationData, "some content")
+        assert record.len() == 5 + 12 + 16 + if alg is .ChaCha20Poly1305 { 0 } else { 8 }
+        assert t12_opens(alg, 5, record.view_of()) == (.None, 12)
+        assert t12_opens(alg, 4, record.view_of()) == (.Some(.BadRecordMac), 0)
+        assert t12_opens(alg, std.u64.MAX, record.view_of()) == (.Some(.SeqOverflow), 0)
+        for bit in 0..8 * record.len() {
+            let bad: Vec<u8> = record.clone()
+            bad[bit / 8] = bad[bit / 8] ^ (1u8 << (bit % 8).to_u8())
+            assert t12_opens(alg, 5, bad.view_of()).0 is .Some(_)
+        }
+        for len in 0..record.len() { assert t12_opens(alg, 5, record.view_of()[0..len]).0 is .Some(_) }
+        // A body with no room for a tag, whose header is right.
+        let short: Vec<u8> = t12_record(.ApplicationData, Vec.filled(record.len() - 5 - 13, 0u8).view_of())
+        assert t12_opens(alg, 5, short.view_of()) == (.Some(.BadRecordMac), 0)
+        let most: Vec<u8> = t12_sealed(alg, 0, .ApplicationData, Vec.filled(RECORD_MAX_PLAIN, 1u8).view_of())
+        assert t12_opens(alg, 0, most.view_of()) == (.None, RECORD_MAX_PLAIN)
+        let long = std.bytes.Bytes.new()
+        let body: u64 = most.len() - 5 + 1
+        long.push_bytes(hex("170303").view_of())
+        push_be16(mut long, body.to_u16())
+        long.push_bytes(Vec.filled(body, 0u8).view_of())
+        assert t12_opens(alg, 0, long.view_of()) == (.Some(.RecordOverflow), 0)
+    }
+}
+
+/// Changes, drops, doubles or adds a few bytes of `good`.
+priv fn t12_damage(good: [u8], mut seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = std.slice.to_vec(good)
+    for _ in 0..1 + fuzz_step(mut seed) % 4 {
+        if out.len() == 0 { break }
+        let at: u64 = fuzz_step(mut seed) % out.len()
+        match fuzz_step(mut seed) % 5 {
+            0 => { out[at] = fuzz_byte(mut seed) }
+            1 => { out[at] = out[at] ^ (1u8 << (fuzz_step(mut seed) % 8).to_u8()) }
+            2 => { out.truncate(at) }
+            3 => {
+                let end: u64 = std.num.min<u64>(at + fuzz_step(mut seed) % 40, out.len())
+                let more: Vec<u8> = std.slice.to_vec(out.view_of()[at..end])
+                for b in more { out.push(b) }
+            }
+            _ => { let _ = try out.remove(at) }
+        }
+    }
+    out
+}
+
+test "fuzz TLS 1.2 ClientHello" {
+    // Every extension the reader looks into, and a few it doesn't.
+    let good: Vec<u8> = t12_hello(T12Offer { alpn: ["h2", "postgresql"], versions: [0x0303, 0x0302], more: "000b00020100ff0100010000230000000500050100000000" })
+    let cfg: SharedServerConfig = srv_share_config(ServerConfig {
+        identities: [ServerIdentity { chain: [], key: ServerKey.ed25519(hex32(SHT_KEY)), names: ["example.test"] }],
+        fallback: .Some(0), alpn: ["postgresql"], min_version: .Tls12,
+    })
+    let seed: u64 = 0x452821e638d01377
+    let seen: std.Set<str> = std.Set.new<str>()
+    let taken: u64 = 0
+    let others: u64 = 0
+    for i in 0..40000 {
+        let bad: Vec<u8> = if i % 2 == 0 { t12_damage(good.view_of(), mut seed) } else { good.clone() }
+        if i % 2 == 1 {
+            let at: u64 = 40 + fuzz_step(mut seed) % (bad.len() - 40)
+            bad[at] = fuzz_byte(mut seed)
+        }
+        if !srv12_is_offer(bad.view_of()) { others += 1 }
+        try { let _ = srv12_read_client_hello(cfg, bad.view_of())?; taken += 1 } catch { RuleBroken { rule } => { let _ = seen.insert("$rule") } }
+    }
+    srv_wipe_shared_config(move cfg)
+    assert taken >= 1000 && others >= 1000 && seen.len() >= 7
+}
+
+test "fuzz TLS 1.2 client flight" {
+    // Nothing but the right bytes may get a client in: whatever differs is refused, or is still
+    // waited for, however the bytes come.
+    let seed: u64 = 0xbe5466cf34e90c6c
+    let refused: u64 = 0
+    let waiting: u64 = 0
+    for _ in 0..3000 {
+        let (hs, client) = t12_meet(t12_server(.Ed25519, [], [.X25519])?, T12Offer {})?
+        let good: Vec<u8> = t12_client_flight(mut client)
+        let bad: Vec<u8> = t12_damage(good.view_of(), mut seed)
+        // Damage behind a whole flight comes too late to matter, and a record's version is read only
+        // once it's protected (RFC 5246 appendix E.1).
+        let harmless: bool = bad.len() >= good.len() && bad.view_of()[0..good.len()].eq(good.view_of())
+        for at in [1u64, 2u64, 43u64, 44u64] { if at < bad.len() { bad[at] = good[at] } }
+        if harmless || (bad.len() >= good.len() && bad.view_of()[0..good.len()].eq(good.view_of())) { let _ = hs.abort(); continue }
+        let tx = std.bytes.Bytes.new()
+        try {
+            match t12_feed(move hs, bad.view_of(), 1 + fuzz_step(mut seed) % 200, mut tx)? {
+                .NeedMore { hs: still } => { let _ = still.abort(); waiting += 1 }
+                .Established { session, .. } => { session.abort(); std.test.fail_msg("a damaged flight got in") }
+            }
+        } catch { _e: Error => { refused += 1 } }
+    }
+    if refused < 1000 || waiting < 100 { std.test.fail_msg("${refused} refused, ${waiting} waiting") }
+}
+
+test "fuzz TLS 1.2 session records" {
+    let seed: u64 = 0xc0ac29b7c97c50dd
+    let refused: u64 = 0
+    let whole: u64 = 0
+    for i in 0..3000 {
+        let (session, client) = t12_session(SUITES[i % 3])?
+        let good = std.bytes.Bytes.new()
+        for _ in 0..3 { client.write.seal(.ApplicationData, "0123456789"[0..fuzz_step(mut seed) % 11], mut good) }
+        let bad: Vec<u8> = t12_damage(good.view_of(), mut seed)
+        let rx = std.bytes.Bytes.from_vec(bad)
+        let plain = std.bytes.Bytes.new()
+        let tx = std.bytes.Bytes.new()
+        let failed: bool = try {
+            loop { if session.open(mut rx, mut plain, mut tx)? is .NeedMore { break false } }
+        } catch { _e: Error => true }
+        assert failed == !session.is_alive()
+        session.abort()
+        if failed { refused += 1 } else { whole += 1 }
+        // What got through is what was sent, from its start.
+        let sent: Vec<u8> = t12_plain(good.view_of(), client)
+        assert plain.len() <= sent.len() && plain.view_of().eq(sent.view_of()[0..plain.len()])
+    }
+    if refused < 1000 || whole < 100 { std.test.fail_msg("${refused} refused, ${whole} whole") }
+}
+
+/// The content of the client's three records.
+priv fn t12_plain(records: [u8], client: T12Client) -> Vec<u8> {
+    let half: T12Half = client.write.clone()
+    half.seq = 1
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < records.len {
+        let len: u64 = be16(records, at + 3).to_u64()
+        let _ = try half.open(records[at..at + 5 + len], mut out)
+        at += 5 + len
+    }
+    out.into_vec()
+}

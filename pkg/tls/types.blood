@@ -84,6 +84,11 @@ pub fn CipherSuite.from_code(code: u16) -> Option<CipherSuite> {
     .None
 }
 
+/// The protocol versions a server here can speak: RFC 8446, and RFC 5246 where
+/// `ServerConfig.min_version` asks for it. Clients speak 1.3 alone.
+@derive(Eq, Show, Copy)
+pub enum Version { Tls12, Tls13 }
+
 /// A key-exchange group (RFC 8446 §4.2.7). `X25519MLKEM768` (0x11ec) joins here with its module:
 /// nothing may assume a share is at most 97 bytes (its is 1,216).
 @derive(Eq, Show, Copy)
@@ -266,6 +271,8 @@ pub enum Alert {
     NoApplicationProtocol
     MissingExtension
     UnsupportedExtension
+    /// RFC 7507 §3, TLS 1.2 only.
+    InappropriateFallback
 }
 
 pub fn Alert.code(a: Alert) -> u8 {
@@ -290,6 +297,7 @@ pub fn Alert.code(a: Alert) -> u8 {
         Alert.NoApplicationProtocol => 120
         Alert.MissingExtension => 109
         Alert.UnsupportedExtension => 110
+        Alert.InappropriateFallback => 86
     }
 }
 
@@ -300,7 +308,19 @@ priv const ALERT_USER_CANCELED: u8 = 90
 
 /// What the connection was waiting for when it failed.
 @derive(Eq, Show, Copy)
-pub enum Phase { ClientHello, ServerHello, EncryptedExtensions, Certificate, CertificateVerify, Finished, Connected }
+pub enum Phase {
+    ClientHello
+    ServerHello
+    EncryptedExtensions
+    Certificate
+    CertificateVerify
+    /// TLS 1.2 only (RFC 5246 §7.3).
+    ClientKeyExchange
+    /// TLS 1.2 only, where it says that the client's next record is protected (RFC 5246 §7.1).
+    ChangeCipherSpec
+    Finished
+    Connected
+}
 
 /// A rule of RFC 8446 the peer broke. `Rule.alert` is the alert it is refused with (§6.2).
 @derive(Eq, Show, Copy)
@@ -363,6 +383,10 @@ pub enum Rule {
     BadChangeCipherSpec
     /// §6.2: an internal failure unrelated to the peer (such as an RSA-CRT signing fault check).
     InternalError
+    /// RFC 7507 §3: a client that fell back to TLS 1.2 says so, and this server speaks 1.3.
+    InappropriateFallback
+    /// RFC 7627 §5.2: a TLS 1.2 client without the extended master secret.
+    NoExtendedMasterSecret
 }
 
 pub fn Rule.alert(r: Rule) -> Alert {
@@ -391,6 +415,8 @@ pub fn Rule.alert(r: Rule) -> Alert {
         Rule.Renegotiation => Alert.UnexpectedMessage
         Rule.BadChangeCipherSpec => Alert.UnexpectedMessage
         Rule.InternalError => Alert.InternalError
+        Rule.InappropriateFallback => Alert.InappropriateFallback
+        Rule.NoExtendedMasterSecret => Alert.HandshakeFailure
     }
 }
 
@@ -828,6 +854,9 @@ pub struct ServerConfig {
     pub suites: Vec<CipherSuite> = []
     /// Empty means GROUPS in server-preference order; one non-default group can require HRR.
     pub groups: Vec<Group> = []
+    /// The oldest version taken. `.Tls12` lets in clients that offer no TLS 1.3, with the same
+    /// `suites` and `groups`; one that offers both gets 1.3.
+    pub min_version: Version = .Tls13
 }
 
 @derive(Eq, Show, Copy)
@@ -841,6 +870,8 @@ pub enum ServerConfigError {
     BadChain { fault: CertError, depth: u8 }
     BadFallback
     BadName
+    /// `min_version` asks for one that this provider doesn't speak.
+    UnsupportedVersion
 }
 
 /// Wipes and consumes this identity's linear private key.
@@ -870,6 +901,7 @@ priv struct SharedServerConfig {
     priv alpn: Vec<str>
     priv suites: Vec<CipherSuite>
     priv groups: Vec<Group>
+    priv min_version: Version
 }
 
 priv fn srv_share_key(move k: ServerKey) -> SharedServerKey {
@@ -883,13 +915,13 @@ priv fn srv_wipe_shared_key(move k: SharedServerKey) {
 }
 
 priv fn srv_share_config(move cfg: ServerConfig) -> SharedServerConfig {
-    let ServerConfig { identities, fallback, alpn, suites, groups } = cfg
+    let ServerConfig { identities, fallback, alpn, suites, groups, min_version } = cfg
     let shared: Vec<SharedServerIdentity> = []
     for identity in move identities {
         let ServerIdentity { chain, key, names } = identity
         shared.push(SharedServerIdentity { chain, key: srv_share_key(move key), names })
     }
-    SharedServerConfig { identities: shared, fallback, alpn, suites, groups }
+    SharedServerConfig { identities: shared, fallback, alpn, suites, groups, min_version }
 }
 
 priv fn srv_wipe_shared_config(move cfg: SharedServerConfig) {
@@ -947,6 +979,8 @@ priv linear enum ServerHandshakeState {
     /// The server Finished is out: writes already use application keys, reads still use the
     /// client's handshake key until its Finished verifies (RFC 8446 §A.2).
     WaitClientFinished { flight: ServerFlight }
+    /// A client that offered no TLS 1.3, where the configuration allows that.
+    Tls12 { wait: Tls12Wait }
 }
 
 /// What one server step left the caller holding.
@@ -958,9 +992,11 @@ pub enum ServerProgress {
 /// What an accepted ClientHello established. Servers validate no client certificate here.
 @derive(Eq, Show)
 pub struct ServerPeer {
+    /// Under TLS 1.2 the suite with the same AEAD and hash (`tls12_suite_code`).
     pub suite: CipherSuite
     pub group: Group
     pub alpn: Option<str>
+    pub version: Version = .Tls13
 }
 
 /// What a client asks of one connection.

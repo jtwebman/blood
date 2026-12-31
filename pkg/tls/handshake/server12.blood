@@ -1,0 +1,334 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// The TLS 1.2 server state machine (RFC 5246 §7.3), full handshakes alone:
+///
+///   ClientHello                       ->
+///                                     <-  ServerHello, Certificate, ServerKeyExchange, ServerHelloDone
+///   ClientKeyExchange                 ->
+///   [ChangeCipherSpec], {Finished}    ->
+///                                     <-  [ChangeCipherSpec], {Finished}
+///
+/// Each arrow from the client is a state of its own that takes that one thing and refuses all
+/// others, and a state holds only what is left to do. So a ChangeCipherSpec that comes early finds
+/// no keys to change to (CVE-2014-0224), and none can be left out.
+/// Tests: tls12_tests.blood.
+namespace tls
+
+/// ServerHelloDone is out: the share the client answers makes the keys.
+priv struct Server12Sent {
+    priv suite: CipherSuite
+    priv group: Group
+    priv alpn: Option<str>
+    priv private: [u8; 48]
+    /// server_random || client_random, the seed of the key block (RFC 5246 §6.3).
+    priv randoms: [u8; 64]
+    priv transcript: Sha2
+    priv inbox: std.bytes.Bytes
+}
+
+/// The keys are made. Everything the two Finished messages say follows from what has been sent
+/// already, so the master secret and the transcript are gone.
+priv struct Server12Keyed {
+    priv suite: CipherSuite
+    priv group: Group
+    priv alpn: Option<str>
+    priv read: HalfConn
+    priv write: HalfConn
+    priv client_verify: [u8; 12]
+    priv server_verify: [u8; 12]
+    priv inbox: std.bytes.Bytes
+}
+
+priv linear enum Tls12Wait {
+    ClientKeyExchange { sent: Server12Sent }
+    ChangeCipherSpec { keyed: Server12Keyed }
+    Finished { keyed: Server12Keyed }
+}
+
+priv fn srv12_wipe_sent(mut s: Server12Sent) {
+    zeroize_bytes(mut s.private)
+    s.transcript.zeroize()
+}
+
+priv fn srv12_end_sent(move s: Server12Sent) {
+    srv12_wipe_sent(mut s)
+    let Server12Sent { transcript, .. } = s
+    tls.internal.disarm_sha2(move transcript)
+}
+
+priv fn srv12_end_keyed(move k: Server12Keyed) {
+    k.read.retire()
+    k.write.retire()
+    zeroize_buffer(mut k.inbox)
+    let Server12Keyed { read, write, .. } = k
+    tls.internal.disarm_half_conn(move read)
+    tls.internal.disarm_half_conn(move write)
+}
+
+priv fn srv12_abort(move wait: Tls12Wait) -> Phase {
+    match wait {
+        Tls12Wait.ClientKeyExchange { sent } => { srv12_end_sent(move sent); Phase.ClientKeyExchange }
+        Tls12Wait.ChangeCipherSpec { keyed } => { srv12_end_keyed(move keyed); Phase.ChangeCipherSpec }
+        Tls12Wait.Finished { keyed } => { srv12_end_keyed(move keyed); Phase.Finished }
+    }
+}
+
+/// Answers a ClientHello that `srv12_is_offer` with ServerHello..ServerHelloDone, in the clear. A
+/// failure appends nothing.
+priv fn srv12_start(hello: ServerHello, msg: [u8], mut tx: std.bytes.Bytes) -> Server12Sent fails { RuleBroken } {
+    let ch: Hello12 = std.sync.Shared.with<SharedServerConfig, Result<Hello12, RuleBroken>>(hello.cfg, |cfg: SharedServerConfig| -> Result<Hello12, RuleBroken> {
+        try { Result<Hello12, RuleBroken>.Ok { value: srv12_read_client_hello(cfg, msg)? } } catch { err => Result<Hello12, RuleBroken>.Err { error: err } }
+    })?
+    let private: [u8; 48] = [0; 48]
+    defer zeroize_bytes(mut private)
+    hs_private_into(hello.seed, ch.group, .Server, mut private)
+    let public: [u8; 97] = [0; 97]
+    let public_len: u64 = hs_share_into(private, ch.group, mut public)
+    let random: [u8; 32] = srv12_random(hello.seed)
+    let flight = std.bytes.Bytes.new()
+    let is_signed: bool = std.sync.Shared.with<SharedServerConfig, bool>(hello.cfg, |cfg: SharedServerConfig| -> bool {
+        srv12_push_hello(ch, tls12_suite_code(ch.suite, cfg.identities[ch.identity].key.kind), random, mut flight)
+        srv12_push_certificate(cfg.identities[ch.identity].chain, mut flight)
+        try {
+            srv12_push_key_exchange(cfg.identities[ch.identity].key, ch, random, public[0..public_len], hello.seed, mut flight)?
+            true
+        } catch { BadSignature { .. } => false }
+    })
+    if !is_signed { fail RuleBroken { rule: .InternalError } }
+    let done: [u8; 4] = [HS12_SERVER_HELLO_DONE, 0, 0, 0]
+    flight.push_bytes(done)
+    push_plain_record(.Handshake, HS_LEGACY_VERSION, flight.view_of(), mut tx)
+
+    let transcript = Sha2.new(ch.suite.hash())
+    transcript.update(msg)
+    transcript.update(flight.view_of())
+    let randoms: [u8; 64] = [0; 64]
+    let _ = std.slice.copy_bytes(mut randoms[0..32], random)
+    let _ = std.slice.copy_bytes(mut randoms[32..64], ch.random)
+    Server12Sent { suite: ch.suite, group: ch.group, alpn: ch.alpn, private, randoms, transcript, inbox: std.bytes.Bytes.new() }
+}
+
+/// Agrees on the premaster secret with the client's `share`, `msg` being the ClientKeyExchange
+/// that holds it, and derives all that is left to know: the extended master secret over the
+/// transcript up to here (RFC 7627 §4), the key block (RFC 5246 §6.3), which for AEAD suites has no
+/// MAC keys, and both verify_data (§7.4.9). The server's covers the client's Finished as well, whose
+/// only acceptable bytes are known.
+priv fn srv12_derive(mut s: Server12Sent, msg: [u8], share: [u8]) -> Server12Keyed fails { RuleBroken } {
+    let premaster = Secret48.from_array([0; 48])
+    let premaster_len: u64 = try {
+        hs_shared_into(mut s.private, s.group, share, mut premaster)?
+    } catch { err => { premaster.wipe(); fail err } }
+    let hash: HashAlg = s.suite.hash()
+    let n: u64 = hash.len()
+    s.transcript.update(msg)
+    let digest: [u8; 48] = [0; 48]
+    s.transcript.finish_into(mut digest[0..n])
+    let master: [u8; 48] = [0; 48]
+    defer zeroize_bytes(mut master)
+    prf12(hash, premaster.bytes[0..premaster_len], "extended master secret", digest[0..n], mut master)
+    premaster.zeroize()
+    premaster.wipe()
+
+    let client_verify: [u8; 12] = [0; 12]
+    prf12(hash, master, "client finished", digest[0..n], mut client_verify)
+    s.transcript.update(srv12_finished(client_verify))
+    s.transcript.finish_into(mut digest[0..n])
+    let server_verify: [u8; 12] = [0; 12]
+    prf12(hash, master, "server finished", digest[0..n], mut server_verify)
+
+    let alg: AeadAlg = s.suite.aead()
+    let klen: u64 = alg.key_len()
+    let ivlen: u64 = iv12_len(alg)
+    let block: [u8; 88] = [0; 88]
+    defer zeroize_bytes(mut block)
+    prf12(hash, master, "key expansion", s.randoms, mut block[0..2 * klen + 2 * ivlen])
+    let ivs: [u8] = block[2 * klen..2 * klen + 2 * ivlen]
+    Server12Keyed {
+        suite: s.suite, group: s.group, alpn: std.mem.take(mut s.alpn),
+        read: half12(alg, block[0..klen], ivs[0..ivlen]),
+        write: half12(alg, block[klen..2 * klen], ivs[ivlen..2 * ivlen]),
+        client_verify, server_verify, inbox: std.bytes.Bytes.new(),
+    }
+}
+
+/// A Finished message: its header and the twelve bytes of verify_data (RFC 5246 §7.4.9).
+priv fn srv12_finished(verify: [u8; 12]) -> [u8; 16] {
+    let msg: [u8; 16] = [0; 16]
+    msg[0] = HS_FINISHED
+    msg[3] = 12
+    let _ = std.slice.copy_bytes(mut msg[4..16], verify)
+    msg
+}
+
+/// What the record at the front of `rx` did in one of the waits: `Next` when it was what the state
+/// waited for.
+priv enum Srv12Took<T> {
+    Partial
+    More { len: u64 }
+    Next { len: u64, value: T }
+    Stop { error: Error }
+}
+
+priv fn srv12_key_record(mut s: Server12Sent, rx: [u8]) -> Srv12Took<Server12Keyed> {
+    try {
+        match record_frame(rx)? {
+            Frame.Partial => Srv12Took.Partial
+            Frame.Whole { kind, len } => {
+                let total: u64 = RECORD_HEADER_LEN + len
+                let content: [u8] = rx[RECORD_HEADER_LEN..total]
+                match kind {
+                    RecordKind.Handshake => {
+                        let msg = std.mem.take(mut s.inbox)
+                        msg.push_bytes(content)
+                        match srv12_client_share(msg.view_of(), s.group)? {
+                            .None => { s.inbox = move msg; Srv12Took.More { len: total } }
+                            .Some(share) => Srv12Took.Next { len: total, value: srv12_derive(mut s, msg.view_of(), msg.view_of()[share.at..share.end])? }
+                        }
+                    }
+                    RecordKind.Alert => {
+                        if s.inbox.len() != 0 { fail RuleBroken { rule: Rule.UnexpectedMessage } }
+                        Srv12Took.Stop { error: Error.Alert { code: hs_alert_code(content)?, at: Phase.ClientKeyExchange } }
+                    }
+                    RecordKind.ChangeCipherSpec | RecordKind.ApplicationData => fail RuleBroken { rule: Rule.UnexpectedMessage }
+                }
+            }
+        }
+    } catch {
+        RuleBroken { rule } => Srv12Took.Stop { error: Error.Protocol { rule, at: Phase.ClientKeyExchange } }
+    }
+}
+
+/// ChangeCipherSpec is one byte of 1 in a record of its own, still in the clear (RFC 5246 §7.1).
+priv fn srv12_change_record(rx: [u8]) -> Srv12Took<()> {
+    try {
+        match record_frame(rx)? {
+            Frame.Partial => Srv12Took.Partial
+            Frame.Whole { kind, len } => {
+                let total: u64 = RECORD_HEADER_LEN + len
+                let content: [u8] = rx[RECORD_HEADER_LEN..total]
+                match kind {
+                    RecordKind.ChangeCipherSpec => {
+                        if content.len != 1 || content[0] != 1 { fail RuleBroken { rule: Rule.BadChangeCipherSpec } }
+                        Srv12Took.Next { len: total, value: () }
+                    }
+                    RecordKind.Alert => Srv12Took.Stop { error: Error.Alert { code: hs_alert_code(content)?, at: Phase.ChangeCipherSpec } }
+                    RecordKind.Handshake | RecordKind.ApplicationData => fail RuleBroken { rule: Rule.UnexpectedMessage }
+                }
+            }
+        }
+    } catch {
+        RuleBroken { rule } => Srv12Took.Stop { error: Error.Protocol { rule, at: Phase.ChangeCipherSpec } }
+    }
+}
+
+/// The client's Finished, the first thing under its new keys.
+priv fn srv12_finished_record(mut k: Server12Keyed, rx: [u8]) -> Srv12Took<()> {
+    try {
+        match record_frame(rx)? {
+            Frame.Partial => Srv12Took.Partial
+            Frame.Whole { kind, len } => {
+                let total: u64 = RECORD_HEADER_LEN + len
+                if kind is RecordKind.ChangeCipherSpec { fail RuleBroken { rule: Rule.UnexpectedMessage } }
+                let mark: u64 = k.inbox.len()
+                match k.read.open(rx[0..total], mut k.inbox)? {
+                    RecordKind.Handshake => {
+                        let msg: [u8] = k.inbox.view_of()
+                        if msg[0] != HS_FINISHED { fail RuleBroken { rule: Rule.UnexpectedMessage } }
+                        if msg.len >= 4 && be24(msg, 1) != 12 { fail RuleBroken { rule: Rule.Decode } }
+                        if msg.len < 16 { return Srv12Took.More { len: total } }
+                        if msg.len > 16 { fail RuleBroken { rule: Rule.UnexpectedMessage } }
+                        if !std.crypto.ct_eq(msg[4..16], k.client_verify) { fail RuleBroken { rule: Rule.BadFinished } }
+                        Srv12Took.Next { len: total, value: () }
+                    }
+                    RecordKind.Alert => {
+                        if mark != 0 { fail RuleBroken { rule: Rule.UnexpectedMessage } }
+                        Srv12Took.Stop { error: Error.Alert { code: hs_alert_code(k.inbox.view_of())?, at: Phase.Finished } }
+                    }
+                    RecordKind.ApplicationData | RecordKind.ChangeCipherSpec => fail RuleBroken { rule: Rule.UnexpectedMessage }
+                }
+            }
+        }
+    } catch {
+        RuleBroken { rule } => Srv12Took.Stop { error: Error.Protocol { rule, at: Phase.Finished } }
+    }
+}
+
+/// Answers with ChangeCipherSpec and Finished, and hands both directions to a session. Neither
+/// has a traffic secret: TLS 1.2 never moves on to other keys.
+priv fn srv12_establish(move k: Server12Keyed, mut tx: std.bytes.Bytes) -> ServerProgress {
+    push_dummy_ccs(mut tx)
+    k.write.seal(.Handshake, srv12_finished(k.server_verify), mut tx)
+    zeroize_buffer(mut k.inbox)
+    let Server12Keyed { suite, group, alpn, read, write, .. } = k
+    let state = TrafficState {
+        suite, role: ConnectionRole.Server, read, write, read_secret: [0; 48], write_secret: [0; 48],
+        inbox: std.bytes.Bytes.new(), peer_closed: false, idle: 0,
+    }
+    ServerProgress.Established { session: hs_established(move state), peer: ServerPeer { suite, group, alpn, version: .Tls12 } }
+}
+
+priv fn srv12_need_more(move wait: Tls12Wait) -> ServerProgress {
+    ServerProgress.NeedMore { hs: ServerHandshake { state: ServerHandshakeState.Tls12 { wait } } }
+}
+
+priv fn srv12_await_key(move sent: Server12Sent, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> ServerProgress fails { Error } {
+    loop (s: Server12Sent = sent) {
+        match srv12_key_record(mut s, rx.view_of()) {
+            Srv12Took.Partial => break srv12_need_more(Tls12Wait.ClientKeyExchange { sent: s })
+            Srv12Took.More { len } => { rx.consume(len); continue(s) }
+            Srv12Took.Next { len, value } => {
+                rx.consume(len)
+                srv12_end_sent(move s)
+                break srv12_await_change(move value, mut rx, mut tx)?
+            }
+            Srv12Took.Stop { error } => {
+                hs_answer_plain(error, mut tx)
+                srv12_end_sent(move s)
+                fail error
+            }
+        }
+    }
+}
+
+priv fn srv12_await_change(move keyed: Server12Keyed, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> ServerProgress fails { Error } {
+    match srv12_change_record(rx.view_of()) {
+        Srv12Took.Partial | Srv12Took.More { .. } => srv12_need_more(Tls12Wait.ChangeCipherSpec { keyed })
+        Srv12Took.Next { len, .. } => {
+            rx.consume(len)
+            srv12_await_finished(move keyed, mut rx, mut tx)?
+        }
+        Srv12Took.Stop { error } => {
+            hs_answer_plain(error, mut tx)
+            srv12_end_keyed(move keyed)
+            fail error
+        }
+    }
+}
+
+/// The server's own ChangeCipherSpec isn't out yet, so an alert still goes in the clear.
+priv fn srv12_await_finished(move keyed: Server12Keyed, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> ServerProgress fails { Error } {
+    loop (k: Server12Keyed = keyed) {
+        match srv12_finished_record(mut k, rx.view_of()) {
+            Srv12Took.Partial => break srv12_need_more(Tls12Wait.Finished { keyed: k })
+            Srv12Took.More { len } => { rx.consume(len); continue(k) }
+            Srv12Took.Next { len, .. } => {
+                rx.consume(len)
+                break srv12_establish(move k, mut tx)
+            }
+            Srv12Took.Stop { error } => {
+                hs_answer_plain(error, mut tx)
+                srv12_end_keyed(move k)
+                fail error
+            }
+        }
+    }
+}
+
+priv fn srv12_step(move wait: Tls12Wait, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> ServerProgress fails { Error } {
+    match wait {
+        Tls12Wait.ClientKeyExchange { sent } => srv12_await_key(move sent, mut rx, mut tx)?
+        Tls12Wait.ChangeCipherSpec { keyed } => srv12_await_change(move keyed, mut rx, mut tx)?
+        Tls12Wait.Finished { keyed } => srv12_await_finished(move keyed, mut rx, mut tx)?
+    }
+}

@@ -1,0 +1,123 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// Records of TLS 1.2 (RFC 5246 §6.2) under its AEAD suites, and its PRF (§5). The record's type
+/// is in the open, what is authenticated beside the content is the sequence number, the type, the
+/// version and the length (§6.2.3.3), and AES-GCM carries half of its nonce in each record
+/// (RFC 5288 §3), which ChaCha20-Poly1305 does not (RFC 7905 §2).
+/// Tests: tls12_tests.blood (records and derivations made by OpenSSL).
+namespace tls;
+
+/// `nonce_explicit`, which a sender may fill with the sequence number (RFC 5288 §3).
+priv const RECORD12_NONCE_LEN: u64 = 8
+/// The most a TLS 1.2 record adds: the header, the explicit nonce and the tag.
+priv const RECORD12_OVERHEAD: u64 = RECORD_HEADER_LEN + RECORD12_NONCE_LEN + AEAD_TAG_LEN
+/// 2^24.5 full records of 2^10 blocks each, which RFC 8446 §5.5 allows one AES-GCM key and
+/// RFC 9325 §4.4 recommends for TLS 1.2 too: 388 GB. Counted in blocks, because a database
+/// connection that stays open for months sends far more records than that, and most are small.
+priv const RECORD12_MAX_BLOCKS: u64 = 24_296_003_584
+
+/// PRF(secret, label, seed) (RFC 5246 §5): P_hash over label || seed, where A(0) is that input,
+/// A(i) = HMAC(secret, A(i-1)) and the output is HMAC(secret, A(i) || label || seed) for i = 1, 2..
+/// HMAC is `hkdf_extract` with the key as its salt (RFC 5869 §2.2).
+priv fn prf12(alg: HashAlg, secret: [u8], label: str, seed: [u8], mut out: [u8])
+    requires label.len + seed.len <= 96 {
+    let n: u64 = alg.len()
+    let input: [u8; 160] = [0; 160]
+    let a: [u8; 64] = [0; 64]
+    let block: [u8; 64] = [0; 64]
+    defer zeroize_bytes(mut input)
+    defer zeroize_bytes(mut a)
+    defer zeroize_bytes(mut block)
+    let end: u64 = n + label.len + seed.len
+    let _ = std.slice.copy_bytes(mut input[n..n + label.len], label)
+    let _ = std.slice.copy_bytes(mut input[n + label.len..end], seed)
+    hkdf_extract(alg, secret, input[n..end], mut a[0..n])
+    let off: u64 = 0
+    while off < out.len {
+        let _ = std.slice.copy_bytes(mut input[0..n], a[0..n])
+        hkdf_extract(alg, secret, input[0..end], mut block[0..n])
+        let take: u64 = std.num.min<u64>(n, out.len - off)
+        let _ = std.slice.copy_bytes(mut out[off..off + take], block[0..take])
+        off += take
+        hkdf_extract(alg, secret, input[0..n], mut a[0..n])
+    }
+}
+
+/// How much of the nonce the key block fixes: a salt for AES-GCM, all of it for ChaCha20.
+priv fn iv12_len(alg: AeadAlg) -> u64 {
+    if alg is .ChaCha20Poly1305 { 12 } else { 4 }
+}
+
+/// One direction under a key and an IV of the key block (RFC 5246 §6.3), at sequence number 0.
+priv fn half12(alg: AeadAlg, key: [u8], iv: [u8]) -> HalfConn
+    requires key.len == alg.key_len() && iv.len == iv12_len(alg) {
+    let h = HalfConn { key: AeadKey.new(alg, key), iv: [0; 12], seq: 0, version: .Tls12 }
+    let _ = std.slice.copy_bytes(mut h.iv[0..iv.len], iv)
+    h
+}
+
+/// additional_data = seq_num || type || version || length of the content (RFC 5246 §6.2.3.3).
+priv fn half12_aad(seq: u64, kind: RecordKind, len: u64) -> [u8; 13] {
+    let aad: [u8; 13] = [0; 13]
+    std.bytes.store_u64_be_slice(mut aad, 0, seq)
+    aad[8] = kind.code()
+    aad[9] = 0x03
+    aad[10] = 0x03
+    aad[11] = (len >> 8).to_u8()
+    aad[12] = (len & 0xff).to_u8()
+    aad
+}
+
+/// Whether `n` more bytes keep an AES-GCM key under `RECORD12_MAX_BLOCKS`. Always for TLS 1.3,
+/// which changes its keys, and for ChaCha20, whose sequence number would end first (§5.5).
+priv fn half12_has_room(h: HalfConn, n: u64) -> bool {
+    if h.version is .Tls13 || h.key.alg() is .ChaCha20Poly1305 { return true }
+    let left: u64 = RECORD12_MAX_BLOCKS - std.num.min<u64>(h.blocks, RECORD12_MAX_BLOCKS)
+    n / 16 + 2 * (1 + n / RECORD_MAX_PLAIN) <= left
+}
+
+/// Reserves a whole record in `out`, writes its header and the explicit nonce, and answers what
+/// to authenticate beside the content. The nonce is `h.nonce()`: with zeros behind the salt that
+/// is the salt and then the sequence number.
+priv fn half12_begin_seal(mut h: HalfConn, kind: RecordKind, len: u64, mut out: std.bytes.Bytes) -> [u8; 13]
+    requires len <= RECORD_MAX_PLAIN {
+    rec_seq_ok(h.seq < std.u64.MAX)
+    let explicit: u64 = 12 - iv12_len(h.key.alg())
+    let body: u64 = explicit + len + AEAD_TAG_LEN
+    out.reserve(RECORD_HEADER_LEN + body)
+    let header: [u8; 5] = [kind.code(), 0x03, 0x03, (body >> 8).to_u8(), (body & 0xff).to_u8()]
+    out.push_bytes(header)
+    let aad: [u8; 13] = half12_aad(h.seq, kind, len)
+    if explicit > 0 { out.push_bytes(aad[0..RECORD12_NONCE_LEN]) }
+    h.blocks = h.blocks + (len + 15) / 16 + 1
+    aad
+}
+
+/// Opens one record: `BadRecord` for another version than the one agreed on, a header that
+/// doesn't measure the body, a type or an emptiness that isn't allowed, `BadRecordMac` for whatever
+/// AES-GCM or ChaCha20-Poly1305 refuses and for a body too short to hold a tag (RFC 5288 §3), and
+/// `RecordOverflow` for more than 2^14 bytes of content. A failure leaves `plain` and the sequence
+/// number as they were.
+priv fn half12_open(mut h: HalfConn, record: [u8], mut plain: std.bytes.Bytes) -> RecordKind fails { RuleBroken } {
+    if record.len < RECORD_HEADER_LEN { fail RuleBroken { rule: .BadRecord } }
+    let kind: RecordKind = RecordKind.from_code(record[0]) ?? fail RuleBroken { rule: .BadRecord }
+    if kind is .ChangeCipherSpec || be16(record, 1) != HS_LEGACY_VERSION { fail RuleBroken { rule: .BadRecord } }
+    let body: [u8] = record[RECORD_HEADER_LEN..record.len]
+    if be16(record, 3).to_u64() != body.len { fail RuleBroken { rule: .BadRecord } }
+    if h.seq == std.u64.MAX { fail RuleBroken { rule: .SeqOverflow } }
+    let explicit: u64 = 12 - iv12_len(h.key.alg())
+    if body.len < explicit + AEAD_TAG_LEN { fail RuleBroken { rule: .BadRecordMac } }
+    let len: u64 = body.len - explicit - AEAD_TAG_LEN
+    if len > RECORD_MAX_PLAIN { fail RuleBroken { rule: .RecordOverflow } }
+    // The peer picks its explicit nonces as it likes: only the tag says whether they are right.
+    let nonce: [u8; 12] = if explicit > 0 { h.iv } else { h.nonce() }
+    let _ = std.slice.copy_bytes(mut nonce[12 - explicit..12], body[0..explicit])
+    h.key.open(nonce, half12_aad(h.seq, kind, len), body[explicit..body.len], mut plain) catch {
+        BadTag { .. } => fail RuleBroken { rule: .BadRecordMac }
+    }
+    // §6.2.1: no empty fragments of handshake messages or alerts.
+    if len == 0 && !(kind is .ApplicationData) { fail RuleBroken { rule: .BadRecord } }
+    h.seq = h.seq + 1
+    kind
+}

@@ -1,0 +1,366 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// What a TLS 1.2 server reads in a ClientHello and answers it with (RFC 5246 §7.4), for ECDHE
+/// with AES-GCM or ChaCha20-Poly1305 alone: ServerHello, Certificate, ServerKeyExchange and
+/// ServerHelloDone. A client has to know the extended master secret (RFC 7627), without which two
+/// connections can be made to share their keys, and there is no renegotiation, no resumption and
+/// no compression.
+/// Tests: tls12_tests.blood.
+namespace tls;
+
+/// HandshakeType (RFC 5246 §7.4).
+priv const HS12_SERVER_KEY_EXCHANGE: u8 = 12
+priv const HS12_SERVER_HELLO_DONE: u8 = 14
+priv const HS12_CLIENT_KEY_EXCHANGE: u8 = 16
+/// Extensions TLS 1.3 has no use for: RFC 8422 §5.1.2, RFC 7627 §5.1, RFC 5746 §3.2.
+priv const EXT12_POINT_FORMATS: u16 = 11
+priv const EXT12_MASTER_SECRET: u16 = 23
+priv const EXT12_RENEGOTIATION: u16 = 0xff01
+/// Not suites but signals among them: RFC 5746 §3.3 and RFC 7507 §3.
+priv const SCSV12_RENEGOTIATION: u16 = 0x00ff
+priv const SCSV12_FALLBACK: u16 = 0x5600
+
+/// How ServerKeyExchange is signed: as CertificateVerify would be, or by RSASSA-PKCS1-v1_5, which
+/// TLS 1.3 forbids and some clients of 1.2 know nothing beside (RFC 8446 §4.2.3).
+@derive(Copy, Eq)
+priv enum Sign12 {
+    Scheme { scheme: SigScheme }
+    RsaPkcs1 { hash: HashAlg }
+}
+
+priv fn Sign12.code(s: Sign12) -> u16 {
+    match s {
+        .Scheme { scheme } => scheme.code()
+        .RsaPkcs1 { hash: .Sha256 } => 0x0401
+        .RsaPkcs1 { hash: .Sha384 } => 0x0501
+        .RsaPkcs1 { hash: .Sha512 } => 0x0601
+    }
+}
+
+/// The first signature the client offered for each kind of key.
+@derive(Copy)
+priv struct Signs12 {
+    priv ed25519: Option<Sign12> = .None
+    priv p256: Option<Sign12> = .None
+    priv p384: Option<Sign12> = .None
+    priv rsa: Option<Sign12> = .None
+}
+
+priv fn signs12_add(mut signs: Signs12, code: u16) {
+    let sign: Sign12 = match code {
+        0x0401 => .RsaPkcs1 { hash: .Sha256 }
+        0x0501 => .RsaPkcs1 { hash: .Sha384 }
+        0x0601 => .RsaPkcs1 { hash: .Sha512 }
+        _ => .Scheme { scheme: SigScheme.from_code(code) ?? return }
+    }
+    match sign {
+        .RsaPkcs1 { .. } => if signs.rsa is .None { signs.rsa = .Some(sign) }
+        .Scheme { scheme } => {
+            if sign_scheme_fits(.Ed25519, scheme) && signs.ed25519 is .None { signs.ed25519 = .Some(sign) }
+            if sign_scheme_fits(.P256, scheme) && signs.p256 is .None { signs.p256 = .Some(sign) }
+            if sign_scheme_fits(.P384, scheme) && signs.p384 is .None { signs.p384 = .Some(sign) }
+            if sign_scheme_fits(.Rsa, scheme) && signs.rsa is .None { signs.rsa = .Some(sign) }
+        }
+    }
+}
+
+priv fn signs12_for(signs: Signs12, kind: ServerKeyKind) -> Option<Sign12> {
+    match kind {
+        .Ed25519 => signs.ed25519
+        .P256 => signs.p256
+        .P384 => signs.p384
+        .Rsa => signs.rsa
+    }
+}
+
+/// The TLS 1.2 suite with the AEAD and the hash of `suite`, ECDHE, and a signature by `kind`:
+/// TLS_ECDHE_ECDSA_* or TLS_ECDHE_RSA_* (RFC 5289 §3.2, RFC 7905 §2). Ed25519 counts as ECDSA
+/// (RFC 8422 §5.10).
+pub fn tls12_suite_code(suite: CipherSuite, kind: ServerKeyKind) -> u16 {
+    let rsa: bool = kind is .Rsa
+    match suite {
+        .Aes128GcmSha256 => if rsa { 0xc02f } else { 0xc02b }
+        .Aes256GcmSha384 => if rsa { 0xc030 } else { 0xc02c }
+        .ChaCha20Poly1305Sha256 => if rsa { 0xcca8 } else { 0xcca9 }
+    }
+}
+
+/// The parts of a ClientHello (RFC 5246 §7.4.1.2), before anything in them is judged.
+@derive(Copy)
+priv struct Hello12Parts {
+    priv version: u16
+    priv random: u64
+    priv suites: HsReader
+    priv compression: HsReader
+    priv exts: HsReader
+}
+
+/// `exts` is empty where the hello ends without any.
+priv fn srv12_parts(msg: [u8]) -> Hello12Parts fails { RuleBroken } {
+    if msg.len < 4 || msg[0] != HS_CLIENT_HELLO { fail RuleBroken { rule: .UnexpectedMessage } }
+    let r: HsReader = hs_body(msg)
+    let version: u16 = hs_u16(mut r, msg)?
+    let random: u64 = hs_take(mut r, 32)?
+    let session: HsReader = hs_vec(mut r, msg, 1)?
+    if hs_left(session) > 32 { fail RuleBroken { rule: .Decode } }
+    let suites: HsReader = hs_vec(mut r, msg, 2)?
+    if hs_left(suites) == 0 || hs_left(suites) % 2 != 0 { fail RuleBroken { rule: .Decode } }
+    let compression: HsReader = hs_vec(mut r, msg, 1)?
+    if hs_left(compression) == 0 { fail RuleBroken { rule: .Decode } }
+    let exts: HsReader = if hs_left(r) == 0 { r } else { hs_vec(mut r, msg, 2)? }
+    hs_done(r)?
+    Hello12Parts { version, random, suites, compression, exts }
+}
+
+/// Whether the hello in `msg` is one for TLS 1.2: it offers 1.2 and not 1.3. Where the client
+/// lists its versions that list alone decides, and otherwise the hello's own (RFC 8446 §4.2.1).
+/// Any other hello, a malformed one too, is for `srv_read_client_hello` to judge.
+priv fn srv12_is_offer(msg: [u8]) -> bool {
+    try {
+        let parts: Hello12Parts = srv12_parts(msg)?
+        let exts: HsReader = parts.exts
+        while exts.at < exts.end {
+            let ty: u16 = hs_u16(mut exts, msg)?
+            let body: HsReader = hs_vec(mut exts, msg, 2)?
+            if ty != hs_ext_code(.SupportedVersions) { continue }
+            let list: HsReader = hs_read_codes(msg, body, 1)?
+            let tls12: bool = false
+            while list.at < list.end {
+                let version: u16 = hs_u16(mut list, msg)?
+                if version == HS_TLS13 { return false }
+                if version == HS_LEGACY_VERSION { tls12 = true }
+            }
+            return tls12
+        }
+        parts.version >= HS_LEGACY_VERSION
+    } catch { RuleBroken { .. } => false }
+}
+
+/// What the server takes from a TLS 1.2 ClientHello.
+priv struct Hello12 {
+    priv suite: CipherSuite
+    priv group: Group
+    priv random: [u8; 32]
+    priv identity: u64
+    priv sign: Sign12
+    priv sni_matched: bool
+    priv alpn: Option<str>
+    priv renegotiation_info: bool
+    priv point_formats: bool
+}
+
+/// The curves the client can use, for its share and for the key of an ECDSA certificate.
+@derive(Copy)
+priv struct Curves12 { priv x25519: bool = false, priv p256: bool = false, priv p384: bool = false }
+
+priv fn Curves12.has(c: Curves12, group: Group) -> bool {
+    match group {
+        .X25519 => c.x25519
+        .Secp256r1 => c.p256
+        .Secp384r1 => c.p384
+    }
+}
+
+priv fn srv12_read_client_hello(cfg: SharedServerConfig, msg: [u8]) -> Hello12 fails { RuleBroken } {
+    let parts: Hello12Parts = srv12_parts(msg)?
+    let ecdsa: [bool; 3] = [false; 3]
+    let rsa: [bool; 3] = [false; 3]
+    let renegotiation_info: bool = false
+    let suites: HsReader = parts.suites
+    while suites.at < suites.end {
+        let code: u16 = hs_u16(mut suites, msg)?
+        if code == SCSV12_FALLBACK { fail RuleBroken { rule: .InappropriateFallback } }
+        if code == SCSV12_RENEGOTIATION { renegotiation_info = true }
+        for i in 0..SUITES.len {
+            if tls12_suite_code(SUITES[i], .P256) == code { ecdsa[i] = true }
+            if tls12_suite_code(SUITES[i], .Rsa) == code { rsa[i] = true }
+        }
+    }
+    let null_compression: bool = false
+    for at in parts.compression.at..parts.compression.end { if msg[at] == 0 { null_compression = true } }
+    // RFC 5246 §7.4.1.2: every client must offer it.
+    if !null_compression { fail RuleBroken { rule: .IllegalParameter } }
+
+    let curves: Curves12 = Curves12 {}
+    let signs: Signs12 = Signs12 {}
+    let sni: Option<HsReader> = .None
+    let alpn_offer: Option<HsReader> = .None
+    let master_secret: bool = false
+    let point_formats: bool = false
+    let seen_small: [u16; 32] = [0u16; 32]
+    let seen_count: u64 = 0
+    let seen_big: Vec<u8> = []
+    let exts: HsReader = parts.exts
+    while exts.at < exts.end {
+        let ty: u16 = hs_u16(mut exts, msg)?
+        let body: HsReader = hs_vec(mut exts, msg, 2)?
+        hs_seen_record(mut seen_small, mut seen_count, mut seen_big, ty)?
+        if ty == hs_ext_code(.SupportedGroups) {
+            let list: HsReader = hs_read_codes(msg, body, 2)?
+            while list.at < list.end {
+                match Group.from_code(hs_u16(mut list, msg)?) {
+                    .Some(.X25519) => { curves.x25519 = true }
+                    .Some(.Secp256r1) => { curves.p256 = true }
+                    .Some(.Secp384r1) => { curves.p384 = true }
+                    .None => ()
+                }
+            }
+        } else if ty == hs_ext_code(.SignatureAlgorithms) {
+            let list: HsReader = hs_read_codes(msg, body, 2)?
+            while list.at < list.end { signs12_add(mut signs, hs_u16(mut list, msg)?) }
+        } else if ty == hs_ext_code(.ServerName) {
+            sni = srv_read_server_name(msg, body)?
+        } else if ty == hs_ext_code(.Alpn) {
+            alpn_offer = srv_read_alpn_offer(msg, body)?
+        } else if ty == EXT12_MASTER_SECRET {
+            hs_done(body)?
+            master_secret = true
+        } else if ty == EXT12_POINT_FORMATS {
+            srv12_check_point_formats(msg, body)?
+            point_formats = true
+        } else if ty == EXT12_RENEGOTIATION {
+            let r: HsReader = body
+            let verify_data: HsReader = hs_vec(mut r, msg, 1)?
+            hs_done(r)?
+            // RFC 5746 §3.6: what a client that is renegotiating fills in.
+            if hs_left(verify_data) != 0 { fail RuleBroken { rule: .Renegotiation } }
+            renegotiation_info = true
+        }
+    }
+    if !master_secret { fail RuleBroken { rule: .NoExtendedMasterSecret } }
+
+    let ranked: [CipherSuite] = if cfg.suites.len() == 0 { SUITES } else { cfg.suites }
+    let ecdsa_suite: Option<CipherSuite> = srv12_pick_suite(ranked, ecdsa)
+    let rsa_suite: Option<CipherSuite> = srv12_pick_suite(ranked, rsa)
+    if ecdsa_suite is .None && rsa_suite is .None { fail RuleBroken { rule: .NoCommonSuite } }
+    // An ECDSA key is one the client takes only if it can use its curve (RFC 8422 §5.1).
+    let usable = ServerKinds {
+        ed25519: ecdsa_suite is .Some(_) && signs.ed25519 is .Some(_),
+        p256: ecdsa_suite is .Some(_) && signs.p256 is .Some(_) && curves.p256,
+        p384: ecdsa_suite is .Some(_) && signs.p384 is .Some(_) && curves.p384,
+        rsa: rsa_suite is .Some(_) && signs.rsa is .Some(_),
+    }
+    let (identity, sni_matched): (u64, bool) = srv_choose_identity(cfg, msg, sni, usable)?
+    let kind: ServerKeyKind = cfg.identities[identity].key.kind
+    let suite: CipherSuite = (if kind is .Rsa { rsa_suite } else { ecdsa_suite }) ?? fail RuleBroken { rule: .NoCommonSuite }
+    let sign: Sign12 = signs12_for(signs, kind) ?? fail RuleBroken { rule: .NoCommonSignature }
+    let groups: [Group] = if cfg.groups.len() == 0 { GROUPS } else { cfg.groups }
+    let group: Group = for g in groups { if curves.has(g) { break g } } else { fail RuleBroken { rule: .NoCommonGroup } }
+    Hello12 {
+        suite, group, random: array32(msg[parts.random..parts.random + 32]), identity, sign, sni_matched,
+        alpn: srv_choose_alpn(cfg, msg, alpn_offer)?, renegotiation_info, point_formats,
+    }
+}
+
+priv fn srv12_pick_suite(ranked: [CipherSuite], offered: [bool; 3]) -> Option<CipherSuite> {
+    for suite in ranked {
+        for i in 0..SUITES.len { if offered[i] && SUITES[i] == suite { return .Some(suite) } }
+    }
+    .None
+}
+
+/// RFC 8422 §5.1.2: whoever lists point formats has to list the uncompressed one.
+priv fn srv12_check_point_formats(msg: [u8], body: HsReader) fails { RuleBroken } {
+    let r: HsReader = body
+    let list: HsReader = hs_vec(mut r, msg, 1)?
+    hs_done(r)?
+    if hs_left(list) == 0 { fail RuleBroken { rule: .Decode } }
+    for at in list.at..list.end { if msg[at] == 0 { return } }
+    fail RuleBroken { rule: .IllegalParameter }
+}
+
+/// ServerHello.random, ending in what tells a client that also speaks TLS 1.3 that somebody took
+/// 1.3 out of its offer (RFC 8446 §4.1.3).
+priv fn srv12_random(seed: [u8; 32]) -> [u8; 32] {
+    let random: [u8; 32] = seed_bytes(seed, "server random tls 1.2")
+    let _ = std.slice.copy_bytes(mut random[24..31], HS_DOWNGRADE)
+    random[31] = 0x01
+    random
+}
+
+/// The session id is empty: this session can't be resumed (RFC 5246 §7.4.1.3).
+priv fn srv12_push_hello(ch: Hello12, suite_code: u16, random: [u8; 32], mut out: std.bytes.Bytes) {
+    out.push_byte(HS_SERVER_HELLO)
+    let body: u64 = hs_open_len(mut out, 3)
+    push_be16(mut out, HS_LEGACY_VERSION)
+    out.push_bytes(random)
+    out.push_byte(0)
+    push_be16(mut out, suite_code)
+    out.push_byte(0)
+    let exts: u64 = hs_open_len(mut out, 2)
+    push_be16(mut out, EXT12_MASTER_SECRET)
+    push_be16(mut out, 0)
+    if ch.renegotiation_info {
+        push_be16(mut out, EXT12_RENEGOTIATION)
+        push_be16(mut out, 1)
+        out.push_byte(0)
+    }
+    if ch.point_formats {
+        push_be16(mut out, EXT12_POINT_FORMATS)
+        push_be16(mut out, 2)
+        push_be16(mut out, 0x0100)
+    }
+    srv_push_sni_alpn(ch.sni_matched, ch.alpn, mut out)
+    hs_close_len(mut out, exts, 2)
+    hs_close_len(mut out, body, 3)
+}
+
+/// certificate_list without the context and the extensions of TLS 1.3 (RFC 5246 §7.4.2).
+priv fn srv12_push_certificate(chain: Vec<Vec<u8>>, mut out: std.bytes.Bytes) {
+    out.push_byte(HS_CERTIFICATE)
+    let body: u64 = hs_open_len(mut out, 3)
+    let list: u64 = hs_open_len(mut out, 3)
+    for cert in chain {
+        let entry: u64 = hs_open_len(mut out, 3)
+        out.push_bytes(cert.view_of())
+        hs_close_len(mut out, entry, 3)
+    }
+    hs_close_len(mut out, list, 3)
+    hs_close_len(mut out, body, 3)
+}
+
+/// ServerECDHParams of a named curve (RFC 8422 §5.4), signed together with both randoms. A
+/// failure leaves `out` as it was.
+priv fn srv12_push_key_exchange(
+    key: SharedServerKey, ch: Hello12, server_random: [u8; 32], public: [u8], seed: [u8; 32], mut out: std.bytes.Bytes,
+) fails { BadSignature } requires public.len <= 97 {
+    let mark: u64 = out.len()
+    errdefer out.truncate(mark)
+    out.push_byte(HS12_SERVER_KEY_EXCHANGE)
+    let body: u64 = hs_open_len(mut out, 3)
+    out.push_byte(3)
+    push_be16(mut out, ch.group.code())
+    out.push_byte(public.len.to_u8())
+    out.push_bytes(public)
+    let signed = std.bytes.Bytes.with_capacity(68 + public.len)
+    signed.push_bytes(ch.random)
+    signed.push_bytes(server_random)
+    signed.push_bytes(out.view_of()[body..out.len()])
+    push_be16(mut out, ch.sign.code())
+    let sig: u64 = hs_open_len(mut out, 2)
+    match ch.sign {
+        .Scheme { scheme } => sign_scheme_raw_into(key.kind, key.secret.view_of(), scheme, signed.view_of(), seed, mut out)?
+        .RsaPkcs1 { hash } => {
+            if !(key.kind is .Rsa) { fail BadSignature {} }
+            out.push_bytes(rsa_pkcs1_sign_message(key.secret.view_of(), hash, signed.view_of(), seed)?.view_of())
+        }
+    }
+    hs_close_len(mut out, sig, 2)
+    hs_close_len(mut out, body, 3)
+}
+
+/// The client's public point (RFC 8422 §5.7), or `.None` until all of the message is there. It
+/// is refused from its first bytes when it's another message or longer than any share.
+priv fn srv12_client_share(msg: [u8], group: Group) -> Option<HsReader> fails { RuleBroken } {
+    if msg.len > 0 && msg[0] != HS12_CLIENT_KEY_EXCHANGE { fail RuleBroken { rule: .UnexpectedMessage } }
+    if msg.len < 4 { return .None }
+    if be24(msg, 1).to_u64() > 1 + group.share_len() { fail RuleBroken { rule: .Decode } }
+    let len: u64 = handshake_ready(msg)? ?? return .None
+    // ChangeCipherSpec comes next, and it is no handshake message.
+    if len != msg.len { fail RuleBroken { rule: .UnexpectedMessage } }
+    let r: HsReader = hs_body(msg)
+    let share: HsReader = hs_vec(mut r, msg, 1)?
+    hs_done(r)?
+    .Some(share)
+}

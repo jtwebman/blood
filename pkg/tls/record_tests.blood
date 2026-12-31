@@ -173,17 +173,18 @@ test "the record constants agree with each other and with sealed_len" {
     assert RECORD_MAX_CIPHER == GCM_MAX_LEN
     assert RECORD_OVERHEAD == RECORD_HEADER_LEN + 1 + AEAD_TAG_LEN
     assert KEY_UPDATE_RECORD_LEN == RECORD_OVERHEAD + 5
+    assert RECORD12_OVERHEAD == RECORD_HEADER_LEN + 8 + AEAD_TAG_LEN
     assert KEY_UPDATE_AFTER == 1 << 23
     assert RECORD_READ_LIMIT == 1 << 24
     assert HANDSHAKE_MAX_LEN == 65536
     // `sealed_len` computes directly from the record constants.
     assert sealed_len(0) == 0
-    assert sealed_len(1) == 1 + RECORD_OVERHEAD + KEY_UPDATE_RECORD_LEN
-    assert sealed_len(RECORD_MAX_PLAIN) == RECORD_MAX_PLAIN + RECORD_OVERHEAD + KEY_UPDATE_RECORD_LEN
-    assert sealed_len(RECORD_MAX_PLAIN + 1) == RECORD_MAX_PLAIN + 1 + 2 * RECORD_OVERHEAD + KEY_UPDATE_RECORD_LEN
-    assert sealed_len(3 * RECORD_MAX_PLAIN) == 3 * RECORD_MAX_PLAIN + 3 * RECORD_OVERHEAD + KEY_UPDATE_RECORD_LEN
+    assert sealed_len(1) == 1 + RECORD12_OVERHEAD + KEY_UPDATE_RECORD_LEN
+    assert sealed_len(RECORD_MAX_PLAIN) == RECORD_MAX_PLAIN + RECORD12_OVERHEAD + KEY_UPDATE_RECORD_LEN
+    assert sealed_len(RECORD_MAX_PLAIN + 1) == RECORD_MAX_PLAIN + 1 + 2 * RECORD12_OVERHEAD + KEY_UPDATE_RECORD_LEN
+    assert sealed_len(3 * RECORD_MAX_PLAIN) == 3 * RECORD_MAX_PLAIN + 3 * RECORD12_OVERHEAD + KEY_UPDATE_RECORD_LEN
     // Enough records for a second key update to fall due inside one call.
-    assert sealed_len(KEY_UPDATE_AFTER * RECORD_MAX_PLAIN) == KEY_UPDATE_AFTER * RECORD_MAX_PLAIN + KEY_UPDATE_AFTER * RECORD_OVERHEAD + 2 * KEY_UPDATE_RECORD_LEN
+    assert sealed_len(KEY_UPDATE_AFTER * RECORD_MAX_PLAIN) == KEY_UPDATE_AFTER * RECORD_MAX_PLAIN + KEY_UPDATE_AFTER * RECORD12_OVERHEAD + 2 * KEY_UPDATE_RECORD_LEN
 }
 
 test "push_plain_record frames unprotected content, splitting it at 2^14 bytes" {

@@ -12,10 +12,12 @@ priv const EXIT_FAIL: u8 = 1
 priv const EXIT_UNIMPLEMENTED: u8 = 89
 
 priv const TLS13_VERSION: u16 = 0x0304
+priv const TLS12_VERSION: u16 = 0x0303
 priv const LOOPBACK_IPV4: u32 = 0x7f000001u32
 priv const DEFAULT_HOST: str = "test"
 priv const DEFAULT_READ_SIZE: u64 = 512
 priv const DEFAULT_TIMEOUT_MS: u64 = 15_000
+priv const LINGER_MS: u64 = 1_000
 priv const RECV_CHUNK: u64 = 16_384 + 256
 priv const NS_PER_MS: u64 = 1_000_000
 priv const MAX_WAIT_SLICE_NS: u64 = 2_147_483_647_000_000_000
@@ -105,6 +107,10 @@ priv struct ShimConfig {
     priv shim_shuts_down: bool,
     priv check_close_notify: bool,
     priv expect_no_peer_cert: bool,
+    /// `-tls12-server`, which the runner passes on when it's told to (`config12.json`): speak TLS
+    /// 1.2 too, and leave out every test of a client, which speaks 1.3 alone.
+    priv tls12_server: bool,
+    priv no_tls12: bool,
 }
 
 priv fn default_config() -> ShimConfig {
@@ -151,6 +157,8 @@ priv fn default_config() -> ShimConfig {
         shim_shuts_down: false,
         check_close_notify: false,
         expect_no_peer_cert: false,
+        tls12_server: false,
+        no_tls12: false,
     }
 }
 
@@ -250,6 +258,15 @@ priv fn parse_args(raw: [std.bytes.Bytes]) -> ParseOutcome {
             i += 1
         } else if flag == "-no-tls13" {
             return .Unimplemented { msg: "TLS 1.3 cannot be disabled in pkg/tls" }
+        } else if flag == "-tls12-server" {
+            cfg.tls12_server = true
+            i += 1
+        } else if flag == "-no-tls12" {
+            cfg.no_tls12 = true
+            i += 1
+        } else if flag == "-expect-extended-master-secret" {
+            // pkg/tls refuses every client of TLS 1.2 without it.
+            i += 1
         } else if flag == "-expect-hrr" {
             cfg.expect_hrr = true
             i += 1
@@ -276,7 +293,6 @@ priv fn parse_args(raw: [std.bytes.Bytes]) -> ParseOutcome {
             i += 1
         } else if flag == "-no-tls1"
             || flag == "-no-tls11"
-            || flag == "-no-tls12"
             // Vacuously true: pkg/tls is TLS 1.3-only.
             || flag == "-expect-no-secure-renegotiation"
             || flag == "-forbid-renegotiation-after-handshake"
@@ -382,6 +398,7 @@ priv fn parse_args(raw: [std.bytes.Bytes]) -> ParseOutcome {
     if cfg.max_version is .Some(v) && v < TLS13_VERSION {
         return .Unimplemented { msg: "unsupported -max-version below TLS 1.3" }
     }
+    if cfg.tls12_server && !cfg.is_server { return .Unimplemented { msg: "the client speaks TLS 1.3 alone" } }
     if cfg.is_server {
         // Note: -expect-no-peer-cert is trivially satisfied because pkg/tls has no client auth.
         if cfg.verify_peer {
@@ -671,6 +688,18 @@ priv enum RecvResult {
     Got,
     Eof,
     Err { msg: str },
+}
+
+/// Sends what's left, the alert last, and reads on until the peer closes: closing a socket with
+/// something unread in it resets the connection, and the peer can lose the alert.
+priv fn flush_and_linger(fd: std.os.Fd, mut tx: std.bytes.Bytes, mut waiter: FdWaiter, deadline_ns: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    flush_best_effort(fd, mut tx, mut waiter, deadline_ns)
+    std.sys.Net.shutdown_write(fd) ?? ()
+    let until: u64 = std.num.min(deadline_ns, deadline_after_ms(LINGER_MS))
+    let unread = std.bytes.Bytes.new()
+    while recv_more(fd, mut unread, mut waiter, until) is .Got { unread.clear() }
 }
 
 priv fn recv_more(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut waiter: FdWaiter, deadline_ns: u64) -> RecvResult

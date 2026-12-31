@@ -119,6 +119,7 @@ priv fn srv_abort(move hs: ServerHandshake) -> Phase {
             srv_disarm_flight(move flight)
             Phase.Finished
         }
+        ServerHandshakeState.Tls12 { wait } => srv12_abort(move wait)
     }
 }
 
@@ -296,6 +297,8 @@ priv enum SrvHelloTook {
     Partial
     More { len: u64 }
     Keyed { len: u64, flight: ServerFlight }
+    /// A ClientHello for TLS 1.2, answered.
+    Sent12 { len: u64, sent: Server12Sent }
     Stop { error: Error }
 }
 
@@ -309,6 +312,12 @@ priv fn srv_retry_prefix(hash: HashAlg, first: [u8], retry: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(4 + n + retry.len)
     hs_push_retry_frame(digest[0..n], retry, mut out)
     out.into_vec()
+}
+
+/// Whether a hello without TLS 1.3 may go on in 1.2: not after a HelloRetryRequest, which only 1.3
+/// knows.
+priv fn srv_takes_tls12(hello: ServerHello) -> bool {
+    hello.retry is .None && std.sync.Shared.with<SharedServerConfig, bool>(hello.cfg, |cfg: SharedServerConfig| -> bool { cfg.min_version is .Tls12 })
 }
 
 /// Consumes at most the front record while ClientHello is awaited.
@@ -336,6 +345,10 @@ priv fn srv_hello_record(mut hello: ServerHello, rx: [u8], mut tx: std.bytes.Byt
                             }
                             .Some(message_len) => {
                                 if message_len != src.len { fail RuleBroken { rule: Rule.UnexpectedMessage } }
+                                if srv_takes_tls12(hello) && srv12_is_offer(src) {
+                                    let sent = srv12_start(hello, src, mut tx)?
+                                    return SrvHelloTook.Sent12 { len: total, sent }
+                                }
                                 let ch_res: Result<ServerClientHello, RuleBroken> = std.sync.Shared.with<SharedServerConfig, Result<ServerClientHello, RuleBroken>>(hello.cfg, |cfg: SharedServerConfig| -> Result<ServerClientHello, RuleBroken> {
                                     try { Result<ServerClientHello, RuleBroken>.Ok { value: srv_read_client_hello(cfg, src, hello.retry)? } } catch { err => Result<ServerClientHello, RuleBroken>.Err { error: err } }
                                 })
@@ -414,6 +427,12 @@ priv fn srv_await_hello(move hello: ServerHello, mut rx: std.bytes.Bytes, mut tx
                 at = 0u64
                 srv_end_hello(move h)
                 break srv_await_finished(move flight, mut rx, mut tx)?
+            }
+            SrvHelloTook.Sent12 { len, sent } => {
+                rx.consume(at + len)
+                at = 0u64
+                srv_end_hello(move h)
+                break srv12_await_key(move sent, mut rx, mut tx)?
             }
             SrvHelloTook.Stop { error } => {
                 hs_answer_plain(error, mut tx)
@@ -563,5 +582,6 @@ priv fn srv_step(move hs: ServerHandshake, mut rx: std.bytes.Bytes, mut tx: std.
     match state {
         ServerHandshakeState.WaitClientHello { hello } => srv_await_hello(move hello, mut rx, mut tx)?
         ServerHandshakeState.WaitClientFinished { flight } => srv_await_finished(move flight, mut rx, mut tx)?
+        ServerHandshakeState.Tls12 { wait } => srv12_step(move wait, mut rx, mut tx)?
     }
 }

@@ -993,22 +993,31 @@ priv fn rsa_pss_sign_secret(secret: [u8], hash: HashAlg, digest: [u8], salt: [u8
     requires digest.len == hash.len() && salt.len == hash.len() {
     if !rsa_secret_wellformed(secret) { fail BadSignature {} }
     let k: u64 = rsa_secret_k(secret)
-    let n: [u8] = rsa_secret_n(secret)
-    let e: [u8] = rsa_secret_e(secret)
-    let em_bits: u64 = rsa_bits(n) - 1
+    let em_bits: u64 = rsa_bits(rsa_secret_n(secret)) - 1
     let em_len: u64 = (em_bits + 7) / 8
     let padded: [u8; 512] = [0; 512]
     defer zeroize_bytes(mut padded)
     rsa_pss_em_into(hash, digest, salt, em_len, em_bits, mut padded[k - em_len..k])
-    let signature: Vec<u8> = rsa_crt_sign(secret, padded[0..k], blind_seed)?
+    rsa_sign_checked(secret, padded[0..k], blind_seed)?
+}
+
+/// `rsa_crt_sign`, whose answer leaves only if the public key turns it back into `em`: one fault
+/// in a CRT signature gives away the private key (Boneh, DeMillo and Lipton 1997).
+priv fn rsa_sign_checked(secret: [u8], em: [u8], blind_seed: [u8; 32]) -> Vec<u8> fails { BadSignature } {
+    if !rsa_secret_wellformed(secret) { fail BadSignature {} }
+    let k: u64 = rsa_secret_k(secret)
+    let n: [u8] = rsa_secret_n(secret)
+    let e: [u8] = rsa_secret_e(secret)
+    if k > 512 || em.len != k { fail BadSignature {} }
+    let signature: Vec<u8> = rsa_crt_sign(secret, em, blind_seed)?
     let check: [u8; 512] = [0; 512]
     defer zeroize_bytes(mut check[0..k])
-    let ok: bool = rsa_key_ok(n, e) && k <= 512 && rsa_below(signature.view_of(), n)
+    let ok: bool = rsa_key_ok(n, e) && rsa_below(signature.view_of(), n)
     if ok {
         match rsa_exponent(e) {
             Option.Some(exp) => {
                 rsa_ct_pub_modpow_into(signature.view_of(), exp, n, mut check[0..k])
-                ok = std.crypto.ct_eq_fixed(check[0..k], padded[0..k])
+                ok = std.crypto.ct_eq_fixed(check[0..k], em)
             }
             Option.None => { ok = false }
         }
@@ -1018,6 +1027,19 @@ priv fn rsa_pss_sign_secret(secret: [u8], hash: HashAlg, digest: [u8], salt: [u8
         fail BadSignature {}
     }
     signature
+}
+
+/// Hashes `msg` and signs it by RSASSA-PKCS1-v1_5 (RFC 8017 §8.2.1), which nothing but a TLS 1.2
+/// ServerKeyExchange may use (RFC 8446 §4.2.3). Deterministic: `seed` only blinds.
+priv fn rsa_pkcs1_sign_message(secret: [u8], hash: HashAlg, msg: [u8], seed: [u8; 32]) -> Vec<u8> fails { BadSignature } {
+    if !rsa_secret_wellformed(secret) { fail BadSignature {} }
+    let k: u64 = rsa_secret_k(secret)
+    if k > 512 { fail BadSignature {} }
+    let digest: [u8; 64] = [0; 64]
+    hash_into(hash, msg, mut digest[0..hash.len()])
+    let em: [u8; 512] = [0; 512]
+    rsa_pkcs1_em_into(hash, digest[0..hash.len()], mut em[0..k])?
+    rsa_sign_checked(secret, em[0..k], seed)?
 }
 
 /// RSASSA-PSS-SIGN (RFC 8017 §8.1.1) with explicit deterministic salt; the CRT blinding seed is

@@ -340,6 +340,7 @@
     "UnsolicitedServerNameAck-TLS-TLS13": "non-goal: pkg/tls ClientConfig has no no-SNI DNS mode; shim defaults host_name to 'test' so SNI was actually sent"
   },
   "XFailTests": {
+    "SendHelloRetryRequest-2-TLS13": "pkg/tls server supports P-384 and takes its key share; BoGo expects a HelloRetryRequest",
     "DuplicateExtensionClient-TLS-TLS13": "pkg/tls client rejects duplicate extension with unsupported_extension; BoGo expects decode_error",
     "GarbageCertificate-Client-TLS13": "pkg/tls client emits encrypted alert (bad_certificate) for malformed leaf certificate; BoGo expects decode_error",
     "TrailingMessageData-TLS13-ServerFinished-TLS": "pkg/tls client emits encrypted alert (decode_error) on wrong-length server Finished (RFC 8446 §4.4.4); BoGo expects decrypt_error",

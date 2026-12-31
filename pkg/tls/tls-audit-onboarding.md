@@ -329,11 +329,16 @@ max ciphertext, 16,385-byte max inner plaintext); ECDHE with `X25519`, `secp256r
 (RFC 5280) with SAN DNS/IP matching; Ed25519, ECDSA P-256/P-384 (RFC 6979 deterministic signing), RSA-PSS
 (`rsa_pss_rsae_{sha256,sha384,sha512}` verify and CRT sign for 2048–4096-bit two-prime keys with
 seed-derived salt; `rsa_pss_pss_*` client verify only), and RSA PKCS#1 v1.5 (certificate signature
-verification only).
+verification, and signing `ServerKeyExchange` under TLS 1.2).
+
+**TLS 1.2 for servers** (off unless `ServerConfig.min_version` is `.Tls12`): ECDHE with AES-GCM or
+ChaCha20-Poly1305 over the same curves, extended master secret required, no renegotiation,
+compression, resumption or client certificates, and the downgrade marker of RFC 8446 §4.1.3. The
+README's table says which RFC each part is written from.
 
 **Explicit non-goals (not implemented or out of scope):**
 
-- TLS 1.2 and earlier protocol versions.
+- TLS 1.2 for clients, and TLS 1.1 and earlier altogether.
 - Session resumption (`NewSessionTicket` is parsed and discarded) and 0-RTT early data.
 - Client-certificate authentication (mTLS).
 - Revocation checking via OCSP, OCSP stapling, or CRLs.
@@ -447,6 +452,9 @@ Also present: `pkg/tls/package.blood`, `pkg/tls/README.md`, and 30 `pkg/tls/*_te
 | `pkg/tls/x509/write.blood` | Server / issuance | 401 | 338 | P-256 CA/leaf issuance, SKI/AKI, PKCS#8 and PEM encoding |
 | `pkg/tls/handshake/server_wire.blood` | Server / issuance | 593 | 518 | `ClientHello` decoding and server-flight wire encoding |
 | `pkg/tls/handshake/server.blood` | Server / issuance | 559 | 487 | Server TLS 1.3 state machine |
+| `pkg/tls/record12.blood` | Server / issuance | 123 | 84 | TLS 1.2 records, nonces, PRF and key limit |
+| `pkg/tls/handshake/server12_wire.blood` | Server / issuance | 366 | 305 | TLS 1.2 `ClientHello` decoding, server-flight encoding, `ServerKeyExchange` signatures |
+| `pkg/tls/handshake/server12.blood` | Server / issuance | 334 | 277 | Server TLS 1.2 state machine, key block, `Finished` |
 
 ### 3.2 `pkg/tls/io/` (2 Non-Test Files)
 

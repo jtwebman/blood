@@ -1263,6 +1263,10 @@ priv fn start_server(
             fail err
         }
     }
+    if config.min_version is .Tls12 {
+        config.wipe()
+        fail tls.ServerConfigError.UnsupportedVersion
+    }
     let .Some(raw_ctx) = ctx.handle else {
         config.wipe()
         fail internal_error(.ClientHello)

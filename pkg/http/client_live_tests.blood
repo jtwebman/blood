@@ -401,6 +401,8 @@ test "client fetch maps TLS alert codes rules cert faults and io kinds like nati
         tls.Rule.BadCertificateVerify,
         tls.Rule.BadFinished,
         tls.Rule.UnsupportedPsk,
+        tls.Rule.InappropriateFallback,
+        tls.Rule.NoExtendedMasterSecret,
         tls.Rule.SecondHelloRetry,
     ] {
         assert cl_test_tls_kind_of(tls.Error.Protocol { rule, at: tls.Phase.Finished }, TlsErrorKind.Handshake)

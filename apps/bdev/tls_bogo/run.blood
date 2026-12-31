@@ -415,6 +415,10 @@ priv fn tls_bogo_run_in_workdir(
         "-idle-timeout", config.idle_timeout.clone(),
         "-json-output", results_json.clone(),
     ]
+    if config.mode is .Tls12Server {
+        argv.push("-shim-extra-flags")
+        argv.push("-tls12-server")
+    }
     if config.num_workers is .Some(w) {
         argv.push("-num-workers")
         argv.push(w.clone())
@@ -463,8 +467,8 @@ priv fn tls_bogo_execute(config: TlsBogoConfig) needs { TlsBogoRunner } fails { 
     let call_dir = try { std.sys.Fs.resolve(".")? } catch {
         std.sys.IoError { kind, .. } => fail tls_bogo_fail("failed to resolve working directory: $kind"),
     }
-    let repo_root = bench_discover_repo(call_dir, config.repo_arg, "tools/tls-bogo/config.json", .Exists)?
-    let config_path = std.path.join(repo_root, "tools/tls-bogo/config.json")
+    let repo_root = bench_discover_repo(call_dir, config.repo_arg, tls_bogo_config_rel(config.mode), .Exists)?
+    let config_path = std.path.join(repo_root, tls_bogo_config_rel(config.mode))
     match try std.sys.Fs.lstat(config_path) {
         .Ok(st) if st.kind is .File => (),
         .Ok(st) if st.kind is .Symlink =>

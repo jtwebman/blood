@@ -109,6 +109,7 @@ priv fn shc_waiting_with_fragmented_finished() -> (ServerHandshake, Vec<u8>) fai
             srv_end_hello(move hello)
             fail Error.Truncated { at: Phase.ClientHello }
         }
+        ServerHandshakeState.Tls12 { wait } => fail Error.Truncated { at: srv12_abort(move wait) }
     }
 }
 

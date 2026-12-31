@@ -218,21 +218,28 @@ pub fn rsa_pkcs1_verify(n: [u8], e: [u8], hash: HashAlg, digest: [u8], sig: [u8]
     rsa_pkcs1_verify_min(n, e, RSA_MIN_E, hash, digest, sig)?
 }
 
+/// EMSA-PKCS1-v1_5-ENCODE (RFC 8017 §9.2) over all of `em`: T is the DigestInfo, and PS at least
+/// eight bytes of 0xff, so an `em` with no room for them is refused.
+priv fn rsa_pkcs1_em_into(hash: HashAlg, digest: [u8], mut em: [u8]) fails { BadSignature }
+    requires digest.len == hash.len() {
+    let info: [u8; 19] = rsa_digest_info(hash)
+    let t_len: u64 = info.len + digest.len
+    if em.len < t_len + 11 { fail BadSignature {} }
+    let t_at: u64 = em.len - t_len
+    for i in 2..t_at - 1 { em[i] = 0xff }
+    em[0] = 0x00
+    em[1] = 0x01
+    em[t_at - 1] = 0x00
+    for i in 0..info.len { em[t_at + i] = info[i] }
+    for i in 0..digest.len { em[t_at + info.len + i] = digest[i] }
+}
+
 priv fn rsa_pkcs1_verify_min(n: [u8], e: [u8], min_e: u64, hash: HashAlg, digest: [u8], sig: [u8]) fails { BadSignature }
     requires digest.len == hash.len() {
     let em_buf: [u8; 1024] = [0; 1024]
     rsa_vp1_into(n, e, min_e, sig, mut em_buf)?
-    // EMSA-PKCS1-v1_5-ENCODE (§9.2): T is the DigestInfo, and PS at least eight bytes of 0xff.
-    let info: [u8; 19] = rsa_digest_info(hash)
-    let t_len: u64 = info.len + digest.len
-    if n.len < t_len + 11 { fail BadSignature {} }
-    let t_at: u64 = n.len - t_len
-    let want: [u8; 1024] = [0xff; 1024]
-    want[0] = 0x00
-    want[1] = 0x01
-    want[t_at - 1] = 0x00
-    for i in 0..info.len { want[t_at + i] = info[i] }
-    for i in 0..digest.len { want[t_at + info.len + i] = digest[i] }
+    let want: [u8; 1024] = [0; 1024]
+    rsa_pkcs1_em_into(hash, digest, mut want[0..n.len])?
     if !std.crypto.ct_eq_fixed(em_buf[0..n.len], want[0..n.len]) { fail BadSignature {} }
 }
 

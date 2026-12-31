@@ -13,7 +13,7 @@ What Blood picks when you don't say, what each choice costs, and how to change i
 | [macOS version](#macos-version) | 15.0 or newer | Won't start on older systems | `MACOSX_DEPLOYMENT_TARGET=14.4` |
 | [Budgets](#budgets) | Compile-time: 50M steps, 1M allocs, 64 MiB, 4,096 nested calls | Over-limit run refused | `@budget` (steps/allocs) |
 | [What a package may do](#what-a-package-may-do) | Fetched packages get no access or C calls | Grant access by hand | `Dep { caps, allow_ffi }`, `Grant` |
-| [TLS](#tls) | TLS 1.3 only | No check for revoked certificates | Don't use it in production |
+| [TLS](#tls) | TLS 1.3 only, unless a server asks for 1.2 too | No check for revoked certificates | Don't use it in production |
 | [Standard library](#the-prebuilt-standard-library) | Compiled copy ships with `blood` | None (skips rebuilding `std`) | `BLOOD_STD_STORE` |
 
 ## Maps
@@ -138,7 +138,8 @@ Those need an `ffi` block.
 ## TLS
 
 `pkg/tls` and `pkg/tls/io` implement TLS 1.3 and X.509 validation in Blood, with no outside TLS library.
-They have no TLS 1.2 and don't check whether a certificate was revoked. They are unaudited: see
+Servers take TLS 1.2 clients only with `min_version: .Tls12`, and clients have no TLS 1.2. Neither checks whether a
+certificate was revoked. They are unaudited: see
 [`pkg/tls/README.md`](../pkg/tls/README.md) and the [security policy](../.github/SECURITY.md).
 
 ## The prebuilt standard library
