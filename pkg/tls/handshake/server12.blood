@@ -281,8 +281,9 @@ priv fn srv12_finished_record(mut k: Server12Keyed, rx: [u8]) -> Srv12Took<()> {
 }
 
 /// Answers with ChangeCipherSpec and Finished, and hands both directions to a session. Neither
-/// has a traffic secret: TLS 1.2 never moves on to other keys.
-priv fn srv12_establish(move k: Server12Keyed, mut tx: std.bytes.Bytes) -> ServerProgress {
+/// has a traffic secret: TLS 1.2 never moves on to other keys. Wipes the wait in its caller's slot,
+/// and leaves disarming it to the caller, as `srv_establish` does.
+priv fn srv12_establish(mut k: Server12Keyed, mut tx: std.bytes.Bytes) -> ServerProgress {
     push_dummy_ccs(mut tx)
     k.write.seal(.Handshake, srv12_finished(k.server_verify), mut tx)
     let state = TrafficState {
@@ -293,7 +294,6 @@ priv fn srv12_establish(move k: Server12Keyed, mut tx: std.bytes.Bytes) -> Serve
     let group: Group = k.group
     let alpn: Option<str> = std.mem.take(mut k.alpn)
     srv12_wipe_keyed(mut k)
-    srv12_disarm_keyed(move k)
     ServerProgress.Established { session: hs_established(move state), peer: ServerPeer { suite, group, alpn, version: .Tls12 } }
 }
 
@@ -346,7 +346,9 @@ priv fn srv12_await_finished(move keyed: Server12Keyed, mut rx: std.bytes.Bytes,
             Srv12Took.More { len } => { rx.consume(len); continue(k) }
             Srv12Took.Next { len, .. } => {
                 rx.consume(len)
-                break srv12_establish(move k, mut tx)
+                let out = srv12_establish(mut k, mut tx)
+                srv12_disarm_keyed(move k)
+                break out
             }
             Srv12Took.Stop { error } => {
                 hs_answer_plain(error, mut tx)

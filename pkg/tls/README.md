@@ -122,8 +122,9 @@ resumption and no client certificate. TLS 1.2 has no KeyUpdate, so an AES-GCM ke
 in one direction (RFC 8446 §5.5). Then `seal` answers `SeqOverflow`, while `open` and `close_notify` go on. `update_keys`
 answers `Renegotiation` and changes nothing.
 
-After the peer's `close_notify` the session can still send, as in TLS 1.3. RFC 5246 §7.2.1 has the other side answer at
-once and drop what it hasn't sent; RFC 8446 §6.1 ended that because it cuts off answers that are still on their way.
+After the peer's `close_notify` the session can still send, as in TLS 1.3. That departs from TLS 1.2 on purpose: RFC 5246
+§7.2.1 has the other side answer at once and drop what it hasn't sent. RFC 8446 §6.1 gave that up for 1.3, because it can
+cut off answers that are still on their way.
 
 `tools/tls-bogo` runs BoringSSL's tests against it with `blood-dev tls-bogo --tls12-server`, and
 `tls12_openssl_tests.blood` replays exchanges with OpenSSL. `tls.awslc` speaks 1.3 only and refuses such a configuration
