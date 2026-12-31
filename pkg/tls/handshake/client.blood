@@ -463,8 +463,10 @@ priv fn hs_sync_key_update_tail(mut t: TrafficState, tx: std.bytes.Bytes) {
 
 /// Explicit rotation for either role. This appends one record. A requested reciprocal update
 /// is asynchronous: `open` changes the read key only when the peer's update authenticates.
+/// A TLS 1.2 session answers `Renegotiation`, the only way it had, and stays as it was.
 pub fn Session.update_keys(mut s: Session, request: UpdateRequest, mut tx: std.bytes.Bytes) -> Result<(), Error> {
     if hs_dead(s.state) { return .Err(Error.Protocol { rule: .SeqOverflow, at: .Connected }) }
+    if s.state.write.version is .Tls12 { return .Err(Error.Protocol { rule: .Renegotiation, at: .Connected }) }
     hs_sync_key_update_tail(mut s.state, tx)
     hs_update_write(mut s.state, request, mut tx)
     .Ok(())
@@ -541,6 +543,11 @@ priv fn hs_session_record(mut t: TrafficState, rx: [u8], mut plain: std.bytes.By
                         }
                     }
                     RecordKind.Handshake => {
+                        // After its Finished a TLS 1.2 client has nothing left to say but this.
+                        if t.read.version is .Tls12 {
+                            plain.truncate_zeroize(mark)
+                            fail RuleBroken { rule: Rule.Renegotiation }
+                        }
                         if t.inbox.len() == 0 {
                             let end: u64 = plain.len()
                             let consumed: u64 = try {
@@ -658,6 +665,10 @@ priv fn hs_seal_pair_direct(mut t: TrafficState, head: [u8], body: [u8], mut tx:
 /// typed error as `open`: its keys no longer exist. Application data appended here clears the
 /// queued-KeyUpdate note: an answer behind it is no longer the tail a peer's next request would
 /// extend, so the next request queues a fresh answer instead of going unanswered.
+///
+/// TLS 1.2 can't change keys, so a session of it whose AES-GCM key has sealed all it may
+/// (`RECORD12_MAX_BLOCKS`, 388 GB) answers `SeqOverflow` too, and is still good for reading and for
+/// `close_notify`.
 @budget(max_heap_allocs: 0)
 pub fn Session.seal(mut s: Session, plain: [u8], mut tx: std.bytes.Bytes) -> Result<(), Error>
     requires tx.cap() - tx.len() >= sealed_len(plain.len) {
@@ -672,6 +683,9 @@ pub fn Session.seal_pair(mut s: Session, head: [u8], body: [u8], mut tx: std.byt
     requires tx.cap() - tx.len() >= sealed_len(head.len + body.len) {
     if hs_dead(s.state) { return Result.Err(Error.Protocol { rule: Rule.SeqOverflow, at: Phase.Connected }) }
     if head.len + body.len == 0 { return Result.Ok(()) }
+    if !half12_has_room(s.state.write, head.len + body.len) {
+        return Result.Err(Error.Protocol { rule: Rule.SeqOverflow, at: Phase.Connected })
+    }
     // ChaCha20-Poly1305 and hardware AES-GCM seal directly without hoisted software stack tables.
     if half_uses_direct_seal(s.state.write) {
         hs_seal_pair_direct(mut s.state, head, body, mut tx)
@@ -754,7 +768,7 @@ pub fn Session.open(mut s: Session, mut rx: std.bytes.Bytes, mut plain: std.byte
             // records have been read, so a `KeyUpdate` can arrive before `RECORD_READ_LIMIT`.
             // Skip when the record itself was a `KeyUpdate` (which already reset `read` to seq 0)
             // or `close_notify`.
-            if len > 0 && !s.state.read_key_update_requested && !s.state.peer_closed && s.state.read.seq() >= HS_READ_UPDATE_AFTER {
+            if len > 0 && s.state.read.version is .Tls13 && !s.state.read_key_update_requested && !s.state.peer_closed && s.state.read.seq() >= HS_READ_UPDATE_AFTER {
                 hs_update_write(mut s.state, .Requested, mut tx)
                 s.state.read_key_update_requested = true
             }

@@ -4,7 +4,8 @@
 > **Blood TLS is early pre-alpha and unaudited. Do not use it in production.** APIs will change.
 > See [audit onboarding](tls-audit-onboarding.md).
 
-Sans-I/O TLS 1.3 and X.509 path validation in Blood.
+Sans-I/O TLS 1.3 and X.509 path validation in Blood. Servers can also take clients that only speak
+TLS 1.2, if [asked to](#tls-12-for-servers).
 
 Caller supplies incoming bytes, verification time and 32 fresh random bytes per handshake.
 `step` consumes complete records from `rx` and appends outgoing records to `tx`. Pure Blood over
@@ -39,7 +40,7 @@ the exact ASCII bytes of an absolute URI with a nonempty scheme-specific part. I
 URIs longer than 65536 bytes fail with `CertWriteError.BadUri`. An issuer with extended key usage
 must permit clientAuth for this leaf or serverAuth for `cert_leaf_p256`.
 
-TLS 1.3 only; NewSessionTicket is parsed and discarded. No resumption, 0-RTT, client certificate
+Clients speak TLS 1.3 only; NewSessionTicket is parsed and discarded. No resumption, 0-RTT, client certificate
 authentication, `rsa_pss_pss_*` leaf signing or OCSP/CRL checking.
 
 ## Using it
@@ -97,6 +98,32 @@ truncation: `mark_failed` wipes both keys and exhausts both sequence numbers in 
 blood map pkg/tls
 blood test pkg/tls/
 ```
+
+## TLS 1.2 for servers
+
+Off by default. `ServerConfig { min_version: .Tls12, .. }` also lets in clients that offer no TLS 1.3, such as .NET on
+macOS or on Windows 10 and Server 2019. Whoever offers 1.3 gets 1.3, by the same code as without this, and
+`ServerPeer.version` tells which it was. This part is as unaudited as the rest, and younger.
+
+| Part | From |
+| --- | --- |
+| Messages, their order, the PRF, the key block and Finished | RFC 5246 |
+| ECDHE and its signature, with X25519, P-256 and P-384 | RFC 8422 |
+| AES-GCM with SHA-256 or SHA-384; ChaCha20-Poly1305 | RFC 5288 and RFC 5289; RFC 7905 |
+| The extended master secret, which a client must have | RFC 7627 |
+| Renegotiation: the server says that it's safe, and refuses it | RFC 5746 |
+| The mark in the server's random that shows a downgrade | RFC 8446 §4.1.3 |
+| `TLS_FALLBACK_SCSV` | RFC 7507 |
+
+`suites` and `groups` hold for both versions: `Aes128GcmSha256` stands for
+`TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` and its RSA twin. RSA keys sign with PSS or PKCS #1 v1.5, whichever the
+client names first; SHA-1 is never used. There is no CBC, no RSA or finite-field key exchange, no compression, no
+resumption and no client certificate. TLS 1.2 has no KeyUpdate, so an AES-GCM key does 24,296,003,584 blocks (388 GB)
+in one direction (RFC 8446 §5.5), then the session fails with `SeqOverflow`.
+
+`tools/tls-bogo` runs BoringSSL's tests against it with `blood-dev tls-bogo --tls12-server`, and
+`tls12_openssl_tests.blood` replays exchanges with OpenSSL. `tls.awslc` speaks 1.3 only and refuses such a configuration
+with `ServerConfigError.UnsupportedVersion`.
 
 ## Rules
 

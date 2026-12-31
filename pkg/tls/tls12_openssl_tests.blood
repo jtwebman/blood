@@ -1,0 +1,151 @@
+/// What OpenSSL 3.5's `s_client` sent to a server here with these seeds and keys, replayed. It had checked the
+/// certificate, the ServerKeyExchange and the Finished, so the bytes of this side must stay what they were: anything
+/// else and its records no longer open.
+namespace tls
+
+priv const T12O_SEED: [u8; 32] = [0x5e; 32]
+
+/// Gives `heard` to a new server in pieces of `chunk` bytes, and checks who it met and what they said.
+priv fn t12o_replay(cert: str, key: str, heard: str, chunk: u64, suite: CipherSuite, group: Group) needs { std.test.Asserts } fails { Error, ServerConfigError } {
+    let server = TlsServer.from_config(ServerConfig { identities: [ServerIdentity.from_pem(cert, key, [])?], fallback: .Some(0), alpn: ["postgresql"], min_version: .Tls12 })?
+    let hs: ServerHandshake = server.handshake(T12O_SEED)
+    server.close()
+    let all: Vec<u8> = hex(heard)
+    let at: u64 = 0
+    let (rx, tx, plain) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let session: Session = loop (hs = move hs) {
+        match hs.step(mut rx, mut tx)? {
+            .Established { session, peer } => {
+                assert peer == ServerPeer { suite, group, alpn: .Some("postgresql"), version: .Tls12 }
+                break session
+            }
+            .NeedMore { hs: waiting } => {
+                if at == all.len() { fail Error.Truncated { at: waiting.abort() } }
+                let end: u64 = std.num.min<u64>(at + chunk, all.len())
+                rx.push_bytes(all.view_of()[at..end])
+                at = end
+                continue(move waiting)
+            }
+        }
+    }
+    let is_over: bool = loop {
+        let opened = try session.open(mut rx, mut plain, mut tx)
+        match move opened {
+            .Ok(.PeerClosed) => break true
+            .Ok(.NeedMore) => {
+                if at == all.len() { break false }
+                let end: u64 = std.num.min<u64>(at + chunk, all.len())
+                rx.push_bytes(all.view_of()[at..end])
+                at = end
+            }
+            .Ok(_) => ()
+            .Err(e) => {
+                session.abort()
+                fail e.clone()
+            }
+        }
+    }
+    session.abort()
+    // The last record is its close_notify.
+    assert is_over && at == all.len() && rx.len() == 0
+    assert plain.view_of().eq("hello\n")
+}
+
+priv const T12O_ED25519_CERT: str = "-----BEGIN CERTIFICATE-----
+MIIBgjCCASigAwIBAgIUXPzDn2NRNF8EgFVC7HIx7BnFyy4wCgYIKoZIzj0EAwIw
+EjEQMA4GA1UEAwwHdGVzdC1jYTAeFw0yNjEyMzAyMzUwNDFaFw0yNzAxMTkyMzUw
+NDFaMBIxEDAOBgNVBAMMB2RiLnRlc3QwKjAFBgMrZXADIQApxubM23oFAdXUN085
+EKhSObHVfkLfOnpEEVMS+PCiQKOBijCBhzASBgNVHREECzAJggdkYi50ZXN0MAwG
+A1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMB
+MB0GA1UdDgQWBBQ6kW4+XDhg32jLHydhW4JrjYkt3DAfBgNVHSMEGDAWgBRbbNu8
+opWSb37Agj1LLKFvNfpnEjAKBggqhkjOPQQDAgNIADBFAiEAhp0M9X9SddQ3ENFq
+pt8aEsjph4ys4J7LNksjf4FvbPECIAGYCq0lJGl45Ifa78uoAcwc4PLx10AFziIN
+w6ayiISy
+-----END CERTIFICATE-----
+"
+priv const T12O_ED25519_KEY: str = "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIJiWkwGSirCd03KqBM8fgQRflZaRdr/E00W2S9ku/eYS
+-----END PRIVATE KEY-----
+"
+priv const T12O_ED25519_CLIENT: str = "160301009f0100009b03031731964e7e8bfad03c15665b4f37f8b4803db5fbb434b52915abc344796afa39000002c02b01000070ff010001000000000c000a00000764622e74657374000b000403000102000a00040002001d002300000010000d000b0a706f737467726573716c0016000000170000000d002a0028040305030603080708080809080a080b08040805080604010501060103030301030204020502060216030300251000002120cf506f5a709a6d5b311e30e32817837860ba55e43f7813871ad4224eded7786214030300010116030300284ce8bbcc4664fa1b457107b1a556ee074276c82c5cd428a1075ef824aea9f0ffdd2d83b09171681c170303001e4ce8bbcc4664fa1c75ecef48652456988199d3c0d353035595dc65dd773b150303001a4ce8bbcc4664fa1df3c993bcbd9341564ffb797549bb1193cf88"
+
+test "a recorded exchange with an OpenSSL client over TLS 1.2: AES-128-GCM, X25519 and Ed25519" {
+    for chunk in [1u64, 7u64, 1u64 << 20] { t12o_replay(T12O_ED25519_CERT, T12O_ED25519_KEY, T12O_ED25519_CLIENT, chunk, .Aes128GcmSha256, .X25519)? }
+}
+
+priv const T12O_P256_CERT: str = "-----BEGIN CERTIFICATE-----
+MIIBsTCCAVegAwIBAgIUXPzDn2NRNF8EgFVC7HIx7BnFyywwCgYIKoZIzj0EAwIw
+EjEQMA4GA1UEAwwHdGVzdC1jYTAeFw0yNjEyMzAyMzUwNDFaFw0yNzAxMTkyMzUw
+NDFaMBIxEDAOBgNVBAMMB2RiLnRlc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC
+AASE0BOKmsPs1qnNpEhK9HWluuBWFETSutvQcK7AEjTXuV1TkZQzfpmVFjcXv+9A
+FvWwKhwGi+48v+BDufeIH9VOo4GKMIGHMBIGA1UdEQQLMAmCB2RiLnRlc3QwDAYD
+VR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEw
+HQYDVR0OBBYEFGE7PrSekmu9Aqcdeu/OmReAWUznMB8GA1UdIwQYMBaAFFts27yi
+lZJvfsCCPUssoW81+mcSMAoGCCqGSM49BAMCA0gAMEUCIAq38YpRQaJftrhuQkKh
+v86hkgVRgp9SkpKrKvhh/FBfAiEAqLi/mNDNZRp1gYrhnHdP8vFd+kgeQfAuEfDt
+2ecpW0E=
+-----END CERTIFICATE-----
+"
+priv const T12O_P256_KEY: str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgTYAGOH6T+eK61+h6
+BbZ7dShM/0TIEF+Ti4t5LK++omShRANCAASE0BOKmsPs1qnNpEhK9HWluuBWFETS
+utvQcK7AEjTXuV1TkZQzfpmVFjcXv+9AFvWwKhwGi+48v+BDufeIH9VO
+-----END PRIVATE KEY-----
+"
+priv const T12O_P256_CLIENT: str = "160301009f0100009b030362282d1b275c048b4770fac0eb8e00efdae43ca190626412521d9d1fd674d9de000002c02c01000070ff010001000000000c000a00000764622e74657374000b000403000102000a000400020017002300000010000d000b0a706f737467726573716c0016000000170000000d002a0028040305030603080708080809080a080b0804080508060401050106010303030103020402050206021603030046100000424104892a7107c1a08ae8ba4faf91b1232a8bd728b9477dcd4b200e1425b0ea1ab5a07faf07d76ad6acda382db05ab03f154ada700a1d42e7736a2fceb15375d389cf1403030001011603030028f5e6386aabd2e2e7615abcb04b48b46dff44146b2d1db82b740d001cc10f7b0d38c8f1edf6a475e5170303001ef5e6386aabd2e2e8b432b5242b99225a50cbb3f718171b810010b101443f150303001af5e6386aabd2e2e909653cbe7a69e28becb7e60bddb53d2379ca"
+
+test "a recorded exchange with an OpenSSL client over TLS 1.2: AES-256-GCM, P-256 and ECDSA P-256" {
+    for chunk in [1u64, 7u64, 1u64 << 20] { t12o_replay(T12O_P256_CERT, T12O_P256_KEY, T12O_P256_CLIENT, chunk, .Aes256GcmSha384, .Secp256r1)? }
+}
+
+priv const T12O_RSA2048_CERT: str = "-----BEGIN CERTIFICATE-----
+MIICezCCAiKgAwIBAgIUXPzDn2NRNF8EgFVC7HIx7BnFyy8wCgYIKoZIzj0EAwIw
+EjEQMA4GA1UEAwwHdGVzdC1jYTAeFw0yNjEyMzAyMzUwNDFaFw0yNzAxMTkyMzUw
+NDFaMBIxEDAOBgNVBAMMB2RiLnRlc3QwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAw
+ggEKAoIBAQDBSpvJOsUUqKyAF7msUMGoQUMStxAt+PoQScJIDtdFshnhT547AKms
+8P2BFIdxiyrLe0lSSeiSlKyIS62cRyXtFBgvXgXWYEB8pzl9iuDKq02fh5CaVIzQ
+q2wux94204JiwX4FjFsfpXnGgAkXdNvbQXHkaejWRNXG1mmGRrMxiJ5Tb96sL5bC
+BNuQNiFimMlMZTZFo2qDllIxuhzhMTRiFdS6+ltbpuJ+GOSi4K3UpbjXHevvVYhZ
+nAyhV0WuD7XPw4j7GjbjUHiMLgXlGYLrcJ+cIAnd14kBDebmse5fQ6TJOSHTJNcQ
+HIzt9gFhCObPRbGuNWUsnc32A+qcZ/h1AgMBAAGjgYowgYcwEgYDVR0RBAswCYIH
+ZGIudGVzdDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAK
+BggrBgEFBQcDATAdBgNVHQ4EFgQUjw6fIccP1791m+i7R31CFSnIGwcwHwYDVR0j
+BBgwFoAUW2zbvKKVkm9+wII9SyyhbzX6ZxIwCgYIKoZIzj0EAwIDRwAwRAIgf5Cz
+8Hhp/YmNctJsLHgejcVyVLtZv2O87gltnX1mS/gCICuJRFz9HX6WP0LnOMyhAe4c
+feY/mdXjjm7znDIdsDDy
+-----END CERTIFICATE-----
+"
+priv const T12O_RSA2048_KEY: str = "-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDBSpvJOsUUqKyA
+F7msUMGoQUMStxAt+PoQScJIDtdFshnhT547AKms8P2BFIdxiyrLe0lSSeiSlKyI
+S62cRyXtFBgvXgXWYEB8pzl9iuDKq02fh5CaVIzQq2wux94204JiwX4FjFsfpXnG
+gAkXdNvbQXHkaejWRNXG1mmGRrMxiJ5Tb96sL5bCBNuQNiFimMlMZTZFo2qDllIx
+uhzhMTRiFdS6+ltbpuJ+GOSi4K3UpbjXHevvVYhZnAyhV0WuD7XPw4j7GjbjUHiM
+LgXlGYLrcJ+cIAnd14kBDebmse5fQ6TJOSHTJNcQHIzt9gFhCObPRbGuNWUsnc32
+A+qcZ/h1AgMBAAECggEAAZuwe3FXT/xE9Ocmlw736BEA20bx9AQf8e5jK2Wg2l1f
+mL/MVMKo6Uu9g7lQ8QIJoJJz4Ns1zZI+F7fObjr4HBIHbeIZcCJEHXxtK1LYsiRp
+4VZx/CClhHqIUW2kJ6115pdIDW9TLB8NTxme7PGTLS6kEgAsTF8eHyuG1MrTl9dv
+Z1gDaexDbX9hR0y/dUaf396+OFsWMZw2Z2Nmb4X2+0x8kSo5QznEk2FBE8KvA2nL
+owoU8Uz+xMn/rMu5iheIaCyHPKNJ9XOYIJzf+ocnNqutVJ8C/KYhvnK91LMX6/d0
+k70ecmIwSr4SYm8/dyR1NxYcSbBQiKtM/2FBj8ABCwKBgQD2vS/8XYYtYZtrkPR0
++p0cXlves2PnH31z7F3NKsAr4QFfmoE7K34HE57HU4IgSZdD7A+iz0ICg3G/In74
+LMf3UpUtEVD4jNRnAK938R9jI3xZdL9eNVcgWmZ+sSxOeQ5TnqTvd976bYodrfDL
+o/WON0FkezP4XC7Lvh/OsQ0sVwKBgQDIi92XKSZlqsb0WXaiVpw/0gSRMF9s50No
+Zc+EAQke+Q1iVP7wdrOtrtKBCzwpAXhHBa++/NFbNptKdw+L5NFrybZD2mcNvonm
+iQrfoETW/OZF4eGN2qBIJvJ4poT3eHMhOUHhl4MRbg1H5yW8qKtmVFS2As4ziIlr
+bHplRXMCEwKBgH96l4RHvb9MosQcjHCz2uCBT+3ruT38YxC1mnEaGVeSVOdUKFit
+y9tUI8DQQHb2DpUlLZ7sfipWRzp9VCRc3qPFoxU50R/ZgxQEoqPRjGnoN6LwUr8V
+yAILMtFaMI4KtYA2gvjGcgno9mcHK1XLTF9B5SNJFDzJQ9Q4Uq6zgx7ZAoGALach
+V5LnicdZqTBggE4lHaYqof6YCouO3condk5iDCn38QWWT5lGB+i/RN8Q3+jUv548
+xsZ4xkHlEguOf3MkdVwi4MlsIkXY0KEr14J9iU9jAE+OcCNvz10GX47QwCEsXEjT
+hY5fKO2bml21SoA/HHlgG1sCI9sWJV05c6pepv8CgYBDnSFP/7japGouCpY+BkJw
+eijs/aKCkgeeGfULxuu/lcnBauM2O2dQ/bm3b+ZSTU+sxUY/lSorbTgyMDchp3g0
+MwA4vPab7Gb2zU4nXxrbwzTvvMGuotI24OOaLSXGgk0MBlCzSBe0+EksMWtU57LP
+cUDNS5/60nLlUchhTLk7MQ==
+-----END PRIVATE KEY-----
+"
+priv const T12O_RSA2048_CLIENT: str = "160301009f0100009b0303f95a1f1bd604f76cb0be607d7da630c24b32a5d0ce6219b966b19c589133e852000002cca801000070ff010001000000000c000a00000764622e74657374000b000403000102000a000400020018002300000010000d000b0a706f737467726573716c0016000000170000000d002a0028040305030603080708080809080a080b0804080508060401050106010303030103020402050206021603030066100000626104bcd8de66f0f02a257b407e320d9eaf53e8b3e8cf57d16106e2387d73cc5f5a62b3eea9ca58a9805430b8e02e63b6f0f73eecf5019ba72e842b9971db41943e0db0fa6be4078e03013d8fd475cc9f259259174f5e927659fd90c5c24878a6ba93140303000101160303002022a56372e8ad25cf4867d69ccc895763cbc4e3c2dcd688365e759bcd3453849217030300166c43e3cfde49d05375de6668b027fc8f00f1fe2c21051503030012b97c59fbd9de65edda42ea07e200c1564fc4"
+
+test "a recorded exchange with an OpenSSL client over TLS 1.2: ChaCha20-Poly1305, P-384 and RSA with PKCS #1 v1.5" {
+    for chunk in [1u64, 7u64, 1u64 << 20] { t12o_replay(T12O_RSA2048_CERT, T12O_RSA2048_KEY, T12O_RSA2048_CLIENT, chunk, .ChaCha20Poly1305Sha256, .Secp384r1)? }
+}

@@ -55,6 +55,7 @@ test "tls-bogo cli and env parsing defaults, overrides, and rejections" {
         assert config.xfail_policy == .Allow
         assert config.xpass_policy == .Allow
         assert config.workdir_policy == .Remove
+        assert config.mode == .Tls13
         assert config.test_filter is .None && config.skip_filter is .None
 
         assert (try tls_bogo_test_parse(["--test", ""])) is .Err(BenchDie { code: 2u8, .. })
@@ -97,7 +98,7 @@ test "tls-bogo cli and env parsing defaults, overrides, and rejections" {
         let .Run { config } = tls_bogo_test_parse([
             "--test", "First", "--test", "CliTest",
             "--skip", "FirstSkip", "--skip", "CliSkip",
-            "--strict-xfail", "--fail-on-xpass",
+            "--strict-xfail", "--fail-on-xpass", "--tls12-server",
             "--repo", "/r1", "--repo", "/r2",
         ])? else {
             assert false
@@ -113,6 +114,8 @@ test "tls-bogo cli and env parsing defaults, overrides, and rejections" {
         assert config.xfail_policy == .Strict
         assert config.xpass_policy == .Fail
         assert config.workdir_policy == .Keep
+        assert config.mode == .Tls12Server
+        assert tls_bogo_config_rel(config.mode) == "tools/tls-bogo/config12.json"
         assert config.repo_arg == .Some("/r2")
     }
 

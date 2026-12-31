@@ -13,6 +13,7 @@
 - `expectations.blood` — peer alerts, handshake checks, runner.
 - `tests.blood` — offline unit tests.
 - `config.json` — `ShimConfiguration` (`ErrorMap`, `DisabledTests`) plus `XFailTests`.
+- `config12.json` — the same for `--tls12-server`.
 
 The runner lives in `apps/bdev/tls_bogo/` and is invoked as `blood-dev tls-bogo` (disposable build, pinned BoringSSL, strict BoGo, `XFailTests`).
 
@@ -31,6 +32,12 @@ blood-dev tls-bogo --test 'KeyUpdate-*'
 blood-dev tls-bogo --repo /path/to/blood
 blood-dev tls-bogo --strict-xfail
 blood-dev tls-bogo --fail-on-xpass
+```
+
+Test a server that speaks TLS 1.2 too (`ServerConfig.min_version: .Tls12`). The client speaks TLS 1.3 alone, so its tests are left out:
+
+```sh
+blood-dev tls-bogo --tls12-server
 ```
 
 An empty variable, invalid option/value (including `--test ""` or `--skip ""`), or non-executable/directory `BOGO_SHIM_BIN` exits `2`.

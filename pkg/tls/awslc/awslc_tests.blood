@@ -2494,6 +2494,20 @@ test "awslc server completes loopback with awslc client, handles close_server an
         }
         assert bad_empty
 
+        // This provider speaks TLS 1.3 alone, and says so where a configuration asks for more.
+        let bad_version = try {
+            let s = tls.Tls.open_server(tls.ServerConfig {
+                identities: [tls.ServerIdentity { chain: [fx.leaf_der.clone()], key: tls.ServerKey.p256(fx.leaf_key)?, names: [] }],
+                min_version: .Tls12,
+            })?
+            tls.Tls.close_server(move s)
+            false
+        } catch {
+            tls.ServerConfigError.UnsupportedVersion => true,
+            _ => ?,
+        }
+        assert bad_version
+
         let cfg = tls.ServerConfig {
             identities: [tls.ServerIdentity {
                 chain: [fx.leaf_der.clone()],

@@ -1,0 +1,281 @@
+{
+  "ErrorMap": {
+    ":BAD_ALERT:": [
+      "RULE:Rule.Decode",
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":BAD_DECRYPT:": [
+      "RULE:Rule.BadRecordMac"
+    ],
+    ":BAD_ECPOINT:": [
+      "RULE:Rule.BadKeyShare"
+    ],
+    ":BAD_SIGNATURE:": [
+      "RULE:Rule.BadCertificateVerify"
+    ],
+    ":CLIENTHELLO_PARSE_FAILED:": [
+      "RULE:Rule.Decode"
+    ],
+    ":DATA_LENGTH_TOO_LONG:": [
+      "RULE:Rule.RecordOverflow"
+    ],
+    ":DECODE_ERROR:": [
+      "RULE:Rule.Decode",
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":DECRYPTION_FAILED_OR_BAD_RECORD_MAC:": [
+      "RULE:Rule.BadRecordMac"
+    ],
+    ":DIGEST_CHECK_FAILED:": [
+      "RULE:Rule.BadFinished"
+    ],
+    ":DUPLICATE_EXTENSION:": [
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":DUPLICATE_KEY_SHARE:": [
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":EMPTY_HELLO_RETRY_REQUEST:": [
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":ENCRYPTED_LENGTH_TOO_LONG:": [
+      "RULE:Rule.RecordOverflow"
+    ],
+    ":ERROR_PARSING_EXTENSION:": [
+      "RULE:Rule.Decode",
+      "RULE:Rule.UnsupportedExtension",
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":EXCESS_HANDSHAKE_DATA:": [
+      "RULE:Rule.UnexpectedMessage",
+      "RULE:Rule.KeyBoundary"
+    ],
+    ":HANDSHAKE_FAILURE_ON_CLIENT_HELLO:": [
+      "PEER_ALERT:HANDSHAKE_FAILURE"
+    ],
+    ":HTTPS_PROXY_REQUEST:": [
+      "RULE:Rule.BadRecord"
+    ],
+    ":HTTP_REQUEST:": [
+      "RULE:Rule.BadRecord"
+    ],
+    ":INVALID_ALPN_PROTOCOL:": [
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":INVALID_COMPRESSION_LIST:": [
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":INVALID_OUTER_RECORD_TYPE:": [
+      "RULE:Rule.BadRecord"
+    ],
+    ":KEY_USAGE_BIT_INCORRECT:": [
+      "CERT:CertError.KeyUsage"
+    ],
+    ":MISSING_KEY_SHARE:": [
+      "RULE:Rule.MissingExtension"
+    ],
+    ":NO_APPLICATION_PROTOCOL:": [
+      "RULE:Rule.NoApplicationProtocol"
+    ],
+    ":NO_COMMON_SIGNATURE_ALGORITHMS:": [
+      "RULE:Rule.NoCommonSignature",
+      "RULE:Rule.MissingExtension"
+    ],
+    ":NO_SHARED_CIPHER:": [
+      "RULE:Rule.NoCommonSuite"
+    ],
+    ":NO_SHARED_GROUP:": [
+      "RULE:Rule.NoCommonGroup",
+      "RULE:Rule.MissingExtension"
+    ],
+    ":PARSE_TLSEXT:": [
+      "RULE:Rule.Decode"
+    ],
+    ":PEER_DID_NOT_RETURN_A_CERTIFICATE:": [
+      "RULE:Rule.Decode"
+    ],
+    ":TLSV1_ALERT_RECORD_OVERFLOW:": [
+      "PEER_ALERT:RECORD_OVERFLOW"
+    ],
+    ":TOO_MANY_EMPTY_FRAGMENTS:": [
+      "RULE:Rule.UnexpectedMessage"
+    ],
+    ":TOO_MANY_KEY_UPDATES:": [
+      "RULE:Rule.UnexpectedMessage"
+    ],
+    ":UNEXPECTED_EXTENSION:": [
+      "RULE:Rule.UnsupportedExtension",
+      "RULE:Rule.UnsupportedPsk"
+    ],
+    ":UNEXPECTED_MESSAGE:": [
+      "RULE:Rule.UnexpectedMessage"
+    ],
+    ":UNEXPECTED_RECORD:": [
+      "RULE:Rule.UnexpectedMessage",
+      "RULE:Rule.BadRecord"
+    ],
+    ":UNKNOWN_ALERT_TYPE:": [
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":UNSUPPORTED_ALGORITHM:": [
+      "RULE:Rule.BadSignatureScheme"
+    ],
+    ":UNSUPPORTED_PROTOCOL:": [
+      "RULE:Rule.VersionDowngrade",
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":WRONG_CIPHER_RETURNED:": [
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":WRONG_CURVE:": [
+      "RULE:Rule.IllegalParameter"
+    ],
+    ":WRONG_SIGNATURE_TYPE:": [
+      "RULE:Rule.BadSignatureScheme"
+    ],
+    ":WRONG_VERSION_NUMBER:": [
+      "RULE:Rule.BadRecord"
+    ]
+  },
+  "DisabledTests": {
+    "ALPNServer-Reject-TLS-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "ALPNServer-Reject-TLS-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "BadRSAClientKeyExchange-1": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "BadRSAClientKeyExchange-2": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "BadRSAClientKeyExchange-3": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "BadRSAClientKeyExchange-4": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "BadRSAClientKeyExchange-5": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "BadRSAClientKeyExchange-6": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "BadRSAClientKeyExchange-7": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "BadRSAClientKeyExchange-8": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "Basic-Server-RSA-TLS-Sync": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "Basic-Server-RSA-TLS-Sync-PackHandshake": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "Basic-Server-RSA-TLS-Sync-SplitHandshakeRecords": "non-goal: RSA key exchange (RFC 9325 section 4.1)",
+    "CurveTest-Invalid-Compressed-Server-P-256-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-Compressed-Server-P-256-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-Compressed-Server-P-384-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-Compressed-Server-P-384-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-LowOrderX25519Point-Server-X25519-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-LowOrderX25519Point-Server-X25519-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-NotOnCurve-Server-P-256-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-NotOnCurve-Server-P-256-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-NotOnCurve-Server-P-384-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-NotOnCurve-Server-P-384-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-PadKeyShare-Server-P-256-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-PadKeyShare-Server-P-256-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-PadKeyShare-Server-P-384-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-PadKeyShare-Server-P-384-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-PadKeyShare-Server-X25519-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-PadKeyShare-Server-X25519-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-TruncateKeyShare-Server-P-256-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-TruncateKeyShare-Server-P-256-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-TruncateKeyShare-Server-P-384-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-TruncateKeyShare-Server-P-384-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-TruncateKeyShare-Server-X25519-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Invalid-TruncateKeyShare-Server-X25519-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Server-P-256-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Server-P-256-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Server-P-384-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Server-P-384-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Server-X25519-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-Server-X25519-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-SetX25519HighBit-Server-X25519-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "CurveTest-SetX25519HighBit-Server-X25519-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "Downgrade-TLS1-Server-TLS": "non-goal: TLS 1.0 and 1.1",
+    "Downgrade-TLS11-Server-TLS": "non-goal: TLS 1.0 and 1.1",
+    "DuplicateCertCompressionExt-TLS13": "non-goal: certificate compression (RFC 8879) is not supported",
+    "DuplicateExtensionServer-TLS-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "DuplicateExtensionServer-TLS-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "EmptyExtensions-ClientHello-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "EmptyExtensions-ClientHello-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "ExtendedMasterSecret-TLS1-Server": "non-goal: TLS 1.0 and 1.1",
+    "ExtendedMasterSecret-TLS11-Server": "non-goal: TLS 1.0 and 1.1",
+    "ExtensionTrailingData-CertificateAuthorities-Server-TLS-TLS13": "non-goal: mTLS / certificate_authorities extension is not supported",
+    "ExtensionTrailingData-TrustAnchors-ClientHello-Server-TLS-TLS13": "non-goal: TLS trust anchors extension is not supported",
+    "GarbageInitialRecordVersion-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "GarbageInitialRecordVersion-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "LooseInitialRecordVersion-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "LooseInitialRecordVersion-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "MinimumVersion-Server-TLS1-TLS1-TLS": "non-goal: TLS 1.0 and 1.1",
+    "MinimumVersion-Server-TLS1-TLS11-TLS": "non-goal: TLS 1.0 and 1.1",
+    "MinimumVersion-Server-TLS11-TLS11-TLS": "non-goal: TLS 1.0 and 1.1",
+    "MinimumVersion-Server2-TLS1-TLS1-TLS": "non-goal: TLS 1.0 and 1.1",
+    "MinimumVersion-Server2-TLS1-TLS11-TLS": "non-goal: TLS 1.0 and 1.1",
+    "MinimumVersion-Server2-TLS11-TLS11-TLS": "non-goal: TLS 1.0 and 1.1",
+    "NoEd25519-TLS11-ServerAuth-Sign": "non-goal: TLS 1.0 and 1.1",
+    "NoExtendedMasterSecret-TLS1-Server": "non-goal: TLS 1.0 and 1.1",
+    "NoExtendedMasterSecret-TLS11-Server": "non-goal: TLS 1.0 and 1.1",
+    "OmitExtensions-ClientHello-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "OmitExtensions-ClientHello-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "PAKE-Extension-Duplicate": "non-goal: PAKE / SPAKE2+ is not supported",
+    "PostQuantumEnabledByDefaultForAServer": "non-goal: post-quantum key exchange (X25519MLKEM768) is not supported",
+    "RejectEmptyCertificateAuthorities-Server-TLS-TLS13": "non-goal: mTLS / certificate_authorities extension is not supported",
+    "Server-JDK11-NoWorkaround-3": "non-goal: BoringSSL JDK11 workaround matrix",
+    "Server-Sign-ECDSA-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "Server-Sign-ECDSA-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "Server-Sign-RSA-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "Server-Sign-RSA-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "Server-SignDefault-ECDSA-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "Server-SignDefault-ECDSA-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "Server-SignDefault-RSA-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "Server-SignDefault-RSA-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "ServerCertificateType-Server-RejectsDefaultOnly-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "ServerCertificateType-Server-RejectsDefaultOnly-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "ServerCertificateType-Server-RejectsDefaultOnly-TLS13": "non-goal: server_certificate_type extension (RFC 7250) is not supported",
+    "TLS-ECH-Server-ECHInner-NotEmpty": "non-goal: Encrypted Client Hello (ECH) is not supported",
+    "TLS13-CipherPreference-Server-ChaCha20-AES": "non-goal: pkg/tls enforces strict server cipher preference (AES-128-GCM first), not BoringSSL ChaCha20-first client preference",
+    "TrailingDataWithFinished-Server-TLS1": "non-goal: TLS 1.0 and 1.1",
+    "TrailingDataWithFinished-Server-TLS11": "non-goal: TLS 1.0 and 1.1",
+    "TrustAnchors-Empty-ClientHello": "non-goal: TLS trust anchors extension is not supported",
+    "TrustAnchors-NonMinimalComponent-ClientHello": "non-goal: TLS trust anchors extension is not supported",
+    "TrustAnchors-TooLong-ClientHello": "non-goal: TLS trust anchors extension is not supported",
+    "TrustAnchors-TruncatedComponent-ClientHello": "non-goal: TLS trust anchors extension is not supported",
+    "VersionNegotiation-Server-TLS13-TLS1-TLS": "non-goal: TLS 1.0 and 1.1",
+    "VersionNegotiation-Server-TLS13-TLS11-TLS": "non-goal: TLS 1.0 and 1.1",
+    "VersionNegotiation-Server2-TLS13-TLS1-TLS": "non-goal: TLS 1.0 and 1.1",
+    "VersionNegotiation-Server2-TLS13-TLS11-TLS": "non-goal: TLS 1.0 and 1.1",
+    "VersionNegotiationExtension-TLS1-TLS": "non-goal: TLS 1.0 and 1.1",
+    "VersionNegotiationExtension-TLS11-TLS": "non-goal: TLS 1.0 and 1.1"
+  },
+  "XFailTests": {
+    "SendHelloRetryRequest-2-TLS13": "pkg/tls server supports P-384 and takes its key share; BoGo expects a HelloRetryRequest",
+    "CheckECDSACurve-TLS12": "refused with Rule.NoCommonSignature before an identity is chosen; BoGo expects :WRONG_CURVE:",
+    "ConflictingVersionNegotiation": "supported_versions decides alone (RFC 8446 section 4.2.1), and here it names nothing from TLS 1.2 on",
+    "CurveTest-Invalid-PadKeyShare-Server-P-256-TLS12": "a point of the wrong length is decode_error; BoGo expects illegal_parameter",
+    "CurveTest-Invalid-PadKeyShare-Server-P-384-TLS12": "a point of the wrong length is decode_error; BoGo expects illegal_parameter",
+    "CurveTest-Invalid-PadKeyShare-Server-X25519-TLS12": "a point of the wrong length is decode_error; BoGo expects illegal_parameter",
+    "DuplicateCertCompressionExt-TLS12": "pkg/tls doesn't look into compress_certificate, which it doesn't support",
+    "DuplicateExtensionServer-TLS-TLS12": "a repeated extension is illegal_parameter, as for TLS 1.3; BoGo expects decode_error",
+    "DuplicateExtensionServer-TLS-TLS13": "pkg/tls server aborts duplicate ClientHello extension with illegal_parameter; BoGo expects decode_error",
+    "EmptyExtensions-ClientHello-TLS12": "pkg/tls refuses TLS 1.2 without extended_master_secret (RFC 7627 section 5.3)",
+    "EmptySessionID-TLS13": "pkg/tls server omits dummy CCS when ClientHello session_id is empty (RFC 8446 §D.4), while BoGo handshake_client.go unconditionally expects CCS",
+    "FallbackSCSV": "a client whose newest version is TLS 1.1 gets protocol_version, as RFC 7507 section 3 allows; BoGo expects inappropriate_fallback",
+    "GarbageInitialRecordVersion-TLS12": "the version of the first record is ignored, as for TLS 1.3; BoGo expects :WRONG_VERSION_NUMBER:",
+    "GarbageInitialRecordVersion-TLS13": "pkg/tls record.blood ignores TLS 1.3 initial record version per RFC 8446 §5.1; BoGo expects :WRONG_VERSION_NUMBER:",
+    "NoCommonCurves": "no key exchange without a common curve; BoGo expects one with RSA",
+    "NoCommonSignatureAlgorithms-TLS12-Fallback": "pkg/tls doesn't sign with SHA-1; BoGo expects a fallback to it",
+    "NoExtendedMasterSecret-TLS12-Server": "pkg/tls refuses TLS 1.2 without extended_master_secret (RFC 7627 section 5.3)",
+    "NoSupportedCurves": "refused with Rule.NoCommonGroup; BoGo expects :NO_SHARED_CIPHER:",
+    "OmitExtensions-ClientHello-TLS12": "pkg/tls refuses TLS 1.2 without extended_master_secret (RFC 7627 section 5.3)",
+    "Renegotiate-Server-Forbidden": "a renegotiation ends the connection with unexpected_message; BoGo expects no_renegotiation",
+    "Server-SignDefault-ECDSA_SHA1-TLS12": "pkg/tls doesn't sign with SHA-1; BoGo expects a fallback to it",
+    "Server-SignDefault-RSA_PKCS1_SHA1-TLS12": "pkg/tls doesn't sign with SHA-1; BoGo expects a fallback to it",
+    "Server-SignDefault-RSA_PKCS1_SHA256_LEGACY-TLS12": "refused with Rule.NoCommonSignature; BoGo expects :NO_SHARED_CIPHER:",
+    "ServerAuth-SHA1-Fallback-ECDSA": "pkg/tls doesn't sign with SHA-1; BoGo expects a fallback to it",
+    "ServerAuth-SHA1-Fallback-RSA": "pkg/tls doesn't sign with SHA-1; BoGo expects a fallback to it",
+    "ServerCertificateType-Server-RejectsDefaultOnly-TLS12": "pkg/tls doesn't look into server_certificate_type, which it doesn't support",
+    "ServerCipherFilter-ECDSA": "refused with Rule.NoCommonSignature; BoGo expects :NO_SHARED_CIPHER:",
+    "ServerCipherFilter-Ed25519": "refused with Rule.NoCommonSignature; BoGo expects :NO_SHARED_CIPHER:",
+    "ServerCipherFilter-RSA": "refused with Rule.NoCommonSignature; BoGo expects :NO_SHARED_CIPHER:",
+    "SkipEarlyData-HRR-FatalAlert-TLS13": "pkg/tls server_wire.blood:366 rejects early_data without pre_shared_key (Rule.IllegalParameter, RFC 8446 §4.2.10); BoGo expects :SSLV3_ALERT_HANDSHAKE_FAILURE:",
+    "SkipEarlyData-HRR-Interleaved-TLS13": "pkg/tls server_wire.blood:366 rejects early_data without pre_shared_key (Rule.IllegalParameter, RFC 8446 §4.2.10); BoGo expects :UNEXPECTED_RECORD:",
+    "SkipEarlyData-HRR-TooMuchData-TLS13": "pkg/tls server_wire.blood:366 rejects early_data without pre_shared_key (Rule.IllegalParameter, RFC 8446 §4.2.10); BoGo expects :TOO_MUCH_SKIPPED_EARLY_DATA:",
+    "SkipEarlyData-Interleaved-TLS13": "pkg/tls server_wire.blood:366 rejects early_data without pre_shared_key (Rule.IllegalParameter, RFC 8446 §4.2.10); BoGo expects :DECRYPTION_FAILED_OR_BAD_RECORD_MAC:",
+    "SkipEarlyData-SecondClientHelloEarlyData-TLS13": "pkg/tls server_wire.blood:366 rejects early_data without pre_shared_key (Rule.IllegalParameter, RFC 8446 §4.2.10); BoGo expects bad record MAC",
+    "SkipEarlyData-TLS13": "pkg/tls server_wire.blood:366 rejects early_data without pre_shared_key (Rule.IllegalParameter, RFC 8446 §4.2.10); BoGo sends SendFakeEarlyDataLength without PSK",
+    "SkipEarlyData-TooMuchData-TLS13": "pkg/tls server_wire.blood:366 rejects early_data without pre_shared_key (Rule.IllegalParameter, RFC 8446 §4.2.10); BoGo expects :TOO_MUCH_SKIPPED_EARLY_DATA:",
+    "TrailingMessageData-ClientFinished-TLS": "a Finished of the wrong length is decode_error; BoGo expects decrypt_error",
+    "TrailingMessageData-TLS13-ClientFinished-TLS": "pkg/tls server aborts wrong-length client Finished with decode_error (RFC 8446 §4.4.4); BoGo expects decrypt_error",
+    "V2ClientHello-WarningAlertPrefix": "an alert record before the ClientHello ends the handshake with that alert; BoGo expects :WRONG_VERSION_NUMBER:"
+  }
+}

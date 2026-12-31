@@ -1381,7 +1381,8 @@ pub fn hs_serve(mut s: Session, kind: RecordKind, content: str, mut rx: std.byte
 }
 
 /// Whether `s`, its write key at its limit, seals `after` as a KeyUpdate under that key and then
-/// the data under the next one, at record 0, in exactly the room `sealed_len` measured: `seal`
+/// the data under the next one, at record 0, in the room `sealed_len` measured, of which it leaves
+/// over only what a TLS 1.2 record would add: `seal`
 /// allocates nothing (its budget traps otherwise), so the rotation fits there too.
 pub fn hs_rotates(mut s: Session) -> bool {
     let suite: CipherSuite = s.state.suite
@@ -1390,7 +1391,7 @@ pub fn hs_rotates(mut s: Session) -> bool {
     let tx = std.bytes.Bytes.with_capacity(sealed_len(5))
     s.state.write.seq = KEY_UPDATE_AFTER
     s.seal("after", mut tx)
-    let ok: bool = tx.len() == sealed_len(5) && s.state.write.seq() == 1
+    let ok: bool = tx.len() == sealed_len(5) - (RECORD12_OVERHEAD - RECORD_OVERHEAD) && s.state.write.seq() == 1
         && hs_reads(mut old, tx.view_of()[0..KEY_UPDATE_RECORD_LEN], RecordKind.Handshake, "1800000100")
         && hs_reads(mut next, tx.view_of()[KEY_UPDATE_RECORD_LEN..tx.len()], RecordKind.ApplicationData, "6166746572")
     old.wipe()

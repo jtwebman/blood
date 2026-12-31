@@ -44,6 +44,15 @@ priv enum TlsBogoEnvKind { General, Git, Blood }
 @derive(Copy, Eq, std.Show)
 priv enum TlsBogoCmdKind { PathOnly, CommandOrPath }
 
+/// Which tests run: `Tls13` for client and server with `config.json`, `Tls12Server` for a server
+/// that speaks TLS 1.2 too with `config12.json`.
+@derive(Copy, Eq, std.Show)
+priv enum TlsBogoMode { Tls13, Tls12Server }
+
+priv fn tls_bogo_config_rel(m: TlsBogoMode) -> str {
+    if m is .Tls12Server { "tools/tls-bogo/config12.json" } else { "tools/tls-bogo/config.json" }
+}
+
 /// Validated configuration for one `blood-dev tls-bogo` invocation.
 @derive(std.Eq, std.Show)
 priv struct TlsBogoConfig {
@@ -58,6 +67,7 @@ priv struct TlsBogoConfig {
     priv xfail_policy: TlsBogoXfailPolicy,
     priv xpass_policy: TlsBogoXpassPolicy,
     priv workdir_policy: TlsBogoWorkdirPolicy,
+    priv mode: TlsBogoMode,
     priv test_filter: Option<str>,
     priv skip_filter: Option<str>,
 }
@@ -79,6 +89,8 @@ priv struct TlsBogoRawCli {
     priv strict_xfail: bool,
     @cli.Command(long: "fail-on-xpass", help: "Exit 1 when any XFailTests entry passes unexpectedly (same as BOGO_FAIL_ON_XPASS=1)")
     priv fail_on_xpass: bool,
+    @cli.Command(long: "tls12-server", help: "Test a server that speaks TLS 1.2 too, with config12.json")
+    priv tls12_server: bool,
     @cli.Command(value_name: "DIR", help: "Repository root (default: discovered from working directory)")
     priv repo: Vec<std.path.OsPath>,
 }
@@ -256,6 +268,7 @@ priv fn tls_bogo_parse_args_bytes(args: [std.bytes.Bytes]) -> TlsBogoParsedCli
             xfail_policy: if raw.strict_xfail || env_strict { .Strict } else { .Allow },
             xpass_policy: if raw.fail_on_xpass || env_xpass { .Fail } else { .Allow },
             workdir_policy,
+            mode: if raw.tls12_server { .Tls12Server } else { .Tls13 },
             test_filter,
             skip_filter,
         },

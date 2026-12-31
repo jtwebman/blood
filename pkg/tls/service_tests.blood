@@ -805,7 +805,7 @@ test "Unaudited SlotMap releases closed slots, defers close while leased, and gu
     // Checked record sizing and seal_pair headroom overflow guards.
     assert checked_sealed_len(0) == .Some(0)
     assert checked_sealed_len(RECORD_MAX_PLAIN) == .Some(sealed_len(RECORD_MAX_PLAIN))
-    let max_plain: u64 = 18422007487770528083
+    let max_plain: u64 = 18414150663765830274
     assert checked_sealed_len(max_plain) == .Some(std.u64.MAX)
     assert sealed_len(max_plain) == std.u64.MAX
     assert checked_sealed_len(max_plain + 1) is .None

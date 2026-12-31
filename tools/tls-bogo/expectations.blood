@@ -129,6 +129,15 @@ priv fn sniffer_saw_hrr(s: HsSniffer) -> Option<bool> {
     .Some(std.bytes.eq(b[6..38], HRR_RANDOM))
 }
 
+/// The suite the ServerHello names, in the version it's for.
+priv fn sniffer_suite(s: HsSniffer) -> Option<u16> {
+    let b: [u8] = s.hs.view_of()
+    if b.len() < 39 || b[0] != 2 { return .None }
+    let at: u64 = 39 + b[38].to_u64()
+    if b.len() < at + 2 { return .None }
+    .Some(std.bytes.load_u16_be(b, at))
+}
+
 priv struct ClientHelloMeta {
     priv sni: Option<str>,
     priv alpn_wire: Option<std.bytes.Bytes>,
@@ -197,15 +206,16 @@ priv fn parse_client_hello_meta(s: HsSniffer) -> Option<ClientHelloMeta> {
 
 priv fn check_common_expectations(
     cfg: ShimConfig,
-    suite: tls.CipherSuite,
+    version: tls.Version,
+    scode: u16,
     group: tls.Group,
     alpn: Option<str>,
     saw_hrr: Option<bool>,
 ) -> Option<str> {
-    if cfg.expect_version is .Some(v) && v != TLS13_VERSION {
-        return .Some("EXPECT_MISMATCH:version:got 0x0304 want $v")
+    let vcode: u16 = if version is .Tls12 { TLS12_VERSION } else { TLS13_VERSION }
+    if cfg.expect_version is .Some(v) && v != vcode {
+        return .Some("EXPECT_MISMATCH:version:got $vcode want $v")
     }
-    let scode: u16 = suite.code()
     if cfg.expect_cipher is .Some(want) && want != scode {
         return .Some("EXPECT_MISMATCH:cipher:got $scode want $want")
     }
@@ -337,7 +347,7 @@ priv fn run_exchange(
                         }
                     }
                     .Err(err) => {
-                        flush_best_effort(fd, mut tx, mut waiter, deadline_ns)
+                        flush_and_linger(fd, mut tx, mut waiter, deadline_ns)
                         session.abort()
                         return .Fail { msg: format_tls_error(err) }
                     }
@@ -465,7 +475,7 @@ priv fn run_client(
         }
         match move step {
             .Err(err) => {
-                flush_best_effort(fd, mut tx, mut waiter, deadline_ns)
+                flush_and_linger(fd, mut tx, mut waiter, deadline_ns)
                 return .Fail { msg: format_tls_error(err) }
             }
             .Ok(tls.Progress.NeedMore { hs: next }) => {
@@ -501,7 +511,7 @@ priv fn run_client(
                     session.abort()
                     return .Fail { msg: "EXPECT_MISMATCH:peer_sigalg:got $got want $want" }
                 }
-                if check_common_expectations(cfg, peer.suite, peer.group, peer.alpn, sniffer_saw_hrr(sniffer)) is .Some(msg) {
+                if check_common_expectations(cfg, .Tls13, peer.suite.code(), peer.group, peer.alpn, sniffer_saw_hrr(sniffer)) is .Some(msg) {
                     session.abort()
                     return .Fail { msg }
                 }
@@ -579,6 +589,7 @@ priv fn prepare_server(cfg: ShimConfig) -> Result<tls.TlsServer, ShimOutcome> ne
             alpn,
             suites,
             groups,
+            min_version: if cfg.tls12_server && !cfg.no_tls12 && (cfg.min_version ?? 0) <= TLS12_VERSION { .Tls12 } else { .Tls13 },
         })?
     } catch {
         err => return .Err(server_config_outcome(err)),
@@ -612,7 +623,7 @@ priv fn run_server(
         }
         match move step {
             .Err(err) => {
-                flush_best_effort(fd, mut tx, mut waiter, deadline_ns)
+                flush_and_linger(fd, mut tx, mut waiter, deadline_ns)
                 return .Fail { msg: format_tls_error(err) }
             }
             .Ok(tls.ServerProgress.NeedMore { hs: next }) => {
@@ -671,7 +682,7 @@ priv fn run_server(
                     }
                 }
                 // Check server HRR from outbound handshake bytes (ServerPeer exposes no HRR flag).
-                if check_common_expectations(cfg, peer.suite, peer.group, peer.alpn, sniffer_saw_hrr(out_sniffer)) is .Some(msg) {
+                if check_common_expectations(cfg, peer.version, sniffer_suite(out_sniffer) ?? 0, peer.group, peer.alpn, sniffer_saw_hrr(out_sniffer)) is .Some(msg) {
                     session.abort()
                     return .Fail { msg }
                 }

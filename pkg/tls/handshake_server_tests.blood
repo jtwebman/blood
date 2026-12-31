@@ -536,6 +536,7 @@ priv fn sht_forged_outcome(app_data: bool, early: bool) -> Error needs { std.tes
             srv_end_hello(move hello)
             fail Error.Truncated { at: Phase.ClientHello }
         }
+        ServerHandshakeState.Tls12 { wait } => fail Error.Truncated { at: srv12_abort(move wait) }
     }
 }
 
@@ -570,6 +571,7 @@ priv fn sht_flight_reply(records: [u8], sealed: bool) -> (Error, bool) fails { E
             srv_end_hello(move hello)
             fail Error.Truncated { at: Phase.ClientHello }
         }
+        ServerHandshakeState.Tls12 { wait } => fail Error.Truncated { at: srv12_abort(move wait) }
     }
 }
 
@@ -639,6 +641,7 @@ priv fn sht_client_payload_outcome(payload: [u8]) -> Error fails { Error, Server
             srv_end_hello(move hello)
             fail Error.Truncated { at: Phase.ClientHello }
         }
+        ServerHandshakeState.Tls12 { wait } => fail Error.Truncated { at: srv12_abort(move wait) }
     }
 }
 
@@ -688,6 +691,7 @@ test "a client Finished split across records still completes" {
             srv_end_hello(move hello)
             fail Error.Truncated { at: Phase.ClientHello }
         }
+        ServerHandshakeState.Tls12 { wait } => fail Error.Truncated { at: srv12_abort(move wait) }
     }
 }
 
@@ -726,6 +730,7 @@ test "wipes inline keys, IVs, secrets and transcript in place with srv_wipe_flig
                 srv_end_hello(move hello)
                 fail Error.Truncated { at: Phase.ClientHello }
             }
+            ServerHandshakeState.Tls12 { wait } => fail Error.Truncated { at: srv12_abort(move wait) }
         }
     }
 }
@@ -1053,6 +1058,7 @@ priv fn sht_early_budget(move hs: ServerHandshake, budget: u64) -> ServerHandsha
             flight.early_left = budget
             ServerHandshake { state: ServerHandshakeState.WaitClientFinished { flight } }
         }
+        ServerHandshakeState.Tls12 { wait } => ServerHandshake { state: ServerHandshakeState.Tls12 { wait } }
     }
 }
 
