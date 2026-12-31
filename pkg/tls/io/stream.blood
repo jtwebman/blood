@@ -439,6 +439,10 @@ priv fn stream_read(
 /// Accepts plaintext only when earlier ciphertext has drained. Receiving the peer's close_notify
 /// closes only its write side (RFC 8446 §6.1), so the local side keeps writing until it sends its
 /// own close_notify. Once close_notify is queued, no further application record can be written.
+///
+/// If the stream [[Stream.is_alive]] still after `Flow.Failed`, as with TLS 1.2 once its key may
+/// seal no more, nothing of `plain` was sent, and it can still say `close_notify`. Do that only if
+/// the answer was whole without `plain`: to the peer it looks like a proper end.
 pub fn Stream.write(move s: Stream, plain: [u8]) -> (Stream, Flow) needs { std.sys.Net, tls.Tls } {
     s.write_pair(plain, "")
 }

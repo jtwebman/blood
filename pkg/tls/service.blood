@@ -201,7 +201,8 @@ pub shareable service Tls {
     /// Validates first that `c` is an established, alive connection owned by this provider; when
     /// `head` and `body` are both empty on such a connection, this is a no-op and appends nothing.
     /// Fails with `Error` on handshaking, failed, busy, stale, or foreign-issuer handles, or when
-    /// the required output length overflows `u64`.
+    /// the required output length overflows `u64`. If `c` is still alive after a failure, nothing was
+    /// sealed and `c` is as it was.
     fn seal_pair(c: Conn, head: [u8], body: [u8], mut tx: Vec<u8>) fails { Error }
 
     /// Rotates the write traffic key on an established `c`, appending a key update record to `tx`.
