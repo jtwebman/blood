@@ -188,6 +188,8 @@ priv fn byte_slice_with(env: Env, mut s: State, r: Request, base: std.meta.Expr,
                     if v_is_dead(s, read) { return v_dead(mut s, slice_ty, r.expr) }
                     let (local, arr_path) = coerce_mut_slice_place(env, mut s, read, read_ty, vt, base, site(r.expr))?
                     ("buf_slice_mut", v_local_use(mut s, local, move arr_path, vt, base), slice_ty, tail)
+                } else if s.vals[vb.to_u64()].info is VInfo.Const {
+                    ("slice_sub", coerce_array_to_slice(env, mut s, vb, vt, len, slice_ty, blood.Binder.View, base)?, slice_ty, tail)
                 } else {
                     let Option.Some(ab) = coerce_spill_place(env, mut s, vb, vt, base)? else { return v_dead(mut s, slice_ty, r.expr) }
                     ("buf_slice", ab, slice_ty, tail)
@@ -441,6 +443,39 @@ pub fn coerce_spill_str(env: Env, mut s: State, value: u32, str_ty: blood.TyId, 
     Option.Some(v_local_use(mut s, local, [], str_ty, origin))
 }
 
+/// Makes the load of a constant give `lent_ty`, a slice or view of the constant itself, which lives
+/// as long as the program, where a copy in this frame would be lent. No constant holds a cell
+/// (`CallTypeRule.NoInteriorMut`), so nobody can tell it from a copy. `false` for any other value.
+priv fn coerce_const_lent(mut s: State, value: u32, lent_ty: blood.TyId) -> bool {
+    let i = value.to_u64()
+    if i >= s.vals.len() || !(s.vals[i].info is VInfo.Const) { return false }
+    let VShape.Temp { temp } = s.vals[i].shape else { return false }
+    blood.cfg.cfg_set_row(mut s.b.g.temps, temp, lent_ty)
+    s.vals[i].ty = lent_ty
+    true
+}
+
+/// Whether a constant of this type is one object in memory. A number or a `bool` is spelled out
+/// where it's used, and a `str` or slice is a pointer to its text or items.
+priv fn coerce_const_is_object(env: Env, s: State, held: blood.TyId, at: blood.Site) -> bool fails { blood.Unsupported } {
+    match s.b.g.types.nodes[blood.Ordinal.index(held)] {
+        blood.TyNode.Array | blood.TyNode.Tuple => true
+        blood.TyNode.Named { slot, .. } => nominal_sig_view(env, slot, at)?.node is blood.SigNode.Struct | blood.SigNode.Enum
+        _ => false
+    }
+}
+
+/// `value` as a place to read: for a constant struct, enum, tuple or array the constant itself,
+/// seen through a view, and any other value as it is.
+pub fn coerce_const_place(env: Env, mut s: State, value: u32, origin: std.meta.Expr) -> u32 fails { blood.Unsupported } {
+    if value.to_u64() >= s.vals.len() || !(s.vals[value.to_u64()].info is VInfo.Const) { return value }
+    let Option.Some(held) = closed_ty(s, value) else { return value }
+    let at = site(origin)
+    if !coerce_const_is_object(env, s, held, at)? { return value }
+    let view_ty = ty(mut s, blood.TyNode.View { elem: held }, at)?
+    if coerce_const_lent(mut s, value, view_ty) { view_operand(mut s, value, origin) } else { value }
+}
+
 pub fn coerce_array_to_slice(env: Env, mut s: State, value: u32, array_ty: blood.TyId, len: u32, slice_ty: blood.TyId, access: blood.Binder, origin: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
     let (op, base): (str, u32) = match access {
         blood.Binder.View => {
@@ -448,8 +483,10 @@ pub fn coerce_array_to_slice(env: Env, mut s: State, value: u32, array_ty: blood
                 let lent = coerce_bytes_to_slice(env, mut s, value, slice_ty, origin)?
                 if lent != value { return lent }
             }
-            let Option.Some(b) = coerce_spill_place(env, mut s, value, array_ty, origin)? else { return v_dead(mut s, slice_ty, origin) }
-            ("buf_slice", b)
+            if coerce_const_lent(mut s, value, slice_ty) { ("slice_sub", value) } else {
+                let Option.Some(b) = coerce_spill_place(env, mut s, value, array_ty, origin)? else { return v_dead(mut s, slice_ty, origin) }
+                ("buf_slice", b)
+            }
         }
         blood.Binder.Mut => {
             if !coerce_mut_addressable(env, s, value) { return value }
@@ -485,6 +522,7 @@ priv fn coerce_loop_element(mut s: State, value: u32, actual: blood.TyId, origin
 }
 
 priv fn coerce_str_to_view(env: Env, mut s: State, value: u32, view_ty: blood.TyId, str_ty: blood.TyId, origin: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
+    if coerce_const_lent(mut s, value, view_ty) { return value }
     let word = index_ty(mut s, site(origin))?
     let zero = v_lit(mut s, 0, word, origin)?
     if s.vals[value.to_u64()].info is VInfo.Text { value: txt } {
@@ -519,6 +557,16 @@ priv fn coerce_named_slice(env: Env, mut s: State, mode: SliceMode, kind: NamedS
     let buf_ty = ty(mut s, blood.TyNode.Buf { elem: elem_ty }, site(origin))?
     let zero = v_lit(mut s, 0, word, origin)?
     if mode is SliceMode.View {
+        let shown = coerce_const_place(env, mut s, value, origin)?
+        if shown != value {
+            let base = if kind is .BytesVec { vec_ty } {
+                agg_project(mut s, shown, VStep.Field { index: 0, ty: vec_ty }, vec_ty, origin)
+            } else { shown }
+            let data = agg_project(mut s, base, VStep.Field { index: 0, ty: buf_ty }, buf_ty, origin)
+            let len = v_intrinsic_vals(env, mut s, "buf_len", [data], [], word, origin)?
+            let items = agg_project(mut s, base, VStep.Field { index: 0, ty: buf_ty }, buf_ty, origin)
+            return v_intrinsic_vals(env, mut s, "buf_slice", [items, zero, len], [], slice_ty, origin)?
+        }
         let Option.Some((local, path)) = coerce_hold_view(env, mut s, value, named_ty)? else { return v_dead(mut s, slice_ty, origin) }
         if kind is .BytesVec { vec_ty } {
             path.push(VStep.Field { index: 0, ty: vec_ty })
@@ -624,6 +672,7 @@ pub fn coerce_view(env: Env, mut s: State, value: u32, expected: blood.TyId, acc
             if s.b.g.types.nodes[blood.Ordinal.index(elem)] is blood.TyNode.Str {
                 coerce_str_to_view(env, mut s, source, expected, actual, origin)?
             } else {
+                if coerce_const_is_object(env, s, actual, at)? && coerce_const_lent(mut s, source, expected) { return source }
                 let held = if v_view_field(env, s, source) {
                     Option.Some(source)
                 } else {

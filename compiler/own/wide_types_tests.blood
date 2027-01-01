@@ -1,0 +1,74 @@
+/// A struct's width never decides what may be borrowed: more fields, each with types of its own,
+/// give the same verdict as one field, right programs and wrong ones alike.
+namespace blood.own
+
+/// The verdict on `run` in `src`, where `Wide` has `n` fields of types of their own.
+priv fn wide_told(n: u64, src: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    let types = ""
+    let fields = ""
+    let values = ""
+    for i in 0..n {
+        types = "${types}struct W${i} { a: str }\n"
+        fields = "${fields}w${i}: std.Vec<W${i}>, "
+        values = "${values}w${i}: std.Vec.new<W${i}>(), "
+    }
+    told("""
+${types}
+struct Wide { ${fields} }
+fn wide() -> Wide { Wide { ${values} } }
+struct Tree { all: std.Vec<u64>, w: Wide }
+struct Eye { all: [u64], w: Wide }
+fn made() -> Tree { Tree { all: fresh(), w: wide() } }
+fn eye(t: Tree) -> Eye from { t } { Eye { all: cells(t.all), w: wide() } }
+fn sees(e: Eye) -> u64 { e.all[0] }
+fn left(e: Eye) -> [u64] from { e } { e.all }
+fn at<T: std.Copy>(l: std.Vec<T>, w: Wide) -> T { l.items[0] }
+${src}
+""")?
+}
+
+test "own: a call's result borrowed by a wide struct lives as long as its statement" {
+    for n in [1u64, 60, 600] {
+        assert wide_told(n, "fn run() -> u64 { sees(eye(made())) }")? == "accepted"
+        assert wide_told(n, "fn run() -> u64 { let e = eye(made()); sees(e) }")? == "accepted"
+    }
+}
+
+test "own: a call's result borrowed by a wide struct still cannot outlive it" {
+    for n in [1u64, 60, 600] {
+        assert wide_told(n, "fn run() -> Eye { eye(made()) }")? == "view_escapes"
+        assert wide_told(n, "fn run() -> [u64] { left(eye(made())) }")? == "view_escapes"
+        assert wide_told(n, "fn run(mut out: std.Vec<Eye>) { std.Vec.push<Eye>(mut out, eye(made())) }")? == "view_escapes"
+        assert wide_told(n, """
+fn run(k: u64) -> u64 {
+    let sum: u64 = 0
+    let last = eye(made())
+    for i in 0..k {
+        let now = eye(made())
+        sum = sum + sees(last)
+        last = move now
+    }
+    sum
+}
+""")? == "view_escapes"
+    }
+}
+
+test "own: a handle read out by a generic call is writable whatever its other arguments hold" {
+    let pick = "fn pick(mut l: std.Vec<[u64]>, w: Wide) -> [u64] from { l } { at<[u64]>(l, w) }"
+    for n in [1u64, 60, 600] {
+        assert wide_told(n, "${pick}\nfn run(mut l: std.Vec<[u64]>, w: Wide) { let s = pick(mut l, w); s[0] = 7 }")? == "accepted"
+    }
+}
+
+test "own: a function behind a wide argument still makes a generic call's result read-only" {
+    let pick = """
+struct Hook { w: Wide, last: fn([u64]) -> () }
+fn hooked<T: std.Copy>(l: std.Vec<T>, h: Hook) -> T { l.items[0] }
+fn pick(mut l: std.Vec<[u64]>, h: Hook) -> [u64] from { l } { hooked<[u64]>(l, h) }
+"""
+    for n in [1u64, 60, 600] {
+        let verdict = wide_told(n, "${pick}\nfn run(mut l: std.Vec<[u64]>, h: Hook) { let s = pick(mut l, h); s[0] = 7 }")?
+        assert verdict == "cannot_mutate_immutable_borrow"
+    }
+}

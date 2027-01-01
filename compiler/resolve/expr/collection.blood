@@ -37,6 +37,7 @@ priv fn collect_pat_names(
             }
             return
         }
+        .Typed { name, .. } => { let _ = out.insert_str_view(name); return }
         .Variant | .Tuple | .Or => ()
         _ => return
     }
@@ -49,6 +50,7 @@ priv fn collect_pat_names(
             .Name { path } => if !path.contains(".") && !blood.pat_bare_name(path) {
                 let _ = out.insert_str_view(path)
             }
+            .Typed { name, .. } => { let _ = out.insert_str_view(name) }
             .Variant { fields, .. } => {
                 for f in fields {
                     if f.shorthand {

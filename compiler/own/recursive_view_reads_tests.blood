@@ -1,0 +1,64 @@
+/// The view slots of a type that contains itself stop where it repeats. What lies deeper is
+/// the same position in the earlier occurrence (`RepeatFolds`), never a place that holds nothing.
+namespace blood.own;
+
+priv const RV_NODE: str = "struct RvNode { n: u64, v: [u64], kids: Vec<RvNode> }\nfn rv_leaf(xs: [u64]) -> RvNode { RvNode { n: 1, v: xs, kids: [] } }\nfn rv_over(xs: [u64], move kid: RvNode) -> RvNode { let out = rv_leaf(xs); out.kids.push(kid); out }\nfn rv_tree(xs: [u64]) -> RvNode { rv_over(xs, rv_over(xs, rv_over(xs, rv_leaf(xs)))) }\n"
+
+priv fn rv(src: str, want: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    compile_probe("${STRICT_STD}${src}", want)?.verdict
+}
+
+test "own: a view read from deep in a type that contains itself keeps its lender" {
+    let two = "fn rv_two() -> u64 { let xs: Vec<u64> = [1]; let d = rv_tree(xs); xs = [2]; d.kids[0].kids[0].v[0] }"
+    assert rv("${RV_NODE}${two}", ".rv_two")? == "live_view"
+    let one = "fn rv_one() -> u64 { let xs: Vec<u64> = [1]; let d = rv_tree(xs); xs = [2]; d.kids[0].v[0] }"
+    assert rv("${RV_NODE}${one}", ".rv_one")? == "live_view"
+    let three = "fn rv_three() -> u64 { let xs: Vec<u64> = [1]; let d = rv_tree(xs); xs = [2]; d.kids[0].kids[0].kids[0].v[0] }"
+    assert rv("${RV_NODE}${three}", ".rv_three")? == "live_view"
+    let held = "fn rv_held() -> u64 { let xs: Vec<u64> = [1]; let d = rv_tree(xs); let v = d.kids[0].kids[0].v; xs = [2]; v[0] }"
+    assert rv("${RV_NODE}${held}", ".rv_held")? == "live_view"
+}
+
+test "own: a part of a deep view keeps its lender" {
+    let sub = "fn rv_sub() -> u64 { let xs: Vec<u64> = [1]; let d = rv_tree(xs); let v = d.kids[0].kids[0].v[0..1]; xs = [2]; v[0] }"
+    assert rv("${RV_NODE}${sub}", ".rv_sub")? == "live_view"
+    let gone = "fn rv_past() -> [u64] { let xs: Vec<u64> = [1]; let d = rv_tree(xs); d.kids[0].kids[0].v[0..1] }"
+    assert rv("${RV_NODE}${gone}", ".rv_past")? == "view_escapes"
+}
+
+test "own: a part moved out of a type that contains itself keeps its lender" {
+    let out = "fn rv_out() -> u64 { let k: Vec<RvNode> = []; { let xs: Vec<u64> = [1]; let d = rv_tree(xs); k = move d.kids }; k[0].kids[0].v[0] }"
+    assert rv("${RV_NODE}${out}", ".rv_out")? == "view_escapes"
+    let ret = "fn rv_ret() -> [u64] { let xs: Vec<u64> = [1]; let d = rv_tree(xs); d.kids[0].kids[0].v }"
+    assert rv("${RV_NODE}${ret}", ".rv_ret")? == "view_escapes"
+}
+
+test "own: a function that hands out a deep view lends what it came from" {
+    let deep = "fn rv_deep(d: RvNode) -> [u64] { d.kids[0].kids[0].v }\n"
+    let kept = "fn rv_kept() -> u64 { let xs: Vec<u64> = [1]; let d = rv_tree(xs); let v = rv_deep(d); xs = [2]; v[0] }"
+    assert rv("${RV_NODE}${deep}${kept}", ".rv_kept")? == "live_view"
+    let gone = "fn rv_gone() -> [u64] { let xs: Vec<u64> = [1]; let d = rv_tree(xs); rv_deep(d) }"
+    assert rv("${RV_NODE}${deep}${gone}", ".rv_gone")? == "view_escapes"
+}
+
+test "own: a deep store is seen by a read elsewhere in the tree" {
+    let put = "fn rv_put() -> u64 { let xs: Vec<u64> = [1]; let ys: Vec<u64> = [1]; let d = rv_tree(xs); d.kids[0].kids[0].v = ys; let k = move d.kids; ys = [2]; k[0].kids[0].v[0] }"
+    assert rv("${RV_NODE}${put}", ".rv_put")? == "live_view"
+}
+
+test "own: what a deep position doesn't hold stays free" {
+    let after = "fn rv_after() -> u64 { let xs: Vec<u64> = [1]; let d = rv_tree(xs); let got = d.kids[0].kids[0].v[0]; xs = [2]; got + xs[0] }"
+    assert rv("${RV_NODE}${after}", ".rv_after")? == "accepted"
+    let count = "fn rv_count() -> u64 { let xs: Vec<u64> = [1]; let n = rv_tree(xs).kids[0].kids[0].n; xs = [2]; n + xs[0] }"
+    assert rv("${RV_NODE}${count}", ".rv_count")? == "accepted"
+    let wrap = "struct RvDoc { root: RvNode, n: u64 }\nfn rv_wrap(xs: [u64]) -> RvDoc { RvDoc { root: rv_tree(xs), n: 1 } }"
+    assert rv("${RV_NODE}${wrap}", ".rv_wrap")? == "accepted"
+    let lend = "fn rv_lend(d: RvNode) -> [u64] { d.kids[0].kids[0].v }"
+    assert rv("${RV_NODE}${lend}", ".rv_lend")? == "accepted"
+}
+
+test "own: a recursive type without a view holds nothing at any depth" {
+    let tree = "struct RvPlain { n: u64, xs: Vec<u64>, kids: Vec<RvPlain> }\n"
+    let edit = "fn rv_edit(mut d: RvPlain) -> u64 { let n = d.kids[0].kids[0].n; d.kids[0].kids[0].xs.push(n); d.kids = []; n }"
+    assert rv("${tree}${edit}", ".rv_edit")? == "accepted"
+}

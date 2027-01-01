@@ -186,6 +186,11 @@ priv struct NetConsts {
     so_sndbuf: i32,
     so_rcvbuf: i32,
     fionread: u64,
+    so_keepalive: i32,
+    tcp_keepidle: i32,
+    tcp_keepintvl: i32,
+    tcp_keepcnt: i32,
+    tcp_user_timeout: i32,
 }
 
 /// Target-varying socket constants for `os`.
@@ -200,6 +205,11 @@ priv fn net_consts_for_os(os: std.os.Os) -> NetConsts {
         so_sndbuf: if linux { 7 } else { 4097 },
         so_rcvbuf: if linux { 8 } else { 4098 },
         fionread: if linux { 0x541bu64 } else { 0x4004667fu64 },
+        so_keepalive: if linux { 9 } else { 8 },
+        tcp_keepidle: match os { .Linux => 4, .Windows => 3, .MacOs | .Wasm => 16 },
+        tcp_keepintvl: match os { .Linux => 5, .Windows => 17, .MacOs | .Wasm => 257 },
+        tcp_keepcnt: match os { .Linux => 6, .Windows => 16, .MacOs | .Wasm => 258 },
+        tcp_user_timeout: match os { .Linux => 18, .Windows => 14, .MacOs | .Wasm => 128 },
     }
 }
 
@@ -225,6 +235,8 @@ pub const std.os.SO_EXCLUSIVEADDRUSE: i32 = -5;
 pub const std.os.SO_REUSEPORT: i32 = match std.os.target() { .Linux => 15, .MacOs => 512, .Windows | .Wasm => 0 };
 /// The `errno` (or Winsock error on Windows) a failed non-blocking `connect` left for `SO_ERROR`.
 pub const std.os.SO_ERROR: i32 = net_consts_for_os(std.os.target()).so_error;
+/// `SOL_SOCKET` option that makes TCP probe an idle peer (`9` Linux, `8` Darwin and Windows).
+pub const std.os.SO_KEEPALIVE: i32 = net_consts_for_os(std.os.target()).so_keepalive;
 /// Darwin only: suppresses `SIGPIPE` per socket; Linux passes `std.os.MSG_NOSIGNAL` on `send`.
 pub const std.os.SO_NOSIGPIPE: i32 = 4130;
 /// Linux `SOL_SOCKET` option setting the netfilter/routing packet mark (`36`); `0` elsewhere.
@@ -644,6 +656,20 @@ pub const std.os.IPV6_V6ONLY: i32 = match std.os.target() { .Linux => 26i32, .Ma
 /// UDP protocol number for `setsockopt`/`getsockopt` (identical on Linux, Darwin, and Windows).
 pub const std.os.IPPROTO_UDP: i32 = 17;
 pub const std.os.TCP_NODELAY: i32 = 1;
+/// `IPPROTO_TCP` whole seconds without traffic before the first keepalive probe (`4` Linux, `3`
+/// Windows, `16` Darwin, whose headers name it `TCP_KEEPALIVE`).
+pub const std.os.TCP_KEEPIDLE: i32 = net_consts_for_os(std.os.target()).tcp_keepidle;
+/// `IPPROTO_TCP` whole seconds between keepalive probes (`5` Linux, `17` Windows, `257` Darwin).
+pub const std.os.TCP_KEEPINTVL: i32 = net_consts_for_os(std.os.target()).tcp_keepintvl;
+/// `IPPROTO_TCP` keepalive probes left unanswered before the connection fails (`6` Linux, `16`
+/// Windows, `258` Darwin).
+pub const std.os.TCP_KEEPCNT: i32 = net_consts_for_os(std.os.target()).tcp_keepcnt;
+/// Windows only: `TCP_USER_TIMEOUT`'s limit in whole seconds. `0` clears both, which the finer option refuses.
+pub const std.os.TCP_MAXRT: i32 = 5;
+/// `IPPROTO_TCP` limit on how long sent bytes may stay unacknowledged: Linux `TCP_USER_TIMEOUT`
+/// (`18`, milliseconds), Windows `TCP_MAXRTMS` (`14`, milliseconds) and Darwin
+/// `TCP_RXT_CONNDROPTIME` (`128`, whole seconds).
+pub const std.os.TCP_USER_TIMEOUT: i32 = net_consts_for_os(std.os.target()).tcp_user_timeout;
 /// Linux `IPPROTO_TCP` option to hold partial frames until uncorked (`3`); `0` elsewhere.
 pub const std.os.TCP_CORK: i32 = if std.os.linux() { 3 } else { 0 };
 /// Darwin `IPPROTO_TCP` counterpart to `TCP_CORK` (`4`); `0` elsewhere.
@@ -1624,31 +1650,53 @@ pub fn std.os.port_of(fd: std.os.Fd) -> u16 needs { std.os.Libc } fails { std.os
     }
 }
 
-/// The IPv4 peer address `fd` is connected to, in host byte order: `getpeername`'s `sin_addr`,
-/// which a reverse proxy puts in `X-Forwarded-For`. Fails `EAFNOSUPPORT` if `getpeername` returns
-/// a non-`AF_INET` address or fewer than `16` address bytes.
-pub fn std.os.peer_addr(fd: std.os.Fd) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
+/// The IPv4 or IPv6 address and port `fd` is bound to, as `getsockname` answers them: for an accepted
+/// connection, the address its client dialed. Fails `EAFNOSUPPORT` for any other family, such as a
+/// Unix-domain socket. An unbound socket answers the unspecified address and port `0`, except on
+/// Windows, where it fails `EINVAL`.
+pub fn std.os.local_socket_addr(fd: std.os.Fd) -> std.sys.SocketAddr needs { std.os.Libc } fails { std.os.Errno } {
+    socket_name_of(fd, false)?
+}
+
+/// The IPv4 or IPv6 address and port at the other end of `fd`, as `getpeername` answers them. Fails
+/// `ENOTCONN` when `fd` isn't connected, and `EAFNOSUPPORT` for any other family, such as a
+/// Unix-domain socket.
+pub fn std.os.peer_socket_addr(fd: std.os.Fd) -> std.sys.SocketAddr needs { std.os.Libc } fails { std.os.Errno } {
+    socket_name_of(fd, true)?
+}
+
+priv fn socket_name_of(fd: std.os.Fd, of_peer: bool) -> std.sys.SocketAddr needs { std.os.Libc } fails { std.os.Errno } {
     if std.os.target() is .Windows {
-        return std.sys.win_net_peer_addr(fd.raw)?
+        return std.sys.win_net_socket_name(fd.raw, of_peer)?
     }
     let raw: i32 = fd.raw
     loop {
-        let got: std.os.Attempt<u32> = {
-            let sin: std.os.SockAddrIn = std.os.SockAddrIn { len: 0u8, family: 0u8, port: 0u16, addr: 0u32, zero: [0u8; 120] }
-            let len: std.os.SockLen = std.os.SockLen { len: SOCKADDR_STORAGE_LEN }
-            try {
-                std.os.Libc.getpeername(raw, mut sin, mut len)?
-                match std.os.sockaddr_decode(sin, len.len)? {
-                    .V4 { ip, .. } => std.os.Attempt.Done { value: ip.bits() },
-                    .V6 { .. } => std.os.Attempt.Err { code: std.os.EAFNOSUPPORT },
-                }
-            } catch {
-                std.os.Errno { code } => std.os.interrupted<u32>(code)
+        let name: std.os.SockAddrIn = std.os.sockaddr_in(0, 0)
+        let len: std.os.SockLen = std.os.SockLen { len: SOCKADDR_STORAGE_LEN }
+        let got: std.os.Attempt<()> = try {
+            if of_peer {
+                std.os.Libc.getpeername(raw, mut name, mut len)?
+            } else {
+                std.os.Libc.getsockname(raw, mut name, mut len)?
             }
+            std.os.Attempt.Done { value: () }
+        } catch {
+            std.os.Errno { code } => std.os.interrupted(code),
         }
-        if std.os.settle(got)? is .Some(value) { break value } else { continue }
+        if std.os.settle(got)? is .Some(_) { return std.os.sockaddr_decode(name, len.len)? }
     }
 }
+
+/// The IPv4 peer address `fd` is connected to, in host byte order: `getpeername`'s `sin_addr`,
+/// which a reverse proxy puts in `X-Forwarded-For`. Fails `EAFNOSUPPORT` for a peer of any other
+/// family; [[std.os.peer_socket_addr]] answers IPv6 too, with the port.
+pub fn std.os.peer_addr(fd: std.os.Fd) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
+    match std.os.peer_socket_addr(fd)? {
+        .V4 { ip, .. } => ip.bits(),
+        .V6 { .. } => fail std.os.Errno { code: std.os.EAFNOSUPPORT },
+    }
+}
+
 /// Outcome of starting a non-blocking TCP dial ([[std.os.tcp_connect_start]]).
 ///
 /// Both variants carry an owned, non-blocking, close-on-exec stream socket (`O_NONBLOCK` /

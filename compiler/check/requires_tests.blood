@@ -320,10 +320,9 @@ test "checker contracts decode_char real clause calls a pure helper and retains 
     assert rq_traps(c.cfg) == 1
 }
 
-test "checker guards read the one predicate table: str_byte is guard-legal, a buffer slice is not" {
-    assert predicate_read("str_byte", PredicateContext.Guard)
-    assert predicate_read("buf_slice", PredicateContext.Contract) && !predicate_read("buf_slice", PredicateContext.Guard)
-    assert !predicate_read("buf_set", PredicateContext.Guard)
+test "guards, contracts and laws read one predicate table: a view of a buffer is legal, a write is not" {
+    for op in ["str_byte", "slice_sub", "buf_slice"] { assert predicate_read(op) && pat_guard_intrinsic(op) && law_pure_intrinsic(op) }
+    for op in ["buf_set", "buf_slice_mut"] { assert !predicate_read(op) && !pat_guard_intrinsic(op) && !law_pure_intrinsic(op) }
 }
 
 test "predicate_read admits pure SIMD, bit, load and lend intrinsics while rejecting simd_store and bare cast" {
@@ -338,12 +337,10 @@ test "predicate_read admits pure SIMD, bit, load and lend intrinsics while rejec
         "simd_sat_usmadd",
     ]
     for op in pure_ops {
-        assert predicate_read(op, PredicateContext.Contract)
-        assert predicate_read(op, PredicateContext.Guard)
+        assert predicate_read(op)
     }
     for bad in ["simd_store", "cast", "buf_push", "buf_set"] {
-        assert !predicate_read(bad, PredicateContext.Contract)
-        assert !predicate_read(bad, PredicateContext.Guard)
+        assert !predicate_read(bad)
     }
 }
 

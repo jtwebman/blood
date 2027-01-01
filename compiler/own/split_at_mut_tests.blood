@@ -1038,9 +1038,9 @@ test "slice_split_at_mut tracks moved-aggregate slice entry loans and foreign no
     let bad_cut_sub_pkg_ro = split_closure_verdict("${sub_p}${wp255}pub fn clobber(mut s: SubP) -> u64 { s.y[0] }\npub fn probe(move w: WrapP, mut xs: [Outer]) -> u64 { let t = xs; w.sub.x = xs; w.sub.y = std.buf.slice<u64>(t[0].items.items, 0, 1); clobber(mut w.sub) }", ".probe", [".clobber"])?
     if bad_cut_sub_pkg_ro != "live_view" { errs.push("bad_cut_sub_pkg_ro=${bad_cut_sub_pkg_ro}") }
     let bad_rec_arr_pop = sp("struct Node { xs: [u64], kids: std.Vec<Node> }\nfn probe(move p: [Node; 1]) { let n = std.buf_pop<Node>(mut p[0].kids.items); let a = n.xs; let b = n.xs; take_mv(mut a, b) }", ".probe")?
-    if bad_rec_arr_pop != "cannot_mutate_immutable_borrow" { errs.push("bad_rec_arr_pop=${bad_rec_arr_pop}") }
+    if bad_rec_arr_pop != "aliased_call_arguments" { errs.push("bad_rec_arr_pop=${bad_rec_arr_pop}") }
     let bad_rec_node_d2 = sp("struct Node { xs: [u64], kids: std.Vec<Node> }\nfn probe(move p: Node) { let n = std.buf_pop<Node>(mut p.kids.items[0].kids.items); let a = n.xs; let b = n.xs; take_mv(mut a, b) }", ".probe")?
-    if bad_rec_node_d2 != "cannot_mutate_immutable_borrow" { errs.push("bad_rec_node_d2=${bad_rec_node_d2}") }
+    if bad_rec_node_d2 != "aliased_call_arguments" { errs.push("bad_rec_node_d2=${bad_rec_node_d2}") }
     let bad_rec_arr_push_pop = sp("struct Node { xs: [u64], kids: std.Vec<Node> }\nfn probe(move p: [Node; 1], move extra: Node) { std.buf_push<Node>(mut p[0].kids.items, move extra); let n = std.buf_pop<Node>(mut p[0].kids.items); let a = n.xs; let b = n.xs; take_mv(mut a, b) }", ".probe")?
     if bad_rec_arr_push_pop != "aliased_call_arguments" { errs.push("bad_rec_arr_push_pop=${bad_rec_arr_push_pop}") }
     let ok_rec_arr_ro = sp("struct Node { xs: [u64], kids: std.Vec<Node> }\nfn probe(move p: [Node; 1]) -> u64 { let n = std.buf_pop<Node>(mut p[0].kids.items); n.xs[0] }", ".probe")?
@@ -1211,18 +1211,11 @@ test "cut_slots marks truncated storage prefixes without marking uncut or generi
     for _ in 0..65 { pf.push(".f") }
     let pb_d = compile_probe_closed("${STRICT_STD}${P0_STD}namespace p\n${d65}fn probe(move p: D0) -> u64 { ${pf}.xs[0] }", ".probe")?
     let d_d = build_body_domains_with(pb_d.cfg, pb_d.env, pb_d.callees)?
-    let r_d = flow_root(d_d, .Local(blood.Ordinal.of(0))) ?? fail NotFound {}
-    let cur_d = r_d
-    let f3 = r_d
-    for step in 0..64 {
-        cur_d = flow_child(d_d, cur_d, .Field(0)) ?? fail NotFound {}
-        if step == 2 { f3 = cur_d }
-    }
-    assert d_d.cut_slots.contains(cur_d) && !d_d.cut_slots.contains(r_d) && !d_d.cut_slots.contains(f3)
-    assert d_d.unslotted_cut_roots.len() == 0
-    for cs in d_d.cut_slots {
-        assert d_d.path_view_slot[blood.Ordinal.index(cs)] is .Some && !d_d.uncut_cl_own_slots.contains(cs)
-    }
+    // As deep as this, every slot is still told apart. Past `MAX_TYPE_DEPTH` the body is refused.
+    let cur_d = flow_root(d_d, .Local(blood.Ordinal.of(0))) ?? fail NotFound {}
+    for _ in 0..66 { cur_d = flow_child(d_d, cur_d, .Field(0)) ?? fail NotFound {} }
+    assert d_d.path_view_slot[blood.Ordinal.index(cur_d)] is .Some
+    assert d_d.cut_slots.len() == 0 && d_d.unslotted_cut_roots.len() == 0
     let rec_c = "struct Node { xs: [u64], kids: std.Vec<Node> }\n"
     let pb_rec = compile_probe_closed("${STRICT_STD}${P0_STD}namespace p\n${rec_c}fn probe(move p: [Node; 1]) {}", ".probe")?
     let d_rec = build_body_domains_with(pb_rec.cfg, pb_rec.env, pb_rec.callees)?

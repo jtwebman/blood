@@ -203,7 +203,7 @@ priv fn cx_intern(mode: TypeMode, move node: compiler.BirTypeNode, mut cx: TypeC
     }
 }
 
-priv const MAX_TYPE_DEPTH: u32 = 64
+priv const MAX_TYPE_DEPTH: u32 = blood.own.MAX_TYPE_DEPTH
 
 /// Resolved concrete `TyNode.Named` target in a signature pool (shared by `TypeMode.Compact`
 /// and [[nominal_closure_stamp]]; `module_type` reaches it through [[cx_sig_type]]).

@@ -486,6 +486,11 @@ priv fn srv_flight_record(mut flight: ServerFlight, rx: [u8]) -> SrvFlightTook {
                 if kind is RecordKind.ChangeCipherSpec {
                     hs_drop_ccs(rx[RECORD_HEADER_LEN..total], flight.inbox.len(), mut flight.idle)?
                     SrvFlightTook.More { len: total }
+                } else if kind is RecordKind.Alert && flight.read.seq() == 0 {
+                    // A client that hasn't changed to its handshake keys yet says in the clear what it
+                    // doesn't like about the server's flight (RFC 8446 §A.1). OpenSSL always does.
+                    let code: u8 = hs_alert_code(rx[RECORD_HEADER_LEN..total])?
+                    SrvFlightTook.Stop { error: Error.Alert { code, at: Phase.Finished } }
                 } else {
                     srv_flight_app_record(mut flight, rx[0..total], len)?
                 }

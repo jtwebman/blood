@@ -178,8 +178,8 @@ priv fn flow_refill(g: blood.cfg.Cfg, d: BodyDomains, m: ModeResult, mut cur: St
     cur.vacancies = keep
     closed && definite
 }
-/// A copy of `path` (an explicit `.copy()`, or a callee that keeps a formal) carries the
-/// `CopiedStrParam` taint of every parameter `path` borrows from, so the parameter counts as kept.
+/// A copy of `path` that may keep it (of a generic or reference-holding value, an implicit one, or
+/// by a callee that keeps a formal) carries the `CopiedStrParam` taint of every parameter `path` borrows from, so the parameter counts as kept.
 priv fn flow_copy_taint(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable, mut cur: StateCursor, path: OwnPathId, into: OwnPathId) {
     if !flow_holds_text(g, d, into) { return }
     flow_copy_taint_into(g, d, loans, mut cur, path, into)
@@ -193,15 +193,28 @@ priv fn flow_holds_text(g: blood.cfg.Cfg, d: BodyDomains, into: OwnPathId) -> bo
     }
 }
 priv fn flow_copy_taint_into(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable, mut cur: StateCursor, path: OwnPathId, into: OwnPathId) {
-    let bits = flow_copy_taint_bits(g, d, loans, mut cur, path)
+    let bits = flow_copy_taint_bits(g, d, loans, mut cur, path, .All)
     flow_path_add_tree(d, mut cur.origins, into, bits)
 }
-/// The `CopiedStrParam` loans of every parameter `path` borrows from.
-priv fn flow_copy_taint_bits(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable, mut cur: StateCursor, path: OwnPathId) -> Vec<u64> {
+/// Whose text a call may take from an argument.
+@derive(Copy, Eq)
+priv enum TextTaken {
+    All
+    /// Only what a callee can move out of it without copying it (`flow_keep_movable`), and not what
+    /// a caller of this body has stored in its own `mut` argument: every caller takes such text for
+    /// one that may leave, without being told.
+    StoredHere
+}
+/// The `CopiedStrParam` loans of every parameter whose text `taken` lets out of `path`.
+priv fn flow_copy_taint_bits(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable, mut cur: StateCursor, path: OwnPathId, taken: TextTaken) -> Vec<u64> {
     if loans.copy_loans.len() == 0 { return Vec.filled(cur.origins.word_stride.to_u64(), 0u64) }
     let source = flow_path_words(d, cur.origins, path, true)
     let inherited = flow_inherited_words(d, cur.origins, path)
     live_or(mut source, 0, inherited, 0, source.len())
+    if taken == .StoredHere {
+        flow_keep_movable(loans, mut source)
+        flow_drop_own_mut(g, loans, mut source)
+    }
     if !source.any(|x| x != 0) { return source }
     if cur.discover {
         let n = loans.metas.len()
@@ -231,6 +244,23 @@ priv fn flow_copy_taint_bits(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable,
         if own_bit(params, 0, param.to_u64()) { own_set(mut out, 0, li) }
     }
     out
+}
+/// Drops the loans behind which a callee can only look. Text leaves a value that the callee may
+/// change when it's stored there (its `CopiedStrParam` taint) or behind a writable handle
+/// (`std.mem.take(mut h.items[0])`), and never through a `view`, short of a copy.
+priv fn flow_keep_movable(loans: LoanTable, mut words: Vec<u64>) {
+    for li in own_bits(words, loans.metas.len()) {
+        let meta = loans.metas[li]
+        if !(meta.source is LoanSource.CopiedStrParam || meta.kind is blood.LoanKind.Mut) { own_clear(mut words, 0, li) }
+    }
+}
+/// Drops the loans that a `mut` parameter of this body itself is. A closure's captures are formals
+/// too, but nobody who calls it knows them, so it has to say that it moves their text out.
+priv fn flow_drop_own_mut(g: blood.cfg.Cfg, loans: LoanTable, mut words: Vec<u64>) {
+    if g.header.self_formals is .Some { return () }
+    for li in own_bits(words, loans.metas.len()) {
+        if loans.metas[li].source is LoanSource.External { origin: blood.OriginSource.Storage { input, .. } } && input < g.header.param_count && g.locals.rows[input.to_u64()].binder is blood.Binder.Mut { own_clear(mut words, 0, li) }
+    }
 }
 /// Whether call `id` may run a body this one cannot see keep what it is handed: the callee is a
 /// callable formal (`callback_ceiling`), or an argument is a callable the callee may call. A
@@ -370,7 +400,7 @@ priv fn flow_call(g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult, loans: Loa
         }
         // A failure edge's error is one of the callee's raise exits: it holds what those exits
         // hold, borrowed or copied, as the result holds the success exit's (fail-exit borrow propagation:
-        // `leaf(s)?` re-raising `MyErr { msg: s.copy() }` keeps `s`). Which exit a catch takes is
+        // `leaf(s, f)?` re-raising `MyErr { msg: f(s) }` keeps `s`). Which exit a catch takes is
         // the callee's numbering, so each error takes them all.
         let errors = flow_call_errors(g, d, mode, id)
         for eroot in errors {
@@ -404,21 +434,29 @@ priv fn flow_call(g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult, loans: Loa
         // with `f` stashing `s.clone()` in a captured `Mutex`, audit #49).
         let opaque = flow_call_reaches_callable(g, id, args)
         for ai in 0..args.len() {
-            if sig.transient.contains(ai.to_u32()) { continue }
-            let Option.Some(path) = flow_arg_path(g, d, args[ai]) else { continue }
-            let landed = false
-            if result is Option.Some(root) && flow_holds_text(g, d, root) { flow_copy_taint(g, d, loans, mut cur, path, root); landed = true }
-            for eroot in errors { if flow_holds_text(g, d, eroot) { flow_copy_taint(g, d, loans, mut cur, path, eroot); landed = true } }
+            if sig.transient.contains(ai.to_u32()) || loans.quiet_args.contains((oi.to_u32(), ai.to_u32())) { continue }
+            // Of a `mut` argument it copies nothing, only what's stored in it may leave.
+            let is_mut = check_arg_binder(g, oracle, id, ai, args.len()) == blood.Binder.Mut
+            let movable_only = is_mut && sig.lent_only.contains(ai.to_u32())
+            let Option.Some(path) = flow_arg_path(g, d, args[ai]) else {
+                if is_mut && cur.collect_behind { cur.handed_text.push(blood.cfg.ArgAt { op: id, arg: ai.to_u32() }) }
+                continue
+            }
+            let landings: Vec<OwnPathId> = []
+            if result is Option.Some(root) && flow_holds_text(g, d, root) { landings.push(root) }
+            for eroot in errors { if flow_holds_text(g, d, eroot) { landings.push(eroot) } }
             for aj in 0..args.len() {
                 if aj == ai || check_arg_binder(g, oracle, id, aj, args.len()) != blood.Binder.Mut { continue }
                 let own = d.type_own[blood.Ordinal.index(sg_arg_ty(g, args[aj]))]
                 if !(own.has_str || own.has_param) { continue }
-                if flow_arg_path(g, d, args[aj]) is Option.Some(into) { flow_copy_taint_into(g, d, loans, mut cur, path, into); landed = true }
+                if flow_arg_path(g, d, args[aj]) is Option.Some(into) { landings.push(into) }
             }
-            if !landed && (!sig.deterministic || opaque) {
-                let bits = flow_copy_taint_bits(g, d, loans, mut cur, path)
-                flow_lose(mut cur.origins, bits)
-            }
+            let is_lost = landings.is_empty() && (!sig.deterministic || opaque)
+            if landings.is_empty() && !is_lost { continue }
+            let bits = flow_copy_taint_bits(g, d, loans, mut cur, path, if movable_only { .StoredHere } else { .All })
+            if is_mut && cur.collect_behind && (opaque || bits.any(|x| x != 0)) { cur.handed_text.push(blood.cfg.ArgAt { op: id, arg: ai.to_u32() }) }
+            for into in landings { flow_path_add_tree(d, mut cur.origins, into, bits) }
+            if is_lost { flow_lose(mut cur.origins, bits) }
         }
         // Stage all deposits against the unmodified pre-escape origin graph for every multi-row or
         // single-row multi-source escape call (and any single truncated row) because a callee's
@@ -1089,9 +1127,14 @@ priv fn flow_step_read(ctx: FlowStepCtx, mut cur: StateCursor, oi: u64, dst: blo
         }
     }
     if copies {
-        if !(made.holds_ref || made.has_param) { flow_path_clear(ctx.d, mut cur.origins, into) }
-        else if !made.holds_ref { flow_copy_held(ctx.g, ctx.d, ctx.loans, mut cur.origins, into) }
-        flow_copy_taint(ctx.g, ctx.d, ctx.loans, mut cur, path, into)
+        // A clone of plain text copies its bytes, also those a slice lent (`STR_CAP_BORROWED`), so
+        // nothing of the parameter it was made from is kept.
+        if !(made.holds_ref || made.has_param) {
+            flow_path_clear(ctx.d, mut cur.origins, into)
+        } else {
+            if !made.holds_ref { flow_copy_held(ctx.g, ctx.d, ctx.loans, mut cur.origins, into) }
+            flow_copy_taint(ctx.g, ctx.d, ctx.loans, mut cur, path, into)
+        }
     } else if rel == blood.Release.Copy {
         flow_copy_taint(ctx.g, ctx.d, ctx.loans, mut cur, path, into)
     }

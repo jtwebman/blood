@@ -458,10 +458,10 @@ priv fn nominal_order(
     let d = def.to_u64()
     if d >= edges.len() || d >= on_stack.len() || d >= height.len() { fail link_stop(.NominalBounds) }
     if on_stack[d] { fail link_stop(.NominalCycle) }
-    if depth >= 64 { fail link_stop(.NominalDepth) }
+    if depth >= MAX_TYPE_DEPTH.to_u64() { fail link_stop(.NominalDepth) }
     let cached = height[d]
     if cached != std.u64.MAX {
-        if depth + cached >= 64 { fail link_stop(.NominalDepth) }
+        if depth + cached >= MAX_TYPE_DEPTH.to_u64() { fail link_stop(.NominalDepth) }
         return cached
     }
     on_stack[d] = true

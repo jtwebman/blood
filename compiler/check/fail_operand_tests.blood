@@ -347,7 +347,8 @@ fn ok_clone(o: view std.Option<str>) -> str { (o ?? "").clone() }
     }
     let const_src = "${blood.own.STRICT_STD}\nnamespace app;\nconst C: std.Option<str> = std.Option.Some { value: \"hi\" }\nfn c_len() -> u64 { let v: view std.Option<str> = C; (v ?? \"\").len }\nfn c_esc() -> str { let v: view std.Option<str> = C; v ?? \"\" }\n"
     assert blood.own.compile_probe_closed(const_src, ".c_len")?.verdict == "accepted"
-    assert blood.own.compile_probe_closed(const_src, ".c_esc")?.verdict == "view_escapes"
+    // What a constant holds is never freed, so its text may be given back.
+    assert blood.own.compile_probe_closed(const_src, ".c_esc")?.verdict == "accepted"
 
     // `Option<Lin>` through a view matches borrowed `Option<Lin>` and cannot move or drop `Lin`.
     let lin_gen = "${blood.own.STRICT_STD}\nnamespace app;\nlinear struct Lin { id: u64 }\nfn p_view(o: view std.Option<Lin>, move d: Lin) -> Lin { o ?? move d }\nfn p_plain(o: std.Option<Lin>, move d: Lin) -> Lin { o ?? move d }\nfn p_read(o: view std.Option<Lin>, d: Lin) -> u64 { let x = o ?? d; x.id }\nfn p_read_plain(o: std.Option<Lin>, d: Lin) -> u64 { let x = o ?? d; x.id }\n"

@@ -242,6 +242,7 @@ priv struct ViewSlotTable {
     priv cut_slots: Vec<OwnPathId>
     priv unslotted_cut_roots: Vec<OwnPathId>
     priv sf_cut_types: Vec<bool>
+    priv repeats: Vec<(OwnPathId, RepeatStart)>
 }
 
 /// Per-place linear/cell ancestor crossings (Probe D / Pain #136) and whether any use takes an indexed element.
@@ -489,6 +490,27 @@ priv fn push_view_slot(op: OwnPathId, is_cross: bool, mut slots: ViewSlotTable) 
     }
 }
 
+/// `RepeatFolds.to` for the paths `tree` holds.
+priv fn repeat_starts(tree: OwnPathTree, slots: ViewSlotTable) -> Vec<Option<RepeatStart>> {
+    if slots.repeats.len() == 0 { return [] }
+    let to: Vec<Option<RepeatStart>> = Vec.filled(tree.paths.len(), .None)
+    for r in slots.repeats { to[blood.Ordinal.index(r.0)] = .Some(r.1) }
+    to
+}
+
+/// Where the walk of `root`'s type stopped at a repeat, and where the paths past it go on. One
+/// under a handle's own slot is left out: that slot holds what lies behind it. A type without
+/// a slot holds no view at any depth.
+priv fn add_repeats(root: OwnPathId, slotted: Vec<Vec<blood.PathStep>>, cuts: Vec<ViewCut>, mut tree: OwnPathTree, mut slots: ViewSlotTable) {
+    if slotted.len() == 0 { return }
+    for cut in cuts {
+        if slotted.any(|s| s.len() > 0 && s.len() <= cut.steps.len() && s == cut.steps[0..s.len()]) { continue }
+        let at = own_path_extend(mut tree, root, cut.steps)
+        let start = own_path_extend(mut tree, root, cut.steps[0..(cut.repeats ?? 0).to_u64()])
+        slots.repeats.push((at, RepeatStart { at: start, known: cut.repeats is .Some }))
+    }
+}
+
 /// Phase 4: compute pruned per-type view paths for referenced local/temp types (reusing the
 /// single-walk cut flag and a dedicated `OriginMemo` for closure-cut replay) and register local,
 /// temp, and extra slots.
@@ -510,6 +532,7 @@ priv fn register_view_slots(ctx: DomainCtx, flags: EnvOriginFlags, locals: Local
     let ty_uncut_cl: Vec<Vec<Vec<blood.PathStep>>> = []
     let ty_cut_slots: Vec<Vec<Vec<blood.PathStep>>> = []
     let sf_cut_types: Vec<bool> = []
+    let ty_cuts: Vec<Vec<ViewCut>> = []
     let probe_cl: Vec<u64> = []
     let first_skip = nt
     for ti in 0..nt {
@@ -530,7 +553,11 @@ priv fn register_view_slots(ctx: DomainCtx, flags: EnvOriginFlags, locals: Local
                 if ty_cut_slots.len() == 0 { ty_cut_slots = Vec.filled(nt, Vec.new<Vec<blood.PathStep>>()) }
                 ty_cut_slots[ti] = vp.cut_slots
             }
-            if vp.root_cut { ty_root_cut[ti] = true }
+            if vp.root_cut {
+                ty_root_cut[ti] = true
+                while ty_cuts.len() < nt { ty_cuts.push([]) }
+                ty_cuts[ti] = vp.cuts
+            }
             if flags.has_sf && vp.cut {
                 if sf_cut_types.len() == 0 { sf_cut_types = Vec.filled(nt, false) }
                 sf_cut_types[ti] = true
@@ -587,6 +614,7 @@ priv fn register_view_slots(ctx: DomainCtx, flags: EnvOriginFlags, locals: Local
         cut_slots: [],
         unslotted_cut_roots: [],
         sf_cut_types,
+        repeats: [],
     }
     for li in 0..ctx.g.locals.rows.len() {
         let ti = blood.Ordinal.index(ctx.g.locals.rows[li].ty)
@@ -600,7 +628,10 @@ priv fn register_view_slots(ctx: DomainCtx, flags: EnvOriginFlags, locals: Local
             if ti < ty_cut_slots.len() {
                 for vp in ty_cut_slots[ti] { slots.cut_slots.push(own_path_extend(mut tree, rpath, vp)) }
             }
-            if ty_root_cut[ti] && !ty_cut[ti] { slots.unslotted_cut_roots.push(rpath) }
+            if ty_root_cut[ti] && !ty_cut[ti] {
+                slots.unslotted_cut_roots.push(rpath)
+                add_repeats(rpath, ty_vpaths[ti], ty_cuts[ti], mut tree, mut slots)
+            }
         }
     }
     for ti_idx in 0..ctx.g.temps.rows.len() {
@@ -616,15 +647,20 @@ priv fn register_view_slots(ctx: DomainCtx, flags: EnvOriginFlags, locals: Local
             if ti < ty_cut_slots.len() {
                 for vp in ty_cut_slots[ti] { slots.cut_slots.push(own_path_extend(mut tree, rpath, vp)) }
             }
-            if ty_root_cut[ti] && !ty_cut[ti] { slots.unslotted_cut_roots.push(rpath) }
+            if ty_root_cut[ti] && !ty_cut[ti] {
+                slots.unslotted_cut_roots.push(rpath)
+                add_repeats(rpath, ty_vpaths[ti], ty_cuts[ti], mut tree, mut slots)
+            }
         }
     }
     compiler.grow_to(mut slots.path_view_slot, tree.paths.len(), Option<ViewSlotId>.None)
     slots.type_slot_count = slots.view_slots.len()
+    let to = repeat_starts(tree, slots)
     let folded_extra: Set<u32> = Set.new()
     for op in extra_view_paths {
         let oi = blood.Ordinal.index(op)
         if slots.path_view_slot[oi] is Option.None
+            && !crosses_repeat(tree, to, op)
             && !skip_folded_extra(tree, slots.path_view_slot, slots.type_slot_count, slots.catch_all_roots, slots.cut_slots, mut folded_extra, op) {
             inherit_cut_slot(tree, slots.path_view_slot, slots.catch_all_roots, slots.unslotted_cut_roots, mut slots.cut_slots, op)
             let is_cross = match tree.paths[oi].root {
@@ -846,8 +882,24 @@ priv fn build_body_domains_with_memo(g: blood.cfg.Cfg, env: blood.Sigs, callee_s
     build_body_domains_in(g, env, callee_sigs, grants, move type_own, mut m)?
 }
 
+/// Refuses a body with a type past `MAX_TYPE_DEPTH`: its `TypeOwn` holds the refusing answer to
+/// every question, `linear` too, which the rules would report as the program's own mistake.
+priv fn refuse_too_deep(g: blood.cfg.Cfg, type_own: Vec<TypeOwn>) fails { blood.Unsupported } {
+    let ti = for i in 0..type_own.len() {
+        if type_own[i].kind_refused is .Some(blood.Feature.Budget) { break i }
+    } else { return }
+    let (_, _, op_def_temp) = own_build_op_touches(g)
+    let at: blood.cfg.Point = for oi in 0..op_def_temp.len() {
+        if op_def_temp[oi] != std.u32.MAX && blood.Ordinal.index(g.temp_ty(blood.Ordinal.of(op_def_temp[oi].to_u64()))) == ti {
+            break .AfterOp { op: blood.Ordinal.of(oi) }
+        }
+    } else { .BlockEntry { block: g.entry } }
+    fail blood.Unsupported { site: own_point_site(g, at), feature: .Link { stop: .NominalDepth } }
+}
+
 priv fn build_body_domains_in(g: blood.cfg.Cfg, env: blood.Sigs, callee_sigs: Vec<Option<blood.FactsSig>>, grants: TypeGrants, move type_own: Vec<TypeOwn>, mut m: TypeMemo) -> BodyDomains fails { blood.Unsupported } {
     let nt = g.types.nodes.len()
+    refuse_too_deep(g, type_own)?
     let ctx = DomainCtx { g, env, grants, type_own }
     let tree = seed_domain_path_tree(ctx, mut m)
     let locals = collect_local_domains(ctx, mut m, mut tree)?
@@ -865,7 +917,8 @@ priv fn build_body_domains_in(g: blood.cfg.Cfg, env: blood.Sigs, callee_sigs: Ve
         for own in type_own_range(grants, locals.body_types, env, mut m, nt) { type_own.push(own) }
     }
     let buf_holders = collect_buf_holders(g, op_def_temp, type_own)
-    BodyDomains {
+    let repeats = RepeatFolds { to: repeat_starts(tree, slots), same: [], home: [], folds: [] }
+    let d = BodyDomains {
         types: locals.body_types,
         path_handle: origins.path_handle,
         path_heap: origins.path_heap,
@@ -909,7 +962,10 @@ priv fn build_body_domains_in(g: blood.cfg.Cfg, env: blood.Sigs, callee_sigs: Ve
         op_def_temp,
         local_leaf_off,
         local_leaf_ids,
+        repeats,
     }
+    fold_repeats(mut d)
+    d
 }
 priv fn own_temp_reads(g: blood.cfg.Cfg) -> Vec<Option<blood.cfg.UseId>> {
     let out = Vec.filled(g.temps.rows.len(), Option<blood.cfg.UseId>.None)

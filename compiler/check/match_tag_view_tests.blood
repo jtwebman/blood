@@ -76,10 +76,11 @@ test "split tuple match borrows inline-cell and generic enum tag leaves" {
     assert count_view_pattern_roots(plain.cfg) == 0
 }
 
-test "split tuple match rejects use-after-move, payload copy, and later-leaf mutation on inline-cell enums" {
+test "split tuple match rejects use-after-move, payload move, and later-leaf mutation on inline-cell enums" {
     let payload = tag_view_probe("pub fn probe(st: State, flag: bool) -> u64 { match (st, flag) { (.Locked { lock }, true) => peek(lock, 1u64), _ => 0u64 } }")?
-    assert payload.verdict == "not_copyable"
-    assert count_view_pattern_roots(payload.cfg) == 0
+    assert payload.verdict == "accepted"
+    let taken = tag_view_probe("pub fn eat(move l: Lock) -> u64 { 0u64 }\npub fn probe(st: State, flag: bool) -> u64 { match (st, flag) { (.Locked { lock }, true) => eat(move lock), _ => 0u64 } }")?
+    assert taken.verdict == "not_copyable"
 
     let moved = tag_view_probe("pub fn probe(move st: State, flag: bool) -> u64 { let other = move st; match (st, flag) { (.Empty, true) => 1u64, _ => 0u64 } }")?
     assert moved.verdict == "use_after_move"

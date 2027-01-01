@@ -588,20 +588,21 @@ test "a deeply nested tuple walk still finds its nominal" {
     assert out == [0u32]
 }
 
-/// Ordering is capped: a decoded module whose structs chain 300 deep refuses by rule instead of
-/// recursing until the stack ends. Nominal nesting in real source is under 30.
+/// Ordering is capped: a decoded module whose structs chain past the limit refuses by rule instead
+/// of recursing until the stack ends.
 test "nominal ordering refuses a chain past its depth" {
     let m = compiler.empty_module()
     let types: Vec<compiler.BirTypeNode> = []
     let structs: Vec<compiler.BirStructDef> = []
-    for i in 0..300 {
+    let links = MAX_TYPE_DEPTH.to_u64() + 10
+    for i in 0..links {
         types.push(compiler.BirTypeNode.Struct { def: i.to_u32() })
-        let fields: Vec<compiler.BirField> = if i + 1 == 300 { [] } else { [compiler.BirField { name: "next", ty: (i + 1).to_u32() }] }
+        let fields: Vec<compiler.BirField> = if i + 1 == links { [] } else { [compiler.BirField { name: "next", ty: (i + 1).to_u32() }] }
         structs.push(compiler.BirStructDef { def: i.to_u32(), fields, field_ranges: [] })
     }
     m.types = types
     m.structs = structs
-    assert try { complete_nominal_layouts(mut m, 300)?; false } catch {
+    assert try { complete_nominal_layouts(mut m, links)?; false } catch {
         blood.Unsupported { feature, site, .. } => feature is .Link(.NominalDepth) && site is .Whole
     }
 }
@@ -1772,7 +1773,7 @@ test "nominal_closure_mut materializes CallbackResult layouts for forwarding clo
     assert try { let _ = nominal_closure_mut([o_root], [], mut oe1, mut or1, .Reject)?; false } catch { gap => link_stop_is(gap, .UnknownDef) }
     assert try { let _ = nominal_closure_stamp([o_root], [], mut oe2, mut or2, .Reject)?; false } catch { gap => link_stop_is(gap, .UnknownDef) }
 
-    // 7. 64-deep non-cyclic enum chain behind a forwarding closure hits `NominalDepth` in both
+    // 7. A non-cyclic enum chain as deep as the limit behind a forwarding closure hits `NominalDepth` in both
     //    `nominal_closure_mut` and `nominal_closure_stamp` (CallbackResult adds 1 inline enum hop).
     let deep_root = parity_struct_env(
         [
@@ -1781,14 +1782,14 @@ test "nominal_closure_mut materializes CallbackResult layouts for forwarding clo
         ],
         1, .Default, .Affine, false, [], [.Some(2)], [],
     )
-    for i in 0u64..64u64 {
-        let es = if i < 63u64 {
-            test_enum_sig(800 + i, 0, [blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] }], [("Wrap", [("v", 0)])])
+    for i in 0u64..NOM_DEPTH {
+        let es = if i + 1 < NOM_DEPTH {
+            test_enum_sig(20_000 + i, 0, [blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] }], [("Wrap", [("v", 0)])])
         } else {
-            test_enum_sig(800 + i, 0, [], [("End", [])])
+            test_enum_sig(20_000 + i, 0, [], [("End", [])])
         }
-        let row_edges: Vec<Option<u32>> = if i < 63u64 { [.Some((3 + i).to_u32())] } else { [] }
-        blood.Sigs.push_instance(mut deep_root, blood.Hash { a: 900 + i, b: 0, c: 0, d: 0 }, es, row_edges)
+        let row_edges: Vec<Option<u32>> = if i + 1 < NOM_DEPTH { [.Some((3 + i).to_u32())] } else { [] }
+        blood.Sigs.push_instance(mut deep_root, blood.Hash { a: 30_000 + i, b: 0, c: 0, d: 0 }, es, row_edges)
     }
     assert_nominal_stamp_stop(deep_root, 1, .Reject, .NominalDepth)
 }
@@ -2078,32 +2079,33 @@ test "nominal closure handles repeated instantiations of one template and refuse
     assert_closure_and_stamp_stop(cyc_env, [], [cyc_k], .NominalCycle)
 }
 
-test "nominal_field_keys enforces exact depth 256 limit on shared DAGs and cycles" {
+test "nominal_field_keys enforces the exact depth limit on shared DAGs and cycles" {
     let dag_nodes: Vec<blood.TyNode> = [blood.TyNode.Int { signed: false, bits: 8 }]
-    for i in 1u64..257u64 {
+    let top = NOM_DEPTH
+    for i in 1..top + 1 {
         let prev: blood.TyId = blood.Ordinal.of(i - 1)
         dag_nodes.push(blood.TyNode.Tuple { items: [prev, prev] })
     }
-    dag_nodes.push(blood.TyNode.Buf { elem: blood.Ordinal.of(256) })                          // 257: height 257
-    dag_nodes.push(blood.TyNode.Tuple { items: [blood.Ordinal.of(250), blood.Ordinal.of(255)] }) // 258: height 256
-    dag_nodes.push(blood.TyNode.Tuple { items: [blood.Ordinal.of(250), blood.Ordinal.of(256)] }) // 259: height 257
+    dag_nodes.push(blood.TyNode.Buf { elem: blood.Ordinal.of(top) })                                  // top + 1: height top + 1
+    dag_nodes.push(blood.TyNode.Tuple { items: [blood.Ordinal.of(top - 6), blood.Ordinal.of(top - 1)] }) // top + 2: height top
+    dag_nodes.push(blood.TyNode.Tuple { items: [blood.Ordinal.of(top - 6), blood.Ordinal.of(top)] })     // top + 3: height top + 1
     let dag_types = blood.Types { nodes: dag_nodes }
     let env = nominal_env(pair_sig())
     let k1: Vec<CanonInstKey> = []
 
-    nominal_field_keys(dag_types, blood.Ordinal.of(256), 1, env, mut k1, 0)?
-    nominal_field_keys(dag_types, blood.Ordinal.of(258), 1, env, mut k1, 0)?
+    nominal_field_keys(dag_types, blood.Ordinal.of(top), 1, env, mut k1, 0)?
+    nominal_field_keys(dag_types, blood.Ordinal.of(top + 2), 1, env, mut k1, 0)?
     assert k1.len() == 0
-    assert try { nominal_field_keys(dag_types, blood.Ordinal.of(256), 1, env, mut k1, 1)?; false } catch { gap => link_stop_is(gap, .GenericInConcrete) }
-    assert try { nominal_field_keys(dag_types, blood.Ordinal.of(257), 1, env, mut k1, 0)?; false } catch { gap => link_stop_is(gap, .GenericInConcrete) }
-    assert try { nominal_field_keys(dag_types, blood.Ordinal.of(259), 1, env, mut k1, 0)?; false } catch { gap => link_stop_is(gap, .GenericInConcrete) }
+    assert try { nominal_field_keys(dag_types, blood.Ordinal.of(top), 1, env, mut k1, 1)?; false } catch { gap => link_stop_is(gap, .GenericInConcrete) }
+    assert try { nominal_field_keys(dag_types, blood.Ordinal.of(top + 1), 1, env, mut k1, 0)?; false } catch { gap => link_stop_is(gap, .GenericInConcrete) }
+    assert try { nominal_field_keys(dag_types, blood.Ordinal.of(top + 3), 1, env, mut k1, 0)?; false } catch { gap => link_stop_is(gap, .GenericInConcrete) }
 
-    // Visiting node 250 at depth 0 first must still let node 257 fail Pass 1 with GenericInConcrete
-    // (depth 7 + height 250 = 257), whereas node 256 clears Pass 1 and hits Pass 2's BadIndex (64).
-    let ok_pass1_sig = test_struct_sig(770, 0, dag_types.nodes, [("shallow", 250), ("exact", 256)])
+    // Visiting node top - 6 at depth 0 first must still let node top + 1 fail Pass 1 with
+    // GenericInConcrete, whereas node top clears Pass 1 and hits Pass 2's BadIndex.
+    let ok_pass1_sig = test_struct_sig(770, 0, dag_types.nodes, [("shallow", top - 6), ("exact", top)])
     assert_nominal_stamp_stop(nominal_env(ok_pass1_sig), 1, .Reject, .BadIndex)
 
-    let bad_pass1_sig = test_struct_sig(771, 0, dag_types.nodes, [("shallow", 250), ("deep", 257)])
+    let bad_pass1_sig = test_struct_sig(771, 0, dag_types.nodes, [("shallow", top - 6), ("deep", top + 1)])
     assert_nominal_stamp_stop(nominal_env(bad_pass1_sig), 1, .Reject, .GenericInConcrete)
 
     let cyc_types = blood.Types { nodes: [blood.TyNode.Buf { elem: blood.Ordinal.of(0) }] }
@@ -2651,8 +2653,7 @@ test "first-step, mutual size-overflow, and steep depth-step cyclic generics fai
     env_ab.slot = [1, 2]
     assert_plan_and_link_stop(env_ab, [u8_tree.clone()], .NominalDepth)?
 
-    // 3. Steep depth step (+33 length-one arrays per step): reaches CLOSE_TYPE_MAX_DEPTH (256)
-    // and MAX_TYPE_DEPTH (64), mapping cleanly to NominalDepth.
+    // 3. Steep depth step (+33 length-one arrays per step): reaches MAX_TYPE_DEPTH, mapping cleanly to NominalDepth.
     let steep = nominal_vec_sig()
     let st_nodes: Vec<blood.TyNode> = [.Param { index: 0 }]
     for _ in 0..33 {
@@ -2675,7 +2676,7 @@ test "first-step, mutual size-overflow, and steep depth-step cyclic generics fai
     assert_plan_and_link_stop(env_st, [u8_tree], .NominalDepth)?
 }
 
-test "finite 16^9 DAG shift lowers/stamps linearly, 65-node shift fails NominalDepth, and 1025 ListNode seeds pass" {
+test "finite 16^9 DAG shift lowers/stamps linearly, a shift one too deep fails NominalDepth, and 1025 ListNode seeds pass" {
     let u8_tree = blood.TyTree { types: blood.Types { nodes: [.Int { signed: false, bits: 8 }] }, root: blood.Ordinal.of(0) }
 
     // 1. Finite 10-param shift with End(J) and F(X) = 16-tuple of buf<X>: 19 distinct DAG nodes
@@ -2722,7 +2723,7 @@ test "finite 16^9 DAG shift lowers/stamps linearly, 65-node shift fails NominalD
     let (m_dag, _) = complete_nominal_with_keys(env_dag, [.Enum { def: 0 }], [inst_hash(k_dag)?], [k_dag])?
     assert m_dag.enums.len() == 10 && m_dag.structs.len() == 1
 
-    // 2. Finite 3-param shift adding 32 length-one arrays per step (stabilizes at depth 64/65):
+    // 2. Finite 3-param shift adding half the limit in length-one arrays per step (stabilizes at the limit):
     // compact lowering, stamp scanning, module layout, and planner all report NominalDepth (not BadIndex).
     let d3 = pair_sig()
     d3.generics = [blood.SigGeneric { bounds: [] } for _ in 0..3]
@@ -2730,13 +2731,13 @@ test "finite 16^9 DAG shift lowers/stamps linearly, 65-node shift fails NominalD
     let d3_u8: blood.TyId = blood.Ordinal.of(d3_nodes.len())
     d3_nodes.push(.Int { signed: false, bits: 8 })
     let cur_a: blood.TyId = blood.Ordinal.of(0)
-    for _ in 0..32 {
+    for _ in 0..NOM_DEPTH / 2 {
         let nid: blood.TyId = blood.Ordinal.of(d3_nodes.len())
         d3_nodes.push(.Array { elem: cur_a, len: 1 })
         cur_a = nid
     }
     let cur_b: blood.TyId = blood.Ordinal.of(1)
-    for _ in 0..32 {
+    for _ in 0..NOM_DEPTH / 2 {
         let nid: blood.TyId = blood.Ordinal.of(d3_nodes.len())
         d3_nodes.push(.Array { elem: cur_b, len: 1 })
         cur_b = nid
@@ -2849,30 +2850,30 @@ test "forwarding callback DAG stays linear and preserves exact MAX_TYPE_DEPTH ac
     assert cb_st1.eq(cb_st2) && !cb_st1.eq(blood.zero_hash())
 
     // 2. Exact MAX_TYPE_DEPTH through forwarding closures regardless of field order:
-    // X = [forwarding closure() -> u8; 1] has height 2 (depth 61 succeeds, depth 62 fails).
+    // X = [forwarding closure() -> u8; 1] has height 2, so it fits three levels above the limit and not two.
     let d_nodes: Vec<blood.TyNode> = [
         .Int { signed: false, bits: 8 },
         .Closure { params: [], ret: blood.Ordinal.of(0), forwards_fails: true },
         .Array { elem: blood.Ordinal.of(1), len: 1 },
     ]
     let cur: blood.TyId = blood.Ordinal.of(2)
-    for _ in 0..61 {
+    for _ in 0..NOM_DEPTH - 3 {
         let next: blood.TyId = blood.Ordinal.of(d_nodes.len())
         d_nodes.push(.Array { elem: cur, len: 1 })
         cur = next
     }
-    let at_61 = d_nodes.len() - 1
-    let at_62 = d_nodes.len()
+    let at_edge = d_nodes.len() - 1
+    let past_edge = d_nodes.len()
     d_nodes.push(.Array { elem: cur, len: 1 })
 
-    let ok_sig = test_struct_sig(861, 0, d_nodes, [("shallow", 2), ("exact", at_61)])
+    let ok_sig = test_struct_sig(861, 0, d_nodes, [("shallow", 2), ("exact", at_edge)])
     let _ = assert_nominal_stamp_ok(nominal_env(ok_sig), 1, .Reject, 0, 2)?
 
-    // Both [shallow, deep62] and [deep62, shallow] must fail consistently across compact lowering & stamp.
-    let bad_fwd = test_struct_sig(862, 0, d_nodes, [("shallow", 2), ("deep", at_62)])
+    // Both [shallow, deep] and [deep, shallow] must fail consistently across compact lowering & stamp.
+    let bad_fwd = test_struct_sig(862, 0, d_nodes, [("shallow", 2), ("deep", past_edge)])
     assert_nominal_stamp_stop(nominal_env(bad_fwd), 1, .Reject, .BadIndex)
 
-    let bad_rev = test_struct_sig(863, 0, d_nodes, [("deep", at_62), ("shallow", 2)])
+    let bad_rev = test_struct_sig(863, 0, d_nodes, [("deep", past_edge), ("shallow", 2)])
     assert_nominal_stamp_stop(nominal_env(bad_rev), 1, .Reject, .BadIndex)
 }
 
@@ -3112,11 +3113,11 @@ test "cyclic-bearing frontier, small-pool refined-alias DAG, and dense cyclic pa
 
 test "refined-alias depth-stop parity and order-independent 34-param shift hold across linker and planner" {
     // 1. Refined-alias depth-stop parity: a freshly materialized generic struct with fields
-    // [T, [[[...[T; 1]...]]]] (63 nested arrays) instantiated with a pre-existing refined alias
+    // [T, [[[...[T; 1]...]]]] (arrays one short of the limit) instantiated with a pre-existing refined alias
     // `type A = u8` must return NominalDepth in BOTH compact lowering and stamp scanning.
     let ga_nodes: Vec<blood.TyNode> = [.Param { index: 0 }]
     let gcur: blood.TyId = blood.Ordinal.of(0)
-    for _ in 0..63 {
+    for _ in 0..NOM_DEPTH - 1 {
         let gnext: blood.TyId = blood.Ordinal.of(ga_nodes.len())
         ga_nodes.push(.Array { elem: gcur, len: 1 })
         gcur = gnext
@@ -3230,6 +3231,9 @@ test "refined-alias depth-stop parity and order-independent 34-param shift hold 
     let (_, sr_enums) = plan_lay_out(mut cx_sr, env_34)?
     assert sr_enums.len() == 35
 }
+
+/// How deep a type may nest.
+priv const NOM_DEPTH: u64 = MAX_TYPE_DEPTH.to_u64()
 
 priv fn test_array_chain(leaf: blood.TyNode, depth: u64) -> Vec<blood.TyNode> {
     let nodes: Vec<blood.TyNode> = [leaf.clone()]
@@ -3492,45 +3496,45 @@ test "transitive phantom fixpoint and noncanonical bare-vs-canonical cyclic acco
 
 test "nominal_order height, refined-alias depth parity, and high-fanout frontier and capacity guards" {
     let u8_arg = nominal_u8_tree()
-    // 1. Post-boxing nominal_order depth enforcement is order-independent on a 65-node chain.
-    let ch_edges: Vec<Vec<u32>> = [if i < 64 { [(i + 1).to_u32()] } else { [] } for i in 0..65]
-    for roots in [[0u32, 32u32], [32u32, 0u32]] {
-        let os: Vec<bool> = Vec.filled(65, false); let h: Vec<u64> = Vec.filled(65, std.u64.MAX); let o: Vec<u32> = []
+    // 1. Post-boxing nominal_order depth enforcement is order-independent on a chain one node too long.
+    let ch_edges: Vec<Vec<u32>> = [if i < NOM_DEPTH { [(i + 1).to_u32()] } else { [] } for i in 0..NOM_DEPTH + 1]
+    for roots in [[0u32, MAX_TYPE_DEPTH / 2], [MAX_TYPE_DEPTH / 2, 0u32]] {
+        let os: Vec<bool> = Vec.filled(NOM_DEPTH + 1, false); let h: Vec<u64> = Vec.filled(NOM_DEPTH + 1, std.u64.MAX); let o: Vec<u32> = []
         assert try {
             for r in roots { let _ = nominal_order(r, ch_edges, mut os, 0, mut h, mut o)? }
             false
         } catch { gap => link_stop_is(gap, .NominalDepth) }
     }
 
-    // 2. Small cyclic generic with 64 refined-alias hops reports NominalDepth in both planner and linker.
-    let al64_cyc = test_enum_sig(950, 1, [
+    // 2. Small cyclic generic with as many refined-alias hops as the limit reports NominalDepth in both planner and linker.
+    let al_at_cyc = test_enum_sig(950, 1, [
         .Param { index: 0 },
         .Named { slot: blood.SlotPath { slots: [] }, args: [blood.Ordinal.of(0)] },
         .Named { slot: blood.SlotPath { slots: [0] }, args: [] },
     ], [("End", [("a", 2)]), ("Next", [("n", 1)])])
-    let env_a64 = nominal_env(al64_cyc)
-    let a64_edges: Vec<Vec<Option<u32>>> = [[.Some(1)], [.Some(2)]]
-    test_append_alias_chain(mut env_a64, mut a64_edges, 64, 951, 2)
-    env_a64.edges = a64_edges; env_a64.slot = [1]
-    assert_plan_and_link_stop(env_a64, [u8_arg.clone()], .NominalDepth)?
+    let env_a_at = nominal_env(al_at_cyc)
+    let a_at_edges: Vec<Vec<Option<u32>>> = [[.Some(1)], [.Some(2)]]
+    test_append_alias_chain(mut env_a_at, mut a_at_edges, NOM_DEPTH, 951, 2)
+    env_a_at.edges = a_at_edges; env_a_at.slot = [1]
+    assert_plan_and_link_stop(env_a_at, [u8_arg.clone()], .NominalDepth)?
 
     // 3. PlanForeign foreign_memo height validation and linker parity on [A, [A; 1]] and [[A; 1], A].
-    let al63_nodes: Vec<blood.TyNode> = [
+    let al_near_nodes: Vec<blood.TyNode> = [
         .Param { index: 0 },
         .Named { slot: blood.SlotPath { slots: [] }, args: [blood.Ordinal.of(0)] },
         .Named { slot: blood.SlotPath { slots: [0] }, args: [] },
         .Array { elem: blood.Ordinal.of(2), len: 1 },
     ]
-    let a63_orders: Vec<(u64, Vec<(str, u64)>)> = [
+    let a_near_orders: Vec<(u64, Vec<(str, u64)>)> = [
         (993u64, [("shallow", 2u64), ("deep", 3u64)]),
         (994u64, [("deep", 3u64), ("shallow", 2u64)]),
     ]
-    for (oid, end_fields) in a63_orders {
-        let env_a63 = nominal_env(test_enum_sig(oid, 1, al63_nodes, [("End", end_fields.clone()), ("Next", [("n", 1)])]))
-        let a63_edges: Vec<Vec<Option<u32>>> = [[.Some(1)], [.Some(2)]]
-        test_append_alias_chain(mut env_a63, mut a63_edges, 63, 1_000, 2)
-        env_a63.edges = a63_edges; env_a63.slot = [1]
-        assert_plan_and_link_stop(env_a63, [u8_arg.clone()], .NominalDepth)?
+    for (oid, end_fields) in a_near_orders {
+        let env_a_near = nominal_env(test_enum_sig(oid, 1, al_near_nodes, [("End", end_fields.clone()), ("Next", [("n", 1)])]))
+        let a_near_edges: Vec<Vec<Option<u32>>> = [[.Some(1)], [.Some(2)]]
+        test_append_alias_chain(mut env_a_near, mut a_near_edges, NOM_DEPTH - 1, 1_000, 2)
+        env_a_near.edges = a_near_edges; env_a_near.slot = [1]
+        assert_plan_and_link_stop(env_a_near, [u8_arg.clone()], .NominalDepth)?
     }
 
     // 4. Single high-fanout cyclic row in planner stops on discovery at NOMINAL_CYCLIC_FRONTIER_LIMIT.
@@ -3615,7 +3619,7 @@ test "nominal_order height, refined-alias depth parity, and high-fanout frontier
     assert cx_cap.plan.refs.len() == 0
 }
 
-test "acyclic side-wrappers, 63-nested Param boundary, reused-env pre-materialized rows, and direct fields" {
+test "acyclic side-wrappers, exact Param boundary, reused-env pre-materialized rows, and direct fields" {
     let u8_tree = nominal_u8_tree()
     let opt_sig = test_enum_sig(1_201, 1, [.Param { index: 0 }], [("None", []), ("Some", [("v", 0)])])
 
@@ -3663,43 +3667,44 @@ test "acyclic side-wrappers, 63-nested Param boundary, reused-env pre-materializ
     env_sz.edges = [[.Some(1)], [.Some(2), .Some(3)], [], [.Some(2)]]; env_sz.slot = [1]
     assert_plan_and_link_stop(env_sz, [u8_tree.clone()], .NominalDepth)?
 
-    // 3. Acyclic generic A<Option^55<u8>> with x: Option^10<T> reports NominalDepth in both planner and linker.
+    // 3. Acyclic generic A<Option^55<u8>> whose x wraps T in enough Options to pass the limit reports NominalDepth in both planner and linker.
     let ac_nodes: Vec<blood.TyNode> = [.Param { index: 0 }]
-    for k in 0..10 { ac_nodes.push(.Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(k)] }) }
-    let env_ac = nominal_env(test_struct_sig(1_207, 1, ac_nodes, [("x", 10)]))
+    let ac_wraps = NOM_DEPTH - 54
+    for k in 0..ac_wraps { ac_nodes.push(.Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(k)] }) }
+    let env_ac = nominal_env(test_struct_sig(1_207, 1, ac_nodes, [("x", ac_wraps)]))
     let _ = blood.Sigs.push_instance(mut env_ac, blood.Hash { a: 1_201, b: 0, c: 0, d: 0 }, opt_sig, [])
     env_ac.edges = [[.Some(1)], [.Some(2)], []]; env_ac.slot = [1, 2]
     let arg55_nodes: Vec<blood.TyNode> = [.Int { signed: false, bits: 8 }]
     for k in 0..55 { arg55_nodes.push(.Named { slot: blood.SlotPath { slots: [1] }, args: [blood.Ordinal.of(k)] }) }
     assert_plan_and_link_stop(env_ac, [blood.TyTree { types: blood.Types { nodes: arg55_nodes }, root: blood.Ordinal.of(55) }], .NominalDepth)?
 
-    // 4. Exact boundary successes: List<T> at 63-nested [u8; 1], A<T> { x: [Vec<T>; 1] } at 62-nested T, and [S; 1]^63.
+    // 4. Exact boundary successes: List<T> and A<T> { x: [Vec<T>; 1] } at the most arrays one key may hold, and [S; 1] nested one short of the depth limit.
     let fixed_rec = test_enum_sig(1_208, 1, [
         .Param { index: 0 },
         .Named { slot: blood.SlotPath { slots: [] }, args: [blood.Ordinal.of(0)] },
     ], [("Nil", []), ("Cons", [("h", 0), ("t", 1)])])
-    let arr63 = test_array_tree(.Int { signed: false, bits: 8 }, 63)
-    assert_plan_and_link_ok(nominal_env(fixed_rec), [arr63.clone()], 0, 1)?
+    let arr_edge = test_array_tree(.Int { signed: false, bits: 8 }, NOMINAL_KEY_NODE_LIMIT - 1)
+    assert_plan_and_link_ok(nominal_env(fixed_rec), [arr_edge.clone()], 0, 1)?
 
     let vec_arr = test_struct_sig(1_216, 1, [
         .Param { index: 0 },
         .Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(0)] },
         .Array { elem: blood.Ordinal.of(1), len: 1 },
     ], [("x", 2)])
-    let env_va62 = nominal_env(vec_arr)
-    let _ = blood.Sigs.push_instance(mut env_va62, blood.Hash { a: 1_217, b: 0, c: 0, d: 0 }, nominal_vec_sig(), [])
-    env_va62.edges = [[.Some(1)], [.Some(2)], []]; env_va62.slot = [1]
-    assert_plan_and_link_ok(env_va62, [test_array_tree(.Int { signed: false, bits: 8 }, 62)], 2, 0)?
+    let env_va_edge = nominal_env(vec_arr)
+    let _ = blood.Sigs.push_instance(mut env_va_edge, blood.Hash { a: 1_217, b: 0, c: 0, d: 0 }, nominal_vec_sig(), [])
+    env_va_edge.edges = [[.Some(1)], [.Some(2)], []]; env_va_edge.slot = [1]
+    assert_plan_and_link_ok(env_va_edge, [arr_edge.clone()], 2, 0)?
 
-    let s63_nodes: Vec<blood.TyNode> = [.Param { index: 0 }, .Named { slot: blood.SlotPath { slots: [0] }, args: [] }]
-    for k in 0..63 { s63_nodes.push(.Array { elem: blood.Ordinal.of(1 + k), len: 1 }) }
-    let env_s63 = nominal_env(test_struct_sig(1_218, 1, s63_nodes, [("t", 0), ("x", 64)]))
-    let _ = blood.Sigs.push_instance(mut env_s63, blood.Hash { a: 1_219, b: 0, c: 0, d: 0 }, pair_sig(), [])
-    env_s63.edges = [[.Some(1)], [.Some(2)], []]; env_s63.slot = [1]
-    assert_plan_and_link_ok(env_s63, [u8_tree.clone()], 2, 0)?
+    let s_edge_nodes: Vec<blood.TyNode> = [.Param { index: 0 }, .Named { slot: blood.SlotPath { slots: [0] }, args: [] }]
+    for k in 0..NOM_DEPTH - 1 { s_edge_nodes.push(.Array { elem: blood.Ordinal.of(1 + k), len: 1 }) }
+    let env_s_edge = nominal_env(test_struct_sig(1_218, 1, s_edge_nodes, [("t", 0), ("x", NOM_DEPTH)]))
+    let _ = blood.Sigs.push_instance(mut env_s_edge, blood.Hash { a: 1_219, b: 0, c: 0, d: 0 }, pair_sig(), [])
+    env_s_edge.edges = [[.Some(1)], [.Some(2)], []]; env_s_edge.slot = [1]
+    assert_plan_and_link_ok(env_s_edge, [u8_tree.clone()], 2, 0)?
 
     // 5. Reused-env pre-materialized generic row + [bare, canon] vs [canon, bare] (marked and unmarked).
-    let env_pre = nominal_env(test_struct_sig(1_209, 1, test_array_chain(.Param { index: 0 }, 64), [("deep", 64)]))
+    let env_pre = nominal_env(test_struct_sig(1_209, 1, test_array_chain(.Param { index: 0 }, NOM_DEPTH), [("deep", NOM_DEPTH)]))
     let k_pre = nominal_closed_key(1, [u8_tree.clone()], env_pre.slot, env_pre)?
     let id_pre = inst_hash_canonical(k_pre)
     let r_pre = hash_rows(env_pre.defs)
@@ -3725,9 +3730,10 @@ test "acyclic side-wrappers, 63-nested Param boundary, reused-env pre-materializ
         assert try { let _ = nominal_closure_mut([], pair, mut env_unmarked.clone(), mut ru, .Reject)?; false } catch { gap => link_stop_is(gap, .NominalDepth) }
     }
 
-    // 6. Direct generic fields A<T> { x: [T; 1] } at depth 64 and A<T> { x: [T; 4e9] } size overflow.
-    let dir_d64 = test_struct_sig(1_212, 1, [.Param { index: 0 }, .Array { elem: blood.Ordinal.of(0), len: 1 }], [("x", 1)])
-    assert_plan_and_link_stop(nominal_env(dir_d64), [arr63], .NominalDepth)?
+    // 6. Direct generic fields A<T> { x: [..[T; 1]..; 1] } whose T fills it up to the limit and A<T> { x: [T; 4e9] } size overflow.
+    let dir_wraps = NOM_DEPTH + 1 - NOMINAL_KEY_NODE_LIMIT
+    let dir_edge = test_struct_sig(1_212, 1, test_array_chain(.Param { index: 0 }, dir_wraps), [("x", dir_wraps)])
+    assert_plan_and_link_stop(nominal_env(dir_edge), [arr_edge], .NominalDepth)?
     let dir_sz = test_struct_sig(1_213, 1, [.Param { index: 0 }, .Array { elem: blood.Ordinal.of(0), len: 4_000_000_000 }], [("x", 1)])
     let big_arr = blood.TyTree { types: blood.Types { nodes: [.Int { signed: false, bits: 8 }, .Array { elem: blood.Ordinal.of(0), len: 4_000_000_000 }] }, root: blood.Ordinal.of(1) }
     assert_plan_and_link_stop(nominal_env(dir_sz), [big_arr], .NominalDepth)?
@@ -3818,7 +3824,7 @@ test "slot namespace, edge and unit budgets, cyclic pools and aliases, and direc
     // 4. Row-relative 2-hop refined alias (A = B, B = u8) height 2 + phantom isolation.
     let al_b = nominal_refined_sig(1_225, [.Int { signed: false, bits: 8 }], 0)
     let al_a = nominal_refined_sig(1_226, [.Named { slot: blood.SlotPath { slots: [0] }, args: [] }], 0)
-    let env_ab2 = nominal_env(test_struct_sig(1_227, 1, test_array_chain(.Param { index: 0 }, 62), [("x", 62)]))
+    let env_ab2 = nominal_env(test_struct_sig(1_227, 1, test_array_chain(.Param { index: 0 }, NOM_DEPTH - 2), [("x", NOM_DEPTH - 2)]))
     let _ = blood.Sigs.push_instance(mut env_ab2, blood.Hash { a: 1_226, b: 0, c: 0, d: 0 }, al_a, [])
     let _ = blood.Sigs.push_instance(mut env_ab2, blood.Hash { a: 1_225, b: 0, c: 0, d: 0 }, al_b, [])
     env_ab2.edges = [[.Some(1), .Some(2)], [], [.Some(3)], []]; env_ab2.slot = [1, 2]
@@ -3829,13 +3835,13 @@ test "slot namespace, edge and unit budgets, cyclic pools and aliases, and direc
     let _ = blood.Sigs.push_instance(mut env_pp, blood.Hash { a: 1_226, b: 0, c: 0, d: 0 }, al_a, [])
     let _ = blood.Sigs.push_instance(mut env_pp, blood.Hash { a: 1_225, b: 0, c: 0, d: 0 }, al_b, [])
     env_pp.edges = [[.Some(1), .Some(2)], [], [.Some(3)], []]; env_pp.slot = [1, 2]
-    let t1_deep = test_array_tree(.Named { slot: blood.SlotPath { slots: [1] }, args: [] }, 62)
+    let t1_deep = test_array_tree(.Named { slot: blood.SlotPath { slots: [1] }, args: [] }, NOMINAL_KEY_NODE_LIMIT - 2)
     let cx_pp = TypeCx {}
     let _ = plan_nominal(mut cx_pp, env_pp, blood.SlotPath { slots: [0] }, [0, 0], [t1_deep, a_ref_tree], 0)?
     let (pp_structs, _) = plan_lay_out(mut cx_pp, env_pp)?
     assert pp_structs.len() == 1
 
-    // 5. Pointer-like nonzero leaf overflow, exact 1,024-unit boundary, and 63-nested scalar Simd<i32, 4>.
+    // 5. Pointer-like nonzero leaf overflow, exact 1,024-unit boundary, and scalar Simd<i32, 4> nested one short of the limit.
     let buf_ov = test_struct_sig(1_229, 1, [
         .Param { index: 0 },
         .Array { elem: blood.Ordinal.of(0), len: 1_000_000_000 },
@@ -3851,20 +3857,20 @@ test "slot namespace, edge and unit budgets, cyclic pools and aliases, and direc
     let cx_edge = TypeCx {}
     assert_plan_nom_refused(mut cx_edge, env_wide, blood.SlotPath { slots: [0] }, [0], [edge_tree], .NominalDepth)
 
-    let simd63_nodes: Vec<blood.TyNode> = [.Param { index: 0 }, .Int { signed: true, bits: 32 }, .Simd { lane: blood.Ordinal.of(1), width: 4 }]
-    for k in 0..63 { simd63_nodes.push(.Array { elem: blood.Ordinal.of(2 + k), len: 1 }) }
-    assert_plan_and_link_ok(nominal_env(test_struct_sig(1_230, 1, simd63_nodes, [("t", 0), ("x", 65)])), [u8_tree], 1, 0)?
+    let simd_nodes: Vec<blood.TyNode> = [.Param { index: 0 }, .Int { signed: true, bits: 32 }, .Simd { lane: blood.Ordinal.of(1), width: 4 }]
+    for k in 0..NOM_DEPTH - 1 { simd_nodes.push(.Array { elem: blood.Ordinal.of(2 + k), len: 1 }) }
+    assert_plan_and_link_ok(nominal_env(test_struct_sig(1_230, 1, simd_nodes, [("t", 0), ("x", NOM_DEPTH + 1)])), [u8_tree], 1, 0)?
 }
 
 test "concrete-holder generic depth, active-alias order independence, and callback or array cycle parity" {
     let u8_tree = nominal_u8_tree()
     let env_wide = nominal_env(nominal_box_sig())
 
-    // 1. Concrete holder naming a generic with 64-nested, 257-nested, or 4Bx4B overflowing args.
+    // 1. Concrete holder naming a generic with args nested to the limit, past it, or 4Bx4B overflowing.
     let gen_id_sig = test_struct_sig(1_231, 1, [.Param { index: 0 }], [("x", 0)])
-    let ch_nodes = test_array_chain(.Int { signed: false, bits: 8 }, 64)
-    ch_nodes.push(.Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(64)] })
-    let env_ch = nominal_env(test_struct_sig(1_232, 0, ch_nodes, [("g", 65)]))
+    let ch_nodes = test_array_chain(.Int { signed: false, bits: 8 }, NOM_DEPTH)
+    ch_nodes.push(.Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(NOM_DEPTH)] })
+    let env_ch = nominal_env(test_struct_sig(1_232, 0, ch_nodes, [("g", NOM_DEPTH + 1)]))
     let _ = blood.Sigs.push_instance(mut env_ch, blood.Hash { a: 1_231, b: 0, c: 0, d: 0 }, gen_id_sig, [])
     env_ch.edges = [[.Some(1)], [.Some(2)], []]; env_ch.slot = [1]
     assert_plan_and_link_stop(env_ch, [], .NominalDepth)?
@@ -3872,27 +3878,27 @@ test "concrete-holder generic depth, active-alias order independence, and callba
     let env_pub_cyc = nominal_env(nominal_vec_sig())
     assert_plan_cx_stop(env_pub_cyc, blood.Types { nodes: [.Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(0)] }] }, 0, .BadIndex)
 
-    let env_200 = nominal_env(pair_sig())
-    let e200: Vec<Vec<Option<u32>>> = [[.Some(2)], []]
-    test_append_alias_chain(mut env_200, mut e200, 200, 1_300, 2)
-    env_200.edges = e200; env_200.slot = [2]
-    let t200 = blood.TyTree { types: blood.Types { nodes: [.Named { slot: blood.SlotPath { slots: [0] }, args: [] }] }, root: blood.Ordinal.of(0) }
-    assert plan_tree_heights([t200], env_200) == [MAX_TYPE_DEPTH]
+    let env_far = nominal_env(pair_sig())
+    let e_far: Vec<Vec<Option<u32>>> = [[.Some(2)], []]
+    test_append_alias_chain(mut env_far, mut e_far, NOM_DEPTH + 136, 1_300, 2)
+    env_far.edges = e_far; env_far.slot = [2]
+    let t_far = blood.TyTree { types: blood.Types { nodes: [.Named { slot: blood.SlotPath { slots: [0] }, args: [] }] }, root: blood.Ordinal.of(0) }
+    assert plan_tree_heights([t_far], env_far) == [MAX_TYPE_DEPTH]
 
-    // 2. Branching 65-level 2-alias phantom DAG, 100-deep Named chain, and 257-nested / 4Bx4B concrete holders + uncached cx_sig_type.
+    // 2. Branching 2-alias phantom DAG of 200 levels, a Named chain past the limit, and too deep / 4Bx4B concrete holders + uncached cx_sig_type.
     let env_br = nominal_env(pair_sig())
     let _ = blood.Sigs.push_instance(mut env_br, blood.Hash { a: 1_500, b: 0, c: 0, d: 0 }, test_struct_sig(1_500, 1, [.Int { signed: false, bits: 64 }], [("id", 0)]), [])
     let br_edges: Vec<Vec<Option<u32>>> = [[.Some(2), .Some(3)], [], []]
-    for lv in 0..65 {
-        let base_nodes: Vec<blood.TyNode> = if lv == 64 {
+    for lv in 0..200 {
+        let base_nodes: Vec<blood.TyNode> = if lv == 199 {
             [.Int { signed: false, bits: 8 }]
         } else {
             [.Named { slot: blood.SlotPath { slots: [0] }, args: [] }, .Named { slot: blood.SlotPath { slots: [1] }, args: [] }, .Tuple { items: [blood.Ordinal.of(0), blood.Ordinal.of(1)] }]
         }
-        let root_i: u64 = if lv == 64 { 0 } else { 2 }
+        let root_i: u64 = if lv == 199 { 0 } else { 2 }
         let _ = blood.Sigs.push_instance(mut env_br, blood.Hash { a: 1_600 + 2 * lv, b: 0, c: 0, d: 0 }, nominal_refined_sig(1_600 + 2 * lv, base_nodes, root_i), [])
         let _ = blood.Sigs.push_instance(mut env_br, blood.Hash { a: 1_601 + 2 * lv, b: 0, c: 0, d: 0 }, nominal_refined_sig(1_601 + 2 * lv, base_nodes, root_i), [])
-        if lv == 64 { br_edges.push([]); br_edges.push([]) } else {
+        if lv == 199 { br_edges.push([]); br_edges.push([]) } else {
             let pair_e: Vec<Option<u32>> = [.Some((3 + 2 * (lv + 1)).to_u32()), .Some((4 + 2 * (lv + 1)).to_u32())]
             br_edges.push(pair_e.clone()); br_edges.push(pair_e)
         }
@@ -3905,15 +3911,15 @@ test "concrete-holder generic depth, active-alias order independence, and callba
     assert br_structs.len() == 1
 
     let deep_n_nodes: Vec<blood.TyNode> = [.Int { signed: false, bits: 8 }]
-    for k in 0..100 { deep_n_nodes.push(.Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(k)] }) }
-    assert_plan_cx_stop(env_pub_cyc, blood.Types { nodes: deep_n_nodes }, 100, .NominalDepth)
+    for k in 0..NOM_DEPTH + 36 { deep_n_nodes.push(.Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(k)] }) }
+    assert_plan_cx_stop(env_pub_cyc, blood.Types { nodes: deep_n_nodes }, NOM_DEPTH + 36, .NominalDepth)
 
-    let c257_nodes = test_array_chain(.Int { signed: false, bits: 8 }, 257)
-    c257_nodes.push(.Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(257)] })
-    let env_c257 = nominal_env(test_struct_sig(1_800, 0, c257_nodes, [("g", 258)]))
-    let _ = blood.Sigs.push_instance(mut env_c257, blood.Hash { a: 1_801, b: 0, c: 0, d: 0 }, nominal_box_sig(), [])
-    env_c257.edges = [[.Some(1)], [.Some(2)], []]; env_c257.slot = [1]
-    assert_plan_and_link_stop(env_c257, [], .NominalDepth)?
+    let c_over_nodes = test_array_chain(.Int { signed: false, bits: 8 }, NOM_DEPTH + 1)
+    c_over_nodes.push(.Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(NOM_DEPTH + 1)] })
+    let env_c_over = nominal_env(test_struct_sig(1_800, 0, c_over_nodes, [("g", NOM_DEPTH + 2)]))
+    let _ = blood.Sigs.push_instance(mut env_c_over, blood.Hash { a: 1_801, b: 0, c: 0, d: 0 }, nominal_box_sig(), [])
+    env_c_over.edges = [[.Some(1)], [.Some(2)], []]; env_c_over.slot = [1]
+    assert_plan_and_link_stop(env_c_over, [], .NominalDepth)?
 
     let cov_nodes: Vec<blood.TyNode> = [
         .Int { signed: false, bits: 8 },
@@ -3926,30 +3932,31 @@ test "concrete-holder generic depth, active-alias order independence, and callba
     env_cov.edges = [[.Some(1)], [.Some(2)], []]; env_cov.slot = [1]
     assert_plan_and_link_stop(env_cov, [], .NominalDepth)?
 
-    for (ec, root_idx) in [(env_c257, 258u64), (env_cov, 3u64)] {
+    for (ec, root_idx) in [(env_c_over, NOM_DEPTH + 2), (env_cov, 3u64)] {
         let cx_unc = cx_layouts()
         assert try { let _ = cx_sig_type(ec.sig_view(1).types, blood.Ordinal.of(root_idx), 1, ec, mut cx_unc)?; false } catch { gap => link_stop_is(gap, .NominalDepth) }
     }
 
-    // 3. 100-alias cross-pool chain A_i = Vec<A_{i+1}>, 64/65 boundary, order-independent [A0, A60] and [A36, B].
+    // 3. Cross-pool alias chain A_i = Vec<A_{i+1}>, two calls each, with A36 exactly at the limit in a tuple, order-independent [A0, A60] and [A36, B] with B = A35.
+    let va_links = 36 + (NOM_DEPTH - 1) / 2
     let env_va = nominal_env(pair_sig())
     let _ = blood.Sigs.push_instance(mut env_va, blood.Hash { a: 1_810, b: 0, c: 0, d: 0 }, nominal_vec_sig(), [])
     let va_edges: Vec<Vec<Option<u32>>> = [[.Some(3)], [], []]
-    for lv in 0..100 {
-        let asig = if lv == 99 {
+    for lv in 0..va_links {
+        let asig = if lv == va_links - 1 {
             nominal_refined_sig(1_900 + lv, [.Int { signed: false, bits: 8 }], 0)
         } else {
             nominal_refined_sig(1_900 + lv, [.Named { slot: blood.SlotPath { slots: [1] }, args: [] }, .Named { slot: blood.SlotPath { slots: [0] }, args: [blood.Ordinal.of(0)] }], 1)
         }
         let _ = blood.Sigs.push_instance(mut env_va, blood.Hash { a: 1_900 + lv, b: 0, c: 0, d: 0 }, asig, [])
-        if lv == 99 { va_edges.push([]) } else { va_edges.push([.Some(2), .Some((4 + lv).to_u32())]) }
+        if lv == va_links - 1 { va_edges.push([]) } else { va_edges.push([.Some(2), .Some((4 + lv).to_u32())]) }
     }
     env_va.edges = va_edges; env_va.slot = [3]
     assert_plan_cx_stop(env_va, blood.Types { nodes: [.Named { slot: blood.SlotPath { slots: [0] }, args: [] }] }, 0, .NominalDepth)
 
     let va_both = env_va.clone(); va_both.slot = [3, 63]
     let env_ab_ord = env_va.clone()
-    let b_row = blood.Sigs.push_instance(mut env_ab_ord, blood.Hash { a: 2_450, b: 0, c: 0, d: 0 }, nominal_refined_sig(2_450, [.Named { slot: blood.SlotPath { slots: [0] }, args: [] }], 0), [.Some(39)])
+    let b_row = blood.Sigs.push_instance(mut env_ab_ord, blood.Hash { a: 9_450, b: 0, c: 0, d: 0 }, nominal_refined_sig(9_450, [.Named { slot: blood.SlotPath { slots: [0] }, args: [] }], 0), [.Some(38)])
     env_ab_ord.slot = [39, b_row]
     for pair_env in [va_both, env_ab_ord] {
         for (a_i, b_i) in [(0u64, 1u64), (1u64, 0u64)] {
@@ -3999,10 +4006,10 @@ test "concrete-holder generic depth, active-alias order independence, and callba
     env_cdag.edges = cdag_edges; env_cdag.slot = [2]
     assert_plan_cx_stop(env_cdag, blood.Types { nodes: [.Named { slot: blood.SlotPath { slots: [0] }, args: [] }] }, 0, .NominalDepth)
 
-    // 5. nominal_closed_key & structurally-canonical external seeds, unmarked 257-deep holder orders,
-    // NOMINAL_EXPAND_LIMIT on TypeCx.types, and 63-array self-array / self-closure cycle parity.
+    // 5. nominal_closed_key & structurally-canonical external seeds, unmarked holder orders past the limit,
+    // NOMINAL_EXPAND_LIMIT on TypeCx.types, and self-array / self-closure cycle parity.
     let tov = blood.TyTree { types: blood.Types { nodes: [.Int { signed: false, bits: 8 }, .Array { elem: blood.Ordinal.of(0), len: 4_000_000_000 }, .Array { elem: blood.Ordinal.of(1), len: 4_000_000_000 }] }, root: blood.Ordinal.of(2) }
-    for bad_t in [test_array_tree(.Int { signed: false, bits: 8 }, 257), tov.clone()] {
+    for bad_t in [test_array_tree(.Int { signed: false, bits: 8 }, NOM_DEPTH + 1), tov.clone()] {
         assert try { let _ = nominal_closed_key(1, [bad_t.clone()], env_wide.slot, env_wide)?; false } catch { gap => link_stop_is(gap, .NominalDepth) }
     }
     let canon_ov_key = key_blank(inst_subject(env_wide, 1)?, .None)
@@ -4010,18 +4017,18 @@ test "concrete-holder generic depth, active-alias order independence, and callba
     let r_covk = hash_rows(env_wide.defs)
     assert try { let _ = nominal_expand_two_collect(mut env_wide.clone(), mut r_covk, [canon_ov_key], [], false)?; false } catch { gap => link_stop_is(gap, .NominalDepth) }
 
-    let env_u257 = nominal_env(test_struct_sig(2_400, 1, test_array_chain(.Param { index: 0 }, 257), [("deep", 257)]))
-    let k_u257 = nominal_closed_key(1, [u8_tree.clone()], env_u257.slot, env_u257)?
-    let id_u257 = inst_hash_canonical(k_u257)
-    let r_u257_0 = hash_rows(env_u257.defs)
-    let _ = nominal_materialize_canonical(k_u257, id_u257, 1, mut env_u257, mut r_u257_0, mut Map.new<blood.DefSubject, u64>())?
-    let mat_u257 = (env_u257.sig_count() - 1).to_u32()
-    env_u257.generic_rows.clear()
-    let u257_nodes: Vec<blood.TyNode> = [.Int { signed: false, bits: 8 }, .Named { slot: blood.SlotPath { slots: [0] }, args: [] }, .Named { slot: blood.SlotPath { slots: [1] }, args: [blood.Ordinal.of(0)] }]
-    let u257_orders: Vec<(u64, Vec<(str, u64)>)> = [(2_401u64, [("bare", 1u64), ("canon", 2u64)]), (2_402u64, [("canon", 2u64), ("bare", 1u64)])]
-    for (oid, fields) in u257_orders {
-        let eh = env_u257.clone()
-        let h_r = blood.Sigs.push_instance(mut eh, blood.Hash { a: oid, b: 0, c: 0, d: 0 }, test_struct_sig(oid, 0, u257_nodes, fields), [.Some(mat_u257), .Some(1)])
+    let env_u_over = nominal_env(test_struct_sig(2_400, 1, test_array_chain(.Param { index: 0 }, NOM_DEPTH + 1), [("deep", NOM_DEPTH + 1)]))
+    let k_u_over = nominal_closed_key(1, [u8_tree.clone()], env_u_over.slot, env_u_over)?
+    let id_u_over = inst_hash_canonical(k_u_over)
+    let r_u_over_0 = hash_rows(env_u_over.defs)
+    let _ = nominal_materialize_canonical(k_u_over, id_u_over, 1, mut env_u_over, mut r_u_over_0, mut Map.new<blood.DefSubject, u64>())?
+    let mat_u_over = (env_u_over.sig_count() - 1).to_u32()
+    env_u_over.generic_rows.clear()
+    let u_over_nodes: Vec<blood.TyNode> = [.Int { signed: false, bits: 8 }, .Named { slot: blood.SlotPath { slots: [0] }, args: [] }, .Named { slot: blood.SlotPath { slots: [1] }, args: [blood.Ordinal.of(0)] }]
+    let u_over_orders: Vec<(u64, Vec<(str, u64)>)> = [(2_401u64, [("bare", 1u64), ("canon", 2u64)]), (2_402u64, [("canon", 2u64), ("bare", 1u64)])]
+    for (oid, fields) in u_over_orders {
+        let eh = env_u_over.clone()
+        let h_r = blood.Sigs.push_instance(mut eh, blood.Hash { a: oid, b: 0, c: 0, d: 0 }, test_struct_sig(oid, 0, u_over_nodes, fields), [.Some(mat_u_over), .Some(1)])
         let rh = hash_rows(eh.defs)
         let h_seed = key_blank(.Instance { id: eh.defs[h_r.to_u64()] }, .None)
         assert try { let _ = nominal_expand_two_collect(mut eh, mut rh, [h_seed], [], false)?; false } catch { gap => link_stop_is(gap, .NominalDepth) }
@@ -4043,13 +4050,13 @@ test "concrete-holder generic depth, active-alias order independence, and callba
         assert try { let _ = plan_lay_fields(mut cx_over, cap_env, sig_i.types, fields, cap_subst)?; false } catch { gap => link_stop_is(gap, .NominalDepth) }
     }
 
-    let c63_pool = blood.Types { nodes: test_array_chain(.Array { elem: blood.Ordinal.of(0), len: 1 }, 63) }
-    assert try { let _ = plan_detach_one_with_stop(c63_pool, blood.Ordinal.of(63), blood.SlotPath { slots: [] }, [], .NominalDepth)?; false } catch { gap => link_stop_is(gap, .BadIndex) }
+    let self_pool = blood.Types { nodes: test_array_chain(.Array { elem: blood.Ordinal.of(0), len: 1 }, NOM_DEPTH - 1) }
+    assert try { let _ = plan_detach_one_with_stop(self_pool, blood.Ordinal.of(NOM_DEPTH - 1), blood.SlotPath { slots: [] }, [], .NominalDepth)?; false } catch { gap => link_stop_is(gap, .BadIndex) }
 
-    let env_cb63 = nominal_env(test_struct_sig(2_451, 0, test_array_chain(.Closure { params: [], ret: blood.Ordinal.of(0), forwards_fails: true }, 63), [("c", 63)]))
-    let _ = env_cb63.generic_rows.insert(1)
-    let cx_cb63 = cx_layouts()
-    assert try { let _ = cx_sig_type(env_cb63.sig_view(1).types, blood.Ordinal.of(63), 1, env_cb63, mut cx_cb63)?; false } catch { gap => link_stop_is(gap, .BadIndex) }
+    let env_cb_edge = nominal_env(test_struct_sig(2_451, 0, test_array_chain(.Closure { params: [], ret: blood.Ordinal.of(0), forwards_fails: true }, NOM_DEPTH - 1), [("c", NOM_DEPTH - 1)]))
+    let _ = env_cb_edge.generic_rows.insert(1)
+    let cx_cb_edge = cx_layouts()
+    assert try { let _ = cx_sig_type(env_cb_edge.sig_view(1).types, blood.Ordinal.of(NOM_DEPTH - 1), 1, env_cb_edge, mut cx_cb_edge)?; false } catch { gap => link_stop_is(gap, .BadIndex) }
 }
 
 test "mutual recursion keeps SlotPath flat via row_paths and charges slot hops against unit budget" {

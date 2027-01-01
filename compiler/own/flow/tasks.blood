@@ -361,7 +361,7 @@ priv fn flow_ty_node(g: blood.cfg.Cfg, env: blood.Sigs, ty: blood.TyId, steps: V
     let memo = type_memo_new()
     flow_ty_node_in(g, env, mut memo, ty, steps)
 }
-priv fn flow_borrowing_intrinsic(row: blood.intrinsics.IntrinsicId) -> bool {
+pub fn flow_borrowing_intrinsic(row: blood.intrinsics.IntrinsicId) -> bool {
     row is blood.intrinsics.IntrinsicId.StrSlice || row is blood.intrinsics.IntrinsicId.BufSlice || row is blood.intrinsics.IntrinsicId.BufSliceMut || row is blood.intrinsics.IntrinsicId.RtSliceFromParts || row is blood.intrinsics.IntrinsicId.RtBindBorrow || row is blood.intrinsics.IntrinsicId.SliceSub || row is blood.intrinsics.IntrinsicId.Lend
 }
 
@@ -381,6 +381,8 @@ priv fn flow_inherited_words(d: BodyDomains, sc: OriginScratch, path: OwnPathId)
     let at = Option<OwnPathId>.Some(path)
     while at is Option.Some(value) {
         if flow_path_any(d, sc, value, false) { return flow_path_words(d, sc, value, false) }
+        let same = flow_same(d, value)
+        if same != value && flow_path_any(d, sc, same, false) { return flow_path_words(d, sc, same, false) }
         at = d.tree.paths[blood.Ordinal.index(value)].up
     }
     Vec.filled(sc.word_stride.to_u64(), 0u64)

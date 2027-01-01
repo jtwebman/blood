@@ -362,19 +362,20 @@ test "flow_thin_depth: thin views cap at 8 layers on scalar and pair bases" {
     assert_pair_chain(blood.TyNode.Slice { elem: blood.Ordinal.of(0) })
 }
 
-test "flow_thin_depth: refined chains reach pair targets past 32 hops and cap at 64" {
+test "flow_thin_depth: refined chains reach pair targets as deep as types may nest" {
     let pair_base = view_base_nodes(2, blood.TyNode.Str)
     let (g40, env40, ty40) = refined_chain_nodes(40, pair_base, false)
     assert flow_thin_depth(g40, env40, .None, ty40, [], false) == .Some(1)
-    let (g64, env64, ty64) = refined_chain_nodes(64, pair_base, false)
-    assert flow_thin_depth(g64, env64, .None, ty64, [], false) == .Some(1)
-    let (g65, env65, ty65) = refined_chain_nodes(65, pair_base, false)
-    assert flow_thin_depth(g65, env65, .None, ty65, [], false) is .None
+    let deepest = MAX_TYPE_DEPTH.to_u64()
+    let (g_max, env_max, ty_max) = refined_chain_nodes(deepest, pair_base, false)
+    assert flow_thin_depth(g_max, env_max, .None, ty_max, [], false) == .Some(1)
+    let (g_over, env_over, ty_over) = refined_chain_nodes(deepest + 1, pair_base, false)
+    assert flow_thin_depth(g_over, env_over, .None, ty_over, [], false) is .None
     let u64_leaf = blood.TyNode.Int { signed: false, bits: 64 }
     let (g40u, env40u, ty40u) = refined_chain(40, u64_leaf, false)
     assert flow_thin_depth(g40u, env40u, .None, ty40u, [], false) == .Some(1)
-    let (g64u, env64u, ty64u) = refined_chain(64, u64_leaf, false)
-    assert flow_thin_depth(g64u, env64u, .None, ty64u, [], false) == .Some(1)
+    let (g_max_u, env_max_u, ty_max_u) = refined_chain(deepest, u64_leaf, false)
+    assert flow_thin_depth(g_max_u, env_max_u, .None, ty_max_u, [], false) == .Some(1)
 }
 
 test "flow_thin_depth: cyclic refined and view chains return none" {
@@ -618,11 +619,12 @@ test "flow_lends_slot: cap hits fail with Feature.Budget instead of guessing" {
 
 test "flow_lends_slot: bare refined Named caps and cycles fail with Feature.Budget" {
     let u64_base: Vec<blood.TyNode> = [blood.TyNode.Int { signed: false, bits: 64 }]
-    assert bare_refined_budget(65, u64_base.clone(), false)
-    assert bare_refined_budget(66, view_base_nodes(1, blood.TyNode.Int { signed: false, bits: 64 }), false)
+    let deepest = MAX_TYPE_DEPTH.to_u64()
+    assert bare_refined_budget(deepest + 1, u64_base.clone(), false)
+    assert bare_refined_budget(deepest + 2, view_base_nodes(1, blood.TyNode.Int { signed: false, bits: 64 }), false)
     assert bare_refined_budget(4, u64_base.clone(), true)
     // A recorded op span reports its Expr id, not the op index.
-    assert bare_refined_budget_at(65, u64_base.clone(), false, Option.Some(42u32), blood.Site.Expr { id: 42u32 })
+    assert bare_refined_budget_at(deepest + 1, u64_base.clone(), false, Option.Some(42u32), blood.Site.Expr { id: 42u32 })
     assert call_lends_slot_bare_refined(2, u64_base.clone(), false)? == false
-    assert call_lends_slot_bare_refined(64, u64_base, false)? == false
+    assert call_lends_slot_bare_refined(deepest, u64_base, false)? == false
 }

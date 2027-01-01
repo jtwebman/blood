@@ -639,6 +639,7 @@ pub fn pat_walk_cols(env: Env, mut s: State, p: std.meta.Pat, place: PatPlace, c
             PatPlan { normalized: Pat.Wild, rows: [bare] }
         }
         std.meta.PatNode.Bind { name } => PatPlan { normalized: Pat.Wild, rows: [PatRow { slots: [PatSlot { name: name.clone(), place: place.clone(), pres_local: env.pres_locals.pat_at(p.id) }], ..bare }] }
+        std.meta.PatNode.Typed => fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: "`e: Error` binds a failure at the head of a `catch` arm only" }])
         std.meta.PatNode.Bool { value } => pat_literal(env, mut s, std.meta.Literal.Bool { value }, place, at)?
         std.meta.PatNode.U64 { value } => pat_literal(env, mut s, std.meta.Literal.U64 { value }, place, at)?
         std.meta.PatNode.I64 { value } => pat_literal(env, mut s, std.meta.Literal.I64 { value }, place, at)?

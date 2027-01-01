@@ -1,0 +1,34 @@
+/// An atomic operation on what a pattern binds goes to the cell in the value that's matched (#4407).
+namespace blood.check;
+
+priv const CELL_MATCH_PRE: str = "namespace va\nstruct Hits { n: std.sync.Atomic<u64>, k: u64 }\nenum Opt { Some { h: Hits }, None }\nstruct Desk { hits: Opt }\nenum Cells { Bare, One { h: Hits }, Two { k: u64, h: Hits }, Deep { o: Opt }, Raw { a: std.sync.Atomic<u64> } }\nenum Far { F { c: Cells }, G }\nfn hits(k: u64) -> Hits { Hits { n: std.sync.Atomic.new<u64>(k), k } }\nfn eat(move h: Hits) -> u64 { h.n.load(.Acquire) }\nfn some(k: u64) -> Opt { Opt.Some { h: hits(k) } }\n"
+
+priv struct CellMatchMismatch { count: u64 }
+
+priv fn cell_match(mut wrong: u64, body: str, entry: str, want: str) fails { blood.drive.CloseFault, NotFound, blood.Unsupported, blood.eval.Gap, compiler.InvalidBir, blood.prove.OwnInvalid } {
+    let got = try { vals_code("${CELL_MATCH_PRE}$body\npub fn entry(k: u64) -> u64 { $entry }\n", "va.entry")? } catch {
+        blood.Rejected { diags } => "rejected: ${blood.code_name(diags[0].code)}"
+        e => fail e
+    }
+    if got != want { wrong += 1; let _ = dbg("$got, not $want: $body") }
+}
+
+test "an atomic operation on what a pattern binds is on the matched value's cell" {
+    let wrong = 0u64
+    let all = "f(Cells.One { h: hits(k) }) + f(Cells.Two { k, h: hits(k) }) + f(Cells.Deep { o: some(k) }) + f(Cells.Raw { a: std.sync.Atomic.new<u64>(k) }) + f(Cells.Bare)"
+    let cases: Vec<(str, str)> = [
+        ("fn f(d: Desk) -> u64 { match d.hits { .Some { h } => { h.n.store(3u64, .Release); h.n.load(.Acquire) }, .None => 0u64 } }", "f(Desk { hits: some(k) })")
+        ("fn f(d: view Desk) -> u64 { match d.hits { .Some { h } => h.n.load(.Acquire), .None => 0u64 } }", "f(Desk { hits: some(k) })")
+        ("fn f(c: Cells) -> u64 { match c { .One { h } => h.n.load(.Acquire), .Two { k, h } => k + h.n.load(.Acquire), .Deep { o: .Some { h } } => h.n.load(.Acquire), .Deep { .. } => 5u64, .Raw { a } => a.load(.Acquire), .Bare => 1u64 } }", all.clone())
+        ("fn f(c: Cells) -> u64 { match c { .One { h } | .Two { h, .. } => h.n.load(.Acquire), _ => 0u64 } }", all.clone())
+        ("fn f(c: Cells) -> u64 { match c { .Two { k, h } if k > 100u64 => k + h.k, .Two { k, h } => k + h.n.load(.Acquire), _ => 0u64 } }", all.clone())
+        ("fn f(x: Far) -> u64 { match x { .F { c: .Deep { o: .Some { h } } } => h.n.load(.Acquire), .F { c: .Two { k: 3u64, h } } => h.k, _ => 0u64 } }", "f(Far.F { c: Cells.Deep { o: some(k) } }) + f(Far.G)")
+        ("fn f(d: Desk) -> u64 { let .Some { h } = d.hits else { return 0u64 }; h.n.load(.Acquire) }", "f(Desk { hits: some(k) })")
+        ("fn f(a: Opt, b: Opt) -> u64 { match (a, b) { (.Some { h }, .Some { h: g }) => h.n.load(.Acquire) + g.k, _ => 0u64 } }", "f(some(k), some(k))")
+        ("fn f(k: u64) -> u64 { let o = some(k); let n = if o is .Some { h } { h.n.load(.Acquire) } else { 0u64 }; if o is .Some { h } { h.n.store(n, .Release); h.n.load(.Acquire) } else { n } }", "f(k)")
+        ("fn f(move o: Opt) -> u64 { match o { .Some { h } => eat(h), .None => 0u64 } }", "f(some(k))")
+    ]
+    for (body, entry) in cases { cell_match(mut wrong, body, entry, "accepted")? }
+    cell_match(mut wrong, "fn f(o: Opt) -> u64 { match o { .Some { h } => eat(h), .None => 0u64 } }", "f(some(k))", "not_copyable")?
+    if wrong > 0 { fail CellMatchMismatch { count: wrong } }
+}

@@ -24,8 +24,10 @@ fail `BadSignature` rather than trapping, and in a server handshake fail `Rule.I
 (`rsa_pss_rsae_*`, `rsa_pss_pss_*`); PKCS#1 v1.5 is certificate-only.
 
 `ServerIdentity.from_pem` loads a leaf-first chain (up to 8 certificates) and an unencrypted
-key: PKCS#8 (Ed25519, P-256/P-384, two-prime RSA), SEC1 (P-256/P-384), or PKCS#1 (two-prime RSA); encrypted keys are rejected. It
-checks links, CA/usage constraints, RSA CRT relations and key correspondence. `ServerKey` is a public type with private fields wrapped behind linear `WipeGuard` (cleared via `wipe`); RSA needs an `rsaEncryption` leaf key.
+key: PKCS#8 (Ed25519, P-256/P-384, two-prime RSA), SEC1 (P-256/P-384), or PKCS#1 (two-prime RSA); encrypted keys are rejected. Text
+around the PEM blocks and an `EC PARAMETERS` block are passed over; any other label is `BadPem`. It
+checks links, usage constraints, RSA CRT relations and key correspondence. The leaf may be marked
+as a CA, as `openssl req -x509` makes them, but this client refuses such a leaf (`CaAsLeaf`). `ServerKey` is a public type with private fields wrapped behind linear `WipeGuard` (cleared via `wipe`); RSA needs an `rsaEncryption` leaf key.
 The client checks chain, trust store, time and SAN DNS/IP; common names never establish identity.
 
 `Cert.sans(der)` returns supported names in certificate order as `Cert.San` values: `Dns(str)`,

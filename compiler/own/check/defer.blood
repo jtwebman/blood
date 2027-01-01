@@ -125,7 +125,7 @@ priv fn check_push_sig_fields(g: blood.cfg.Cfg, env: blood.Sigs, mut m: TypeMemo
 /// when `staged_target_can_borrow` (`lower_bir.blood`) is guaranteed to return `true` after
 /// monomorphization, failing closed to `false` on unknown/overflowed/parametric mismatches.
 priv fn check_cfg_arg_can_lend(g: blood.cfg.Cfg, env: blood.Sigs, mut m: TypeMemo, pty: blood.TyId, target_ty: blood.TyId) -> bool {
-    let cap = 128u64
+    let arg_seen: Set<ArgKey> = Set.new()
     let arg_list: Vec<ArgKey> = []
     let arg_has_str = false
     let arg_has_u8 = false
@@ -133,8 +133,8 @@ priv fn check_cfg_arg_can_lend(g: blood.cfg.Cfg, env: blood.Sigs, mut m: TypeMem
     while work.len() > 0 {
         let raw = work.pop() ?? break
         let .Some(k) = check_unwrap_key(g, env, mut m, raw) else { return false }
-        if arg_list.contains(k) { continue }
-        if arg_list.len() >= cap { return false }
+        if !arg_seen.insert(k) { continue }
+        if arg_list.len() >= TYPE_WALK_LIMIT { return false }
         arg_list.push(k)
         let node = try { tm_node(g.header.hash, g.types, env, 0u32, m, k.home, k.ty)? } catch { blood.Unsupported { .. } => return false }
         match node {
@@ -147,14 +147,13 @@ priv fn check_cfg_arg_can_lend(g: blood.cfg.Cfg, env: blood.Sigs, mut m: TypeMem
             _ => ()
         }
     }
-    let seen: Vec<ArgKey> = []
+    let seen: Set<ArgKey> = Set.new()
     work.push(ArgKey { home: 0u32, ty: target_ty })
     while work.len() > 0 {
         let raw = work.pop() ?? break
         let .Some(k) = check_unwrap_key(g, env, mut m, raw) else { return false }
-        if seen.contains(k) { continue }
-        if seen.len() >= cap { return false }
-        seen.push(k)
+        if !seen.insert(k) { continue }
+        if seen.len() > TYPE_WALK_LIMIT { return false }
         let node = try { tm_node(g.header.hash, g.types, env, 0u32, m, k.home, k.ty)? } catch { blood.Unsupported { .. } => return false }
         let elem_opt: Option<blood.TyId> = match node {
             blood.TyNode.Slice { elem } | blood.TyNode.View { elem } | blood.TyNode.Mut { elem } => .Some(elem)
@@ -181,8 +180,10 @@ priv fn check_cfg_arg_can_lend(g: blood.cfg.Cfg, env: blood.Sigs, mut m: TypeMem
     false
 }
 /// Whether `target_ty` is guaranteed to satisfy `staged_target_can_borrow` for staged arg type `pty`,
-/// reusing `ctx.memo` and `ctx.borrows_memo`.
+/// reusing `ctx.memo`, `ctx.borrows_memo` and `ctx.lend_memo`.
 priv fn check_call_target_defers(g: blood.cfg.Cfg, env: blood.Sigs, mut ctx: CheckTempCtx, pty: blood.TyId, target_ty: blood.TyId) -> bool {
+    let asked = (blood.Ordinal.index(pty), blood.Ordinal.index(target_ty))
+    if ctx.lend_memo.get_cloned(asked) is .Some(known) { return known }
     let m = std.mem.take(mut ctx.memo) ?? type_memo_new()
     let bdone = std.mem.take(mut ctx.borrows_memo)
     let stack: Vec<u32> = []
@@ -190,6 +191,7 @@ priv fn check_call_target_defers(g: blood.cfg.Cfg, env: blood.Sigs, mut ctx: Che
     ctx.borrows_memo = move bdone
     let ok = borrows && check_cfg_arg_can_lend(g, env, mut m, pty, target_ty)
     ctx.memo = .Some(move m)
+    ctx.lend_memo.insert(asked, ok)
     ok
 }
 /// Strict under-approximation of `staged_escape_target_can_borrow` (`lower_bir.blood`): transitive

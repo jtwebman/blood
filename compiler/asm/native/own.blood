@@ -6,6 +6,10 @@ namespace compiler
 /// block's slot state; after either path the same kill list releases owners.
 fn NativeCode.counted(mut c: NativeCode, b: NativeBody, own: FnOwnership, mut states: Vec<SlotState>, inst: BirInst) fails { NativeGap } {
     let info = own.blocks[c.bi].insts[c.ii]
+    if b.sites.staged.len() > 0 && c.staged_const(b, inst)? {
+        if info.changes.len() > 0 { step_ownership(mut states, info) }
+        return
+    }
     c.prepare(b, inst)?
     let moved = if inst.ownership is .Some(row) {
         if inst.op is .LoadPlace { dst, place } && native_load_copy_ok(inst.ownership, dst, place) {
@@ -36,6 +40,26 @@ fn NativeCode.counted(mut c: NativeCode, b: NativeBody, own: FnOwnership, mut st
     for r in info.dead_uses { c.reg_drop(b, own, r, native_consumed(own, info, inst.op, r, moved)) }
     if info.unused_def is .Some(r) { c.reg_drop(b, own, r, false) }
 }
+
+/// Emits `inst` if it only moves a staged constant around: the fill stores the address, and
+/// loading or dropping what lives in `.rodata` takes no code. Says whether it did.
+priv fn NativeCode.staged_const(mut c: NativeCode, b: NativeBody, inst: BirInst) -> bool fails { NativeGap } {
+    match inst.op {
+        .LoadConstDef { dst, .. } => return b.sites.staged_reg(dst)
+        .StorePlace { place, .. } if place.projections.len() == 0 => {
+            let .Some(def) = b.sites.staged_slot(place.root) else { return false }
+            c.global(b, def)?
+            c.st(.Fp, b.local(place.root), .Ptr)
+            return true
+        }
+        _ => ()
+    }
+    match inst.ownership {
+        .Some(.Drop { access, .. }) => b.sites.staged_slot(access_place(access).root) is .Some
+        .Some(.DropValue { src }) => b.sites.staged_reg(operand_reg(src))
+        _ => false
+    }
+}
 priv fn NativeCode.full(mut c: NativeCode, b: NativeBody, slot: u32, live: bool) {
     let off = b.frame.guard[slot.to_u64()]
     if off == 0 { return }
@@ -47,7 +71,7 @@ fn NativeCode.init_owners(mut c: NativeCode, b: NativeBody, own: FnOwnership) fa
     for i in 0..b.f.slots.len() {
         let local = b.f.slots[i].kind is .Local | .Temp
         c.full(b, i.to_u32(), !local)
-        if local && own.slots[i].needs_zero && b.slot(i.to_u32()).depth != 0 {
+        if local && own.slots[i].needs_zero && b.slot(i.to_u32()).depth != 0 && !b.frame.indirect[i] {
             c.slot_addr(b, .Ptr, i.to_u32())
             c.zero(.Ptr, 0, b.slot(i.to_u32()).size)
         }
@@ -64,14 +88,14 @@ fn NativeCode.reg_glue(mut c: NativeCode, b: NativeBody, r: u32, verb: str) {
 }
 fn NativeCode.reg_drop(mut c: NativeCode, b: NativeBody, own: FnOwnership, r: u32, moved: bool) {
     let flags = own.regs[r.to_u64()]
-    if flags.borrowed { return }
+    if flags.borrowed || b.sites.staged_reg(r) { return }
     if !moved { c.reg_glue(b, r, "drop") }
     if flags.needs_zero { c.clear_reg(b, r) }
 }
 fn NativeCode.slot_drop(mut c: NativeCode, b: NativeBody, own: FnOwnership, states: Vec<SlotState>, slot: u32, clear: bool) fails { NativeGap } {
     let i = slot.to_u64()
     let ty = b.f.slots[i].ty
-    if own.slots[i].borrowed || states[i] is .Uninit || !b.sites.glue.contains(ty) { return }
+    if own.slots[i].borrowed || states[i] is .Uninit || !b.sites.glue.contains(ty) || b.sites.staged_slot(slot) is .Some { return }
     c.slot_addr(b, .A0, slot)
     c.glue(b, ty, "drop")
     if clear && own.slots[i].needs_zero {

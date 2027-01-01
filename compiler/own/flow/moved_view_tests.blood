@@ -540,10 +540,11 @@ fn use_s(s: str) -> u64 { let _ = s; 1u64 }
     let deliver_mut = "${hdr}fn run<T: std.Storable>(mut out: Reply<T>, move found: std.Option<Reply<T>>, move other: Reply<T>) { out = unwrap_or(move found, move other) }\n"
     let deliver_esc = "${hdr}fn run<T: std.Storable>(move init: Reply<T>, move found: std.Option<Reply<T>>, move other: Reply<T>) { let out = move init; put_or(mut out, move found, move other); send(move out) }\n"
     let deliver_id = "${hdr}fn run<T: std.Storable>(move r: Reply<T>) { send(id_any(move r)) }\n"
-    // Negative: unbounded/mixed type params and slice-bearing sources (including `T: std.Storable`
-    // as a target, since `T` may instantiate to `str`) keep their `handed_out` loans.
+    // What the callees say they give back is all moved on, whatever `T` holds.
     let unbounded = "${hdr}fn run<T>(move found: std.Option<Reply<T>>, move other: Reply<T>) { send(unwrap_or(move found, move other)) }\n"
     let mixed_param = "${hdr}fn run<X: std.Storable, Y>(move found: std.Option<Reply2<X, Y>>, move other: Reply2<X, Y>) { send2(unwrap_or(move found, move other)) }\n"
+    // Negative: slice-bearing sources (including `T: std.Storable` as a target, since `T` may
+    // instantiate to `str`) keep their `handed_out` loans.
     let ref_sibling = "${hdr}fn first_ref<T>(move x: RefReply<T>) -> [u64] { std.buf.slice<u64>(x.ys[0].items, 0, 1) }\nfn run<T: std.Storable>(move r: Reply<T>, mut ys: [std.Vec<u64>]) -> u64 { let v = first_ref(RefReply { r: move r, ys }); ys[0] = std.Vec.new<u64>(); v[0] }\n"
     let slice_src = "${hdr}fn run<T: std.Storable>(mut s: [T], move repl: T, f: fn(move [T]) -> str) -> u64 { let sc = s; let v = f(move sc); s[0] = move repl; use_s(v) }\n"
     let storable_dst = "${hdr}fn run<T: std.Storable>(mut s: [str], f: fn(move [str]) -> T, use_t: fn(T) -> u64) -> u64 { let sc = s; let v = f(move sc); s[0] = \"x\".clone(); use_t(v) }\n"
@@ -554,8 +555,8 @@ fn use_s(s: str) -> u64 { let _ = s; 1u64 }
         ("deliver_mut", deliver_mut, "accepted"),
         ("deliver_esc", deliver_esc.clone(), "accepted"),
         ("deliver_id", deliver_id, "accepted"),
-        ("unbounded", unbounded, "view_escapes"),
-        ("mixed_param", mixed_param, "view_escapes"),
+        ("unbounded", unbounded, "accepted"),
+        ("mixed_param", mixed_param, "accepted"),
         ("ref_sibling", ref_sibling, "live_view"),
         ("slice_src", slice_src, "live_view"),
         ("storable_dst", storable_dst, "live_view"),

@@ -1681,6 +1681,22 @@ test "slice helpers work directly on linear structs and Atomics" {
     Vec.drain_with<std.sync.Atomic<u64>>(move av, { move x: std.sync.Atomic<u64> => let _ = x.into_inner() })
 }
 
+test "contains finds an item at any place, in a list, a part of one and an array" {
+    let v: Vec<u64> = [i * 3 for i: u64 in 0..50]
+    for n: u64 in 0..51 {
+        let part: [u64] = v[0..n]
+        for i: u64 in 0..50 { assert part.contains(i * 3) == (i < n) }
+        assert !part.contains(1)
+    }
+    assert !v[1..].contains(0) && v[1..].contains(147)
+    let words = ["one", "two"]
+    assert words.contains("two") && !words.contains("tw") && !words[..1].contains("two")
+    let bytes: [u8] = b"a,b"
+    assert bytes.contains(44) && !bytes.contains(0)
+    let none: [str] = []
+    assert !none.contains("")
+}
+
 // ── Stable sorting ───────────────────────────────────────────────────────────────────────────────
 
 test "stable sort preserves order and ties on fixed small and medium slices" {

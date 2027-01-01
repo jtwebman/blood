@@ -1821,13 +1821,13 @@ test "own types: own_unwrap_refined matches oracle across fast, named, param, sl
     let f_ref_empty: Vec<FrameKey> = [FrameKey { table: TypeTable.Sig { row: 6u32 }, scope: VariantScope.Any, args: [] }]
     assert tt_check_unwrap(types, env, f_ref_empty, ArgKey { home: 1u32, ty: blood.Ordinal.of(0u64) }) is Option.None
 
-    // Exact MAX_TYPE_DEPTH boundary: 63 hops unwrap to u64, 64 hops exhaust fuel and return None.
+    // Exact MAX_TYPE_DEPTH boundary: one hop fewer unwraps to u64, that many exhaust fuel and return None.
     let chain_sigs: Vec<blood.Sig> = []
     let chain_edges: Vec<Vec<Option<u32>>> = []
     let chain_slot: Vec<u32> = []
     let chain_defs: Vec<blood.Hash> = []
     let chain_names: Vec<str> = []
-    for i in 0u64..64u64 {
+    for i in 0u64..MAX_TYPE_DEPTH.to_u64() {
         chain_slot.push(i.to_u32())
         chain_defs.push(blood.Hash { a: 200u64 + i, b: 0, c: 0, d: 0 })
         chain_names.push("p.C$i")
@@ -1840,7 +1840,7 @@ test "own types: own_unwrap_refined matches oracle across fast, named, param, sl
         }
     }
     let chain_env = blood.Sigs { slot: chain_slot, defs: chain_defs, sigs: chain_sigs, edges: chain_edges, names: chain_names }
-    let chain_types = blood.Types { nodes: [tt_named0(62), tt_named0(63)] }
+    let chain_types = blood.Types { nodes: [tt_named0((MAX_TYPE_DEPTH - 2u32).to_u16()), tt_named0((MAX_TYPE_DEPTH - 1u32).to_u16())] }
     assert tt_check_unwrap(chain_types, chain_env, no_frames, ArgKey { home: 0u32, ty: blood.Ordinal.of(0u64) }) is Option.Some
     assert tt_check_unwrap(chain_types, chain_env, no_frames, ArgKey { home: 0u32, ty: blood.Ordinal.of(1u64) }) is Option.None
 }
@@ -2778,7 +2778,7 @@ test "own types: collect_view_paths cut flag, unused-type vpath skip, and seed_o
     // Unused Cycle<Closure> (5) is still tracked in type_closure, while used locals stay exact.
     let deep_nodes = nodes.clone()
     let deep_ty: u64 = 3
-    for _: u32 in 0u32..(MAX_TYPE_DEPTH - 2u32) {
+    for _: u32 in 0u32..(MAX_TYPE_DEPTH - 4u32) {
         deep_nodes.push(blood.TyNode.Buf { elem: blood.Ordinal.of(deep_ty) })
         deep_ty = deep_nodes.len() - 1
     }
@@ -2789,12 +2789,21 @@ test "own types: collect_view_paths cut flag, unused-type vpath skip, and seed_o
     assert !tt_has_catch_all(d_skip, blood.Ordinal.of(0))
     assert !tt_has_catch_all(d_skip, blood.Ordinal.of(1))
 
-    // Unused Cycle<view u64> (3) still warms pre_cl_om so a 62-deep wrapper does not cut at
-    // MAX_TYPE_DEPTH into a catch-all root, while a used Cycle<Closure> (5) stays a catch-all.
+    // A wrapper as deep as is allowed isn't a catch-all root, while a used Cycle<Closure> (5) is.
+    // Two levels more reach the cycle's own fields at MAX_TYPE_DEPTH: refused as too deep.
+    let over_nodes = deep_nodes.clone()
+    over_nodes.push(blood.TyNode.Buf { elem: blood.Ordinal.of(deep_ty) })
+    over_nodes.push(blood.TyNode.Buf { elem: blood.Ordinal.of(deep_ty + 1) })
+    let over_ty = over_nodes.len() - 1
     let g_deep = tt_empty_cfg_with_locals(move deep_nodes, [deep_ty, 5])?
+    let g_over = tt_empty_cfg_with_locals(move over_nodes, [over_ty])?
     let m_cold = type_memo_new()
     let om_cold = origin_memo_new()
-    assert key_has_origin(blood.zero_hash(), g_deep.types, env, mut m_cold, mut om_cold, ArgKey { home: 0u32, ty: blood.Ordinal.of(deep_ty) }, ScopeOriginKind.Closure, 0u32)
+    assert key_has_origin(blood.zero_hash(), g_over.types, env, mut m_cold, mut om_cold, ArgKey { home: 0u32, ty: blood.Ordinal.of(over_ty) }, ScopeOriginKind.Closure, 0u32)
+    assert try { let _ = build_body_domains(g_over, env)?; false } catch {
+        blood.Unsupported { feature: .Link { stop: .NominalDepth }, .. } => true
+        _ => false
+    }
     let d_deep = build_body_domains(g_deep, env)?
     assert !tt_has_catch_all(d_deep, blood.Ordinal.of(0))
     assert tt_has_catch_all(d_deep, blood.Ordinal.of(1))
@@ -3198,13 +3207,13 @@ test "own types: reaches_fn memoizes shared tuple and array DAGs and preserves c
     assert !own_ty_reaches_fn_or_rec(dh, sep_types, wrap_env, mut sep_m2, mut sep_st2, mut sep_d2, blood.Ordinal.of(3))
     assert own2[4].kind is CopyKind.Bits && own2[4].holds_ref && !own2[4].reaches_fn
 
-    // 5. Depth-cap non-poisoning: D70 fails closed at MAX_TYPE_DEPTH, then D10 with the same memo is false.
+    // 5. Depth-cap non-poisoning: the deepest fails closed at MAX_TYPE_DEPTH, then D10 with the same memo is false.
     let deep_nodes: Vec<blood.TyNode> = [
         blood.TyNode.Int { signed: false, bits: 64 },
         blood.TyNode.View { elem: blood.Ordinal.of(0) },
     ]
     let deep_cur: u64 = 1u64
-    for _n in 0u64..70u64 {
+    for _n in 0u32..(MAX_TYPE_DEPTH + 6u32) {
         let next = deep_nodes.len()
         deep_nodes.push(blood.TyNode.Tuple { items: [blood.Ordinal.of(deep_cur)] })
         deep_cur = next
@@ -5075,8 +5084,8 @@ test "own types: sig_named_body_holds_ref seeds p.home frame and Enum guard" {
         },
     })
     let rec_slot = blood.SlotPath { slots: [0] }
-    assert !sig_named_body_holds_ref(node_env, 0, rec_slot, 1, 61u32, true)
-    assert sig_named_body_holds_ref(node_env, 0, rec_slot, 1, 62u32, true)
+    assert !sig_named_body_holds_ref(node_env, 0, rec_slot, 1, MAX_TYPE_DEPTH - 3u32, true)
+    assert sig_named_body_holds_ref(node_env, 0, rec_slot, 1, MAX_TYPE_DEPTH - 2u32, true)
 
     let list_env = tt_rec_env(blood.Sig {
         hash: blood.zero_hash(),
@@ -5097,8 +5106,8 @@ test "own types: sig_named_body_holds_ref seeds p.home frame and Enum guard" {
             ownership: blood.DeclOwnership.Copy,
         },
     })
-    assert !sig_named_body_holds_ref(list_env, 0, rec_slot, 1, 62u32, true)
-    assert sig_named_body_holds_ref(list_env, 0, rec_slot, 1, 63u32, true)
+    assert !sig_named_body_holds_ref(list_env, 0, rec_slot, 1, MAX_TYPE_DEPTH - 2u32, true)
+    assert sig_named_body_holds_ref(list_env, 0, rec_slot, 1, MAX_TYPE_DEPTH - 1u32, true)
 
     let bad_env = tt_rec_env(blood.Sig {
         hash: blood.zero_hash(),
@@ -5138,7 +5147,7 @@ test "own types: sig_named_body_holds_ref seeds p.home frame and Enum guard" {
             ownership: blood.DeclOwnership.Copy,
         },
     })
-    assert sig_named_body_holds_ref(ref_node_env, 0, rec_slot, 1, 61u32, false)
+    assert sig_named_body_holds_ref(ref_node_env, 0, rec_slot, 1, MAX_TYPE_DEPTH - 3u32, false)
 
     let ref_list_env = tt_rec_env(blood.Sig {
         hash: blood.zero_hash(),
@@ -5161,7 +5170,7 @@ test "own types: sig_named_body_holds_ref seeds p.home frame and Enum guard" {
             ownership: blood.DeclOwnership.Copy,
         },
     })
-    assert sig_named_body_holds_ref(ref_list_env, 0, rec_slot, 1, 62u32, false)
+    assert sig_named_body_holds_ref(ref_list_env, 0, rec_slot, 1, MAX_TYPE_DEPTH - 2u32, false)
 }
 
 test "type_param_storable accepts direct empty-inner grant and rejects non-empty inner or non-Storable evidence" {

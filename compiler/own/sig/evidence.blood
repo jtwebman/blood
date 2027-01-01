@@ -215,7 +215,7 @@ priv fn sg_callee_op_kind(env: blood.Sigs, callee: blood.Callee) -> CalleeOpKind
     }
 }
 
-/// Bounds-check an evidence row index and recursion depth (`MAX_TYPE_DEPTH = 64`), failing
+/// Bounds-check an evidence row index and recursion depth (`MAX_TYPE_DEPTH`), failing
 /// with `sg_malformed(n)` on overflow or out-of-range access.
 @inline
 priv fn evidence_impl_idx(ev_table_len: u64, n: u32, ev: blood.EvidenceId, depth: u32) -> u64 fails { blood.Unsupported } {

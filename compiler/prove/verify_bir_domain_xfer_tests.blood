@@ -6051,7 +6051,9 @@ test "vb_access_writes_place, AtomicWrite deref-mut write (c65), and InteriorMut
     let aw_cas = vt_inst(compiler.BirOp.AtomicCmpXchg { dst: 2, target: compiler.AtomTarget.Place { place: dm_u64.clone() }, expected: 0, desired: 1, width: compiler.AtomWidth.U64, ok: 0, fail_order: 0 })
     assert vb_inst_deref_mut_write(aw_st) && vb_inst_deref_mut_write(aw_rmw) && vb_inst_deref_mut_write(aw_cas)
     assert !vb_inst_deref_mut_write(vt_inst(compiler.BirOp.AtomicLoad { dst: 2, target: compiler.AtomTarget.Place { place: dm_u64 }, width: compiler.AtomWidth.U64, order: 0 }))
-    assert !vb_inst_deref_mut_write(vt_inst(compiler.BirOp.AtomicStore { target: compiler.AtomTarget.Place { place: dv_u64 }, val: 1, width: compiler.AtomWidth.U64, order: 0 }))
+    // Through a shared `view` too: that's how an `@interior_mut` cell is written, and a load there still isn't a write.
+    assert vb_inst_deref_mut_write(vt_inst(compiler.BirOp.AtomicStore { target: compiler.AtomTarget.Place { place: dv_u64.clone() }, val: 1, width: compiler.AtomWidth.U64, order: 0 }))
+    assert !vb_inst_deref_mut_write(vt_inst(compiler.BirOp.AtomicLoad { dst: 2, target: compiler.AtomTarget.Place { place: dv_u64 }, width: compiler.AtomWidth.U64, order: 0 }))
     assert !vb_inst_deref_mut_write(vt_inst(compiler.BirOp.AtomicStore { target: compiler.AtomTarget.Place { place: vt_place_of(0) }, val: 1, width: compiler.AtomWidth.U64, order: 0 }))
     assert !vb_inst_deref_mut_write(vt_inst(compiler.BirOp.AtomicStore { target: compiler.AtomTarget.Addr { addr: 0 }, val: 1, width: compiler.AtomWidth.U64, order: 0 }))
     assert bir_slot_hazard(aw_st, 0) && !bir_slot_hazard(vt_inst(compiler.BirOp.AtomicLoad { dst: 2, target: compiler.AtomTarget.Place { place: vt_place_of(0) }, width: compiler.AtomWidth.U64, order: 0 }), 0)

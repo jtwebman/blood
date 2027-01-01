@@ -426,7 +426,8 @@ priv fn plan_walk_block(ctx: PlanSlotCtx, bctx: PlanBlockCtx, bi: u64, mut memo:
         let oi = ctx.g.blocks.rows[bi].ops[pos]
         let i = blood.Ordinal.index(oi)
         plan_drops_at(ctx, bctx, base_op + i, mut memo, mut occ, mut w, mut out)?
-        let count = bctx.p.temps.ops[i].len()
+        // An elided read is never written, so it fills no staging slot either.
+        let count = if ctx.env.op_elide_read(oi) { 0 } else { bctx.p.temps.ops[i].len() }
         let has_effects = i < ctx.env.ops.len() && ctx.env.ops[i].step_effects.len() == count
         for si in 0..count {
             let effect = if has_effects { ctx.env.ops[i].step_effects[si] }
