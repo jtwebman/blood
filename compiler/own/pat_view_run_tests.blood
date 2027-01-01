@@ -106,3 +106,11 @@ test "so is one deeper down, behind a guard, and in what's kept or moved" {
     let h = pr_taken(move o)
     assert h.n.load(.Acquire) == 6 && h.name == "hits3"
 }
+
+test "a nested atomic stays borrowed across two option switches and a guarded sibling" {
+    let c = PrCells.Deep { o: .Some(.Some(std.sync.Atomic.new<u64>(17))) }
+    assert pr_cells(c) == 17
+    assert pr_cells(c) == 18
+    assert pr_cells(PrCells.Deep { o: .Some(.None) }) == 1000
+    assert pr_cells(PrCells.Deep { o: .None }) == 2000
+}

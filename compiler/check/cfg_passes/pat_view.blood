@@ -1425,10 +1425,21 @@ priv fn pat_view_inner_switches(env: Env, g: blood.cfg.Cfg, types: blood.Types, 
         if sc.temp_val_uses[ti] != 0u32 || out.any(|o| o.on == on) { continue }
         let .Some(read_oi) = sc.temp_def[ti] else { continue }
         if sc.op_block[read_oi.to_u64()] != bi.to_u32() { continue }
-        let blood.cfg.Op.Read { site, .. } = g.ops.rows[read_oi.to_u64()] else { continue }
+        // A slot-bound switch may already have borrowed the nested discriminant.
+        // It still proves the path used by its payload bindings. Never lend it twice.
+        let (site, on_ty) = match g.ops.rows[read_oi.to_u64()] {
+            blood.cfg.Op.Read { site, .. } => (site, g.temp_ty(on))
+            blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.Lend, args, .. } if args.len() == 1 => {
+                let blood.cfg.Arg.Site { site } = args[0] else { continue }
+                let place = g.uses.rows[blood.Ordinal.index(site)].place
+                let raw = g.places.rows[blood.Ordinal.index(place)].ty
+                if !pat_view_ty_is_view_of(types, g.temp_ty(on), raw) { continue }
+                (site, raw)
+            }
+            _ => continue
+        }
         let u = g.uses.rows[blood.Ordinal.index(site)]
         if sc.site_uses[blood.Ordinal.index(site)] != 1u32 || !pat_view_is_borrow_read(u.how) { continue }
-        let on_ty = g.temp_ty(on)
         if !pat_view_is_enum(env, types, on_ty) || !pat_view_is_cell(mut query, env, types, on_ty) { continue }
         let pl = g.places.rows[blood.Ordinal.index(u.place)]
         if pl.root is blood.cfg.Root.Temp { temp } && pl.steps.len() != 0 && pat_view_temp_is_view(g, types, temp) {
@@ -1693,7 +1704,11 @@ priv fn pat_view_apply(env: Env, mut g: blood.cfg.Cfg, mut types: blood.Types, s
         switch_view_ty[ti] = .Some(view_ty[li])
         site_done[ui] = true
     }
-    for o in inner { switch_view_ty[blood.Ordinal.index(o.on)] = .Some(pat_view_ensure_ty(mut types, g.temp_ty(o.on))) }
+    for o in inner {
+        if g.ops.rows[o.read_oi.to_u64()] is blood.cfg.Op.Read {
+            switch_view_ty[blood.Ordinal.index(o.on)] = .Some(pat_view_ensure_ty(mut types, g.temp_ty(o.on)))
+        }
+    }
     for o in inner {
         let vt = switch_view_ty[blood.Ordinal.index(o.on)] ?? continue
         let read_id: blood.cfg.OpId = blood.Ordinal.of(o.read_oi.to_u64())
