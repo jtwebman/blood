@@ -4054,6 +4054,21 @@ test "Net.Live local_addr and peer_addr name both ends of IPv4 and IPv6 sockets"
     }
 }
 
+test "SimNet preserves both socket addresses when an event loop takes back an accepted descriptor" {
+    provide { std.os.Libc, std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimNet } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let service = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
+        let client = std.sys.Net.connect(service, .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let raw = std.os.into_raw(std.sys.Net.accept(listener)?)
+        let server = std.os.from_raw(raw)
+        defer std.sys.Net.close_quiet(move server)
+        assert std.sys.Net.local_addr(server)? == service
+        assert std.sys.Net.peer_addr(server)? == std.sys.SocketAddr.localhost(std.sys.Net.local_port(client)?)
+    }
+}
+
 test "SimNet local_addr and peer_addr name both ends of IPv4 and IPv6 sockets" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimNet } {
         check_socket_names(std.sys.SocketAddr.localhost(0u16))?

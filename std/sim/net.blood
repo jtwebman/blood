@@ -2601,10 +2601,10 @@ pub layer SimNet: std.sys.Net needs { NetCtrl, ClockCtrl, TapeCtrl } {
         NetCtrl.local_port(simnet_decode_fd(fd)?)?
     }
     fn local_addr(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
-        NetCtrl.socket_name(fd.raw, false)?
+        NetCtrl.socket_name(simnet_decode_fd(fd)?, false)?
     }
     fn peer_addr(fd: std.os.Fd) -> std.sys.SocketAddr fails { std.sys.IoError } {
-        NetCtrl.socket_name(fd.raw, true)?
+        NetCtrl.socket_name(simnet_decode_fd(fd)?, true)?
     }
     fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
         if bytes.len() == 0 { return }
