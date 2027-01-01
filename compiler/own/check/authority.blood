@@ -344,7 +344,12 @@ priv fn check_handles_writable(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains
         if step is blood.PathStep.Deref {
             let hk = path_handle(d, at)
             if hk == HandleKind.Storage || hk == HandleKind.Slice {
-                if !check_subtree_handles_writable(g, env, d, flow, cur, at) { return .ReadOnly }
+                // A truncation marker (`sg_trunc_path`) stands for the handles behind `at`. A value
+                // that owns all it holds has none, whatever slot covers it.
+                let m = std.mem.take(mut memo) ?? type_memo_new()
+                let reaches = hk == HandleKind.Slice || check_place_reaches_handle(g, env, d, at, mut m)
+                memo = .Some(move m)
+                if reaches && !check_subtree_handles_writable(g, env, d, flow, cur, at) { return .ReadOnly }
             } else if !check_handle_lent_mut(g, env, d, flow, cur, at) {
                 return .ReadOnly
             }
@@ -468,6 +473,27 @@ priv fn check_value_handles_writable(
         .None => .Ok
     }
 }
+/// Whether the value at `at` may hold a handle, by its type (`check_type_reaches_handle_in`). A
+/// step the type cannot place (a cycle folded by `sg_widen_change_into`) names something inside
+/// the last value it can, so that one answers for it.
+priv fn check_place_reaches_handle(
+    g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, at: OwnPathId, mut memo: TypeMemo,
+) -> bool {
+    let ix = blood.Ordinal.index(at)
+    let .Some(ty) = flow_root_ty(g, d.tree.paths[ix].root) else { return true }
+    let steps = if d.tree.paths[ix].has_element && flow_ty_node_in(g, env, mut memo, ty, d.tree.paths[ix].steps) is Option.None {
+        match check_collapsed_steps_in(g, env, mut memo, ty, d.tree.paths[ix].steps) {
+            Option.Some { value: past } => past
+            Option.None => d.tree.paths[ix].steps.clone(),
+        }
+    } else {
+        d.tree.paths[ix].steps.clone()
+    }
+    while steps.len() > 0 && own_project_key(g.header.hash, g.types, env, mut memo, ty, steps) is Option.None {
+        steps.truncate(steps.len() - 1)
+    }
+    check_type_reaches_handle_in(g, env, mut memo, ty, steps)
+}
 /// The view slots a write at the open position `at` may go through (`ElementAt.Open`): each slot at
 /// or under `at` and behind no `view`, plus the catch-alls holding what a type cut folded there.
 /// Empty when the value reaches no handle.
@@ -476,17 +502,7 @@ priv fn check_open_slots(
 ) -> Vec<OwnPathId> {
     let out: Vec<OwnPathId> = []
     let ix = blood.Ordinal.index(at)
-    if flow_root_ty(g, d.tree.paths[ix].root) is Option.Some { value: ty } {
-        let steps = if d.tree.paths[ix].has_element && flow_ty_node_in(g, env, mut memo, ty, d.tree.paths[ix].steps) is Option.None {
-            match check_collapsed_steps_in(g, env, mut memo, ty, d.tree.paths[ix].steps) {
-                Option.Some { value: past } => past
-                Option.None => d.tree.paths[ix].steps.clone(),
-            }
-        } else {
-            d.tree.paths[ix].steps.clone()
-        }
-        if !check_type_reaches_handle_in(g, env, mut memo, ty, steps) { return out }
-    }
+    if !check_place_reaches_handle(g, env, d, at, mut memo) { return out }
     let (root, fold, catch_slot) = match flow_root(d, d.tree.paths[ix].root) {
         Option.Some { value: rp } => flow_open_anchor_slots(d, rp, d.tree.paths[ix].steps, at),
         Option.None => (at, Option<OwnPathId>.None, Option<OwnPathId>.None),
@@ -1191,6 +1207,17 @@ priv fn check_handles_above(d: BodyDomains, sc: OriginScratch, at: OwnPathId, mu
         }
     }
 }
+/// The place at or above `at` whose loans `check_resolved_paths` follows to what `at` stands for: a
+/// local that views a struct holds its loan itself, and a field read through it holds none.
+priv fn check_lent_at(d: BodyDomains, sc: OriginScratch, at: OwnPathId) -> Option<OwnPathId> {
+    let cur = Option<OwnPathId>.Some(at)
+    while cur is .Some(level) {
+        if path_is_scope_frame(d, level) { return .None }
+        if flow_path_any(d, sc, level, false) { return .Some(level) }
+        cur = d.tree.paths[blood.Ordinal.index(level)].up
+    }
+    .None
+}
 /// The loans an access may overlap without conflict: its own use loan, the loans the place it
 /// names holds (it reaches its referent through them, `path` may be that referent), and for a
 /// path through a handle or element the loans of every handle on the way.
@@ -1204,13 +1231,15 @@ priv fn check_exempt(g: blood.cfg.Cfg, d: BodyDomains, flow: FlowResult, cur: St
         // Include the original handle, never a child lent out of its elements.
         let base = if place != path && (d.tree.paths[blood.Ordinal.index(place)].has_element || d.tree.paths[blood.Ordinal.index(place)].has_deref) { flow_holder_base(d, place) } else { place }
         let via_base = base != place && path_handle(d, base) != HandleKind.Storage
+        let lent = if place == path || via_base { Option<OwnPathId>.None } else { check_lent_at(d, cur.origins, base) }
         // Nothing held there: no loan to expand or exempt, and no words to build.
-        if flow_path_any(d, cur.origins, place, true) || (via_base && flow_path_any(d, cur.origins, base, false)) {
+        if flow_path_any(d, cur.origins, place, true) || (via_base && flow_path_any(d, cur.origins, base, false)) || lent is .Some {
             let held = flow_path_words(d, cur.origins, place, true)
             if via_base {
                 flow_path_or_into(d, cur.origins, base, false, mut held)
                 check_handles_above(d, cur.origins, base, mut held)
             }
+            if lent is .Some(at) { flow_path_or_into(d, cur.origins, at, false, mut held) }
             live_expand(flow.loans, mut held)
             let n = flow.loans.metas.len()
             for wi in 0..held.len() {

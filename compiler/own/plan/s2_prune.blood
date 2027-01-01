@@ -311,7 +311,7 @@ priv struct S2XferCtx {
     priv memo: view compiler.AbiMemo
     priv tb: view Vec<bool>
     priv has_handle: view Vec<bool>
-    priv vn: view Vec<bool>
+    priv nums: view Vec<bool>
     priv slot_to_bit: view Vec<u32>
     priv cap_off: view Vec<u32>
     priv cap_touches: view Vec<S2CapTouch>
@@ -738,12 +738,12 @@ priv fn s2_eval_drops(
     let bufs = S2OpBufs { regs: [], slots: [] }
     let sctx = S2LiveStepCtx { g, env, cap_off, cap_touches, drops, before_off: buckets.before_off, before_ids: buckets.before_ids, after_off: buckets.after_off, after_ids: buckets.after_ids, dims }
     let live = s2_compute_liveness(sctx, succ_off, succ_ids, buckets, exit_live, mut bufs)
-    let vn = blood.prove.own_value_nominal_types(env.module, memo)
+    let nums = blood.prove.own_plain_types(env.module, memo)
     let rloans = s2_tab_new(nt, twords)
     let sloans = s2_tab_new(ns, twords)
     let sources = s2_copy_sources(g, env, p, memo, tb)
     let copy_sources = match sources { .Some(value) => Option<view Vec<bool>>.Some(value), .None => Option<view Vec<bool>>.None }
-    let ctx = S2XferCtx { g, env, p, memo, tb, has_handle, vn, slot_to_bit, cap_off, cap_touches, copy_sources }
+    let ctx = S2XferCtx { g, env, p, memo, tb, has_handle, nums, slot_to_bit, cap_off, cap_touches, copy_sources }
     let entry = match types.borrow_types {
         .Some(bt0) => s2_solve_entry_loans(ctx, bt0, succ_off, succ_ids, dims, live, mut rloans, mut sloans)
         .None => s2_solve_entry_loans(ctx, tb, succ_off, succ_ids, dims, live, mut rloans, mut sloans)

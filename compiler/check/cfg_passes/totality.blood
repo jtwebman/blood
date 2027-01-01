@@ -101,7 +101,7 @@ pub fn law_impl_op(methods: Vec<blood.SigOp>, order: Vec<u32>, op: u32) -> Optio
     Option<u32>.None
 }
 
-pub fn law_pure_intrinsic(op: str) -> bool { predicate_read(op, PredicateContext.Law) }
+pub fn law_pure_intrinsic(op: str) -> bool { predicate_read(op) }
 
 pub fn law_construct(what: blood.Construct) -> blood.Feature { blood.Feature.Construct { what } }
 

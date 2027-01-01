@@ -294,7 +294,7 @@ fn run(flag: bool, mut xs: [std.Vec<u64>], mut ys: [std.Vec<u64>]) -> u64 {
     assert once(extra_arr)? == "live_view"
 }
 
-test "own: folded sub-place handover honors std.Storable on recursive generics" {
+test "own: a value handed down a recursive generic is lent on to what the callee says keeps it" {
     let hdr = """
 namespace p
 struct Node<V> { items: std.Vec<V>, below: std.Vec<Node<V>> }
@@ -342,9 +342,9 @@ fn add<V: std.Storable>(mut n: Holder<V>, move v: V) fails { std.NotFound } {
     }
 }
 """
-    let bad_unb = ok_node.replace("V: std.Storable", "V")
-    let bad_copy = ok_node.replace("V: std.Storable", "V: std.Copy")
-    let bad_pair_mixed = ok_pair.replace("V: std.Storable", "V")
+    let any_node = ok_node.replace("V: std.Storable", "V")
+    let copy_node = ok_node.replace("V: std.Storable", "V: std.Copy")
+    let mixed_pair = ok_pair.replace("V: std.Storable", "V")
     let bad_slice = """
 ${hdr}
 fn add(mut n: Node<[u64]>, move v: [u64]) fails { std.NotFound } {
@@ -355,7 +355,7 @@ fn add(mut n: Node<[u64]>, move v: [u64]) fails { std.NotFound } {
     }
 }
 """
-    let bad_mixed = """
+    let beside_slice = """
 ${hdr}
 fn add<V: std.Storable>(mut n: Mixed<V>, move v: V) fails { std.NotFound } {
     if std.Vec.len<Mixed<V>>(n.below) == 0u64 {
@@ -375,17 +375,35 @@ fn add<V: std.Storable>(mut n: Node<V>, move v: V) {
     }
 }
 """
-    let bad_tree = ok_tree.replace("V: std.Storable", "V")
-    let bad_no_q = ok_no_q.replace("V: std.Storable", "V")
+    let any_tree = ok_tree.replace("V: std.Storable", "V")
+    let any_no_q = ok_no_q.replace("V: std.Storable", "V")
     assert sw_scc(ok_node, ".add")? == "accepted"
     assert sw_scc(ok_pair, ".add")? == "accepted"
     assert sw_scc(ok_tree, ".add")? == "accepted"
     assert sw_scc(ok_no_q, ".add")? == "accepted"
-    assert sw_scc(bad_unb, ".add")? == "live_view"
-    assert sw_scc(bad_copy, ".add")? == "live_view"
-    assert sw_scc(bad_pair_mixed, ".add")? == "live_view"
-    assert sw_scc(bad_tree, ".add")? == "live_view"
-    assert sw_scc(bad_no_q, ".add")? == "live_view"
+    assert sw_scc(any_node, ".add")? == "accepted"
+    assert sw_scc(copy_node, ".add")? == "accepted"
+    assert sw_scc(mixed_pair, ".add")? == "accepted"
+    assert sw_scc(any_tree, ".add")? == "accepted"
+    assert sw_scc(any_no_q, ".add")? == "accepted"
     assert sw_scc(bad_slice, ".add")? == "live_view"
-    assert sw_scc(bad_mixed, ".add")? == "live_view"
+    assert sw_scc(beside_slice, ".add")? == "accepted"
+
+    // What `v` holds is then held by the caller's node, so it can't go before the node does.
+    let callers = """
+fn leak(move below: std.Vec<Node<[u64]>>) -> Node<[u64]> fails { std.NotFound } {
+    let n = Node<[u64]> { items: std.Vec.new<[u64]>(), below: move below }
+    let own = std.Vec.new<u64>()
+    add<[u64]>(mut n, std.buf.slice<u64>(own.items, 0u64, 0u64))?
+    n
+}
+fn keep(move below: std.Vec<Node<[u64]>>, v: [u64]) -> Node<[u64]> fails { std.NotFound } {
+    let n = Node<[u64]> { items: std.Vec.new<[u64]>(), below: move below }
+    add<[u64]>(mut n, v)?
+    n
+}
+"""
+    let sig = sw_solve_sig(any_node, ".add")?
+    assert sw_check_with_sig("${any_node}${callers}", sig.clone(), ".leak")? == "view_escapes"
+    assert sw_check_with_sig("${any_node}${callers}", sig, ".keep")? == "accepted"
 }

@@ -47,7 +47,7 @@ priv fn pattern_scope_end_budget(d: blood.Def, pat: std.meta.Pat, l: u64, mut bu
     spend_scope_work(mut budget, 1, "pattern work limit")?
     match d.pats[pat.id] {
         std.meta.PatNode.Wildcard | std.meta.PatNode.Lit { .. } | std.meta.PatNode.Bare { .. } | std.meta.PatNode.Const { .. } | std.meta.PatNode.Range { .. } => return l
-        std.meta.PatNode.Bind { name } => return pattern_fresh_end(name, l)?
+        std.meta.PatNode.Bind { name } | std.meta.PatNode.Typed { name, .. } => return pattern_fresh_end(name, l)?
         _ => ()
     }
     let max_depth = wire_depth_limit(npats)
@@ -61,7 +61,7 @@ priv fn pattern_scope_end_budget(d: blood.Def, pat: std.meta.Pat, l: u64, mut bu
                 if p.id >= npats { fail Malformed { at: p.id } }
                 let child = active + 1
                 match d.pats[p.id] {
-                    std.meta.PatNode.Bind { name } => { end = pattern_fresh_end(name, end)? }
+                    std.meta.PatNode.Bind { name } | std.meta.PatNode.Typed { name, .. } => { end = pattern_fresh_end(name, end)? }
                     std.meta.PatNode.Tuple { items } => {
                         check_pattern_depth(active, max_depth)?
                         spend_scope_work(mut budget, items.len(), "pattern work limit")?

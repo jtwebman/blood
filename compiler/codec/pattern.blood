@@ -119,6 +119,10 @@ priv fn read_leaf_pat(tag: u8, bs: [u8], mut r: Reader, mut d: blood.Def, mut bi
             let ty = read_ref(bs, mut r, mut d)?
             Option.Some { value: std.meta.PatNode.Const { ty, name: item_text(bs, mut r)? } }
         }
+        PAT_TAG_TYPED => {
+            let ty = read_ref(bs, mut r, mut d)?
+            Option.Some { value: std.meta.PatNode.Typed { ty, name: pattern_read_name(bs, mut r, mut binders)? } }
+        }
         PAT_TAG_RANGE => {
             let lo = read_literal(bs, mut r)?
             let hi = read_literal(bs, mut r)?
@@ -383,6 +387,11 @@ priv fn pattern_put_walk(d: blood.Def, move start: PatternPutStep, mut out: Vec<
                         if fields.len() > 0 { continue(PatternPutStep.Fields { parent: id, next: 0, keys: Set.new<str>(), active: na }) }
                     }
                     std.meta.PatNode.Const { ty, name } => { out.push(PAT_TAG_CONST); put_ref_use(d, ty, false, mut out)?; put_item_text(name, mut out)? }
+                    std.meta.PatNode.Typed { ty, name } => {
+                        if active == 0 && !nominal_ident_ok(name) { fail Malformed { at: out.len() } }
+                        out.push(PAT_TAG_TYPED); put_ref_use(d, ty, false, mut out)?
+                        if active != 0 { pattern_put_name(name, mut out, mut binders)? }
+                    }
                     std.meta.PatNode.Tuple { items } => {
                         if items.len() == 0 { fail Malformed { at: out.len() } }
                         check_pattern_depth(active, max_depth)?

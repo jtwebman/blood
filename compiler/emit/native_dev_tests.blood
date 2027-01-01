@@ -713,7 +713,7 @@ priv enum DevStagedArrayCase {
     FlatStagedMultiFill
 }
 
-priv fn dev_staged_array_unit(triple: str, kind: DevStagedArrayCase) -> compiler.UnitInput fails { compiler.BodyGap } {
+priv fn dev_staged_array_unit(triple: str, kind: DevStagedArrayCase, len: u32 = 2) -> compiler.UnitInput fails { compiler.BodyGap } {
     let u64_ty: u32 = 1
     let u8_ty: u32 = 2
     let list_def: u32 = 10
@@ -728,7 +728,7 @@ priv fn dev_staged_array_unit(triple: str, kind: DevStagedArrayCase) -> compiler
         .Scalar { scalar: .U8 },
         .Enum { def: list_def },
         .Tuple { items: [u8_ty, list_ty] },
-        .Array { elem: elem_ty, len: 2 },
+        .Array { elem: elem_ty, len },
     ]
     let enums: Vec<compiler.UnitEnumDef> = [
         compiler.UnitEnumDef {
@@ -791,7 +791,7 @@ priv fn dev_staged_array_unit(triple: str, kind: DevStagedArrayCase) -> compiler
         static_text: .None,
         baked_bufs: [],
         static_scalar: .None,
-        backing: .BakedArray { len: 2 },
+        backing: .BakedArray { len },
     }
     compiler.UnitInput {
         target: triple.clone(),
@@ -827,6 +827,16 @@ test "direct native routes staged const arrays with recursive cells to LLVM whil
 
         let u_mut = dev_staged_array_unit(triple, .RecMutated)?
         assert (try dev_unit_image(mut u_mut)) is .Ok(_)
+    }
+}
+
+test "direct native reads a const array where it is, so a longer one needs no bigger frame" {
+    let triples: [str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+    for triple in triples {
+        let short = dev_staged_array_unit(triple, .FlatStagedMultiFill)?
+        let long = dev_staged_array_unit(triple, .FlatStagedMultiFill, 60_000)?
+        // Only the length itself, an immediate, may differ. A frame of 60,000 bytes takes stack probes.
+        assert dev_unit_image(mut short)?.text.len() == dev_unit_image(mut long)?.text.len()
     }
 }
 

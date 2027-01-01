@@ -579,32 +579,33 @@ test "own value parity: depth caps, generics, refined chains, and refused shapes
     let own_w = vp_own_table(env_w, [vp_named0(r_u128.to_u16()), vp_named0(r_f128.to_u16())])
     assert !own_w[0].value_nominal && !own_w[1].value_nominal
 
-    // 6d. Refined cycle and `MAX_TYPE_DEPTH` boundary: 64 hops to a struct, enum, or scalar
+    // 6d. Refined cycle and `MAX_TYPE_DEPTH` boundary: that many hops to a struct, enum, or scalar
     // inside a struct are refused by `blood.link` `BadIndex` and return `value_nominal == false`.
     let s_r: Vec<blood.Sig> = []
     let r_rcyc = vp_push_refined(mut s_r, 7u64, vp_named0(0u16))
     let r_base = vp_push_struct1(mut s_r, 7u64, vp_origin(7u64, 1u64), plain, vp_u64())
     let r_ecolor = vp_push_enum(mut s_r, 7u64, VpEnumOpts {}, [], vp_unit_variants(2u64))
-    let r_64 = vp_push_refined_chain(mut s_r, 7u64, 64u64, vp_named0(r_base.to_u16()))
-    let r_65 = vp_push_refined_chain(mut s_r, 7u64, 65u64, vp_named0(r_base.to_u16()))
-    let r_64_enum = vp_push_refined_chain(mut s_r, 7u64, 64u64, vp_named0(r_ecolor.to_u16()))
-    let r_64_u64 = vp_push_refined_chain(mut s_r, 7u64, 64u64, vp_u64())
-    let r_s_64_u64 = vp_push_struct1(mut s_r, 7u64, vp_origin(7u64, s_r.len()), plain, vp_named0(r_64_u64.to_u16()))
-    let h_64 = vp_push_struct1(mut s_r, 7u64, vp_origin(7u64, s_r.len()), VpStructOpts { ownership: blood.DeclOwnership.Affine }, vp_named0(r_64.to_u16()))
-    let h_64_enum = vp_push_struct1(mut s_r, 7u64, vp_origin(7u64, s_r.len()), VpStructOpts { ownership: blood.DeclOwnership.Affine }, vp_named0(r_64_enum.to_u16()))
-    let h_s_64 = vp_push_struct1(mut s_r, 7u64, vp_origin(7u64, s_r.len()), VpStructOpts { ownership: blood.DeclOwnership.Affine }, vp_named0(r_s_64_u64.to_u16()))
+    let hops = MAX_TYPE_DEPTH.to_u64()
+    let r_at = vp_push_refined_chain(mut s_r, 7u64, hops, vp_named0(r_base.to_u16()))
+    let r_past = vp_push_refined_chain(mut s_r, 7u64, hops + 1, vp_named0(r_base.to_u16()))
+    let r_at_enum = vp_push_refined_chain(mut s_r, 7u64, hops, vp_named0(r_ecolor.to_u16()))
+    let r_at_u64 = vp_push_refined_chain(mut s_r, 7u64, hops, vp_u64())
+    let r_s_at_u64 = vp_push_struct1(mut s_r, 7u64, vp_origin(7u64, s_r.len()), plain, vp_named0(r_at_u64.to_u16()))
+    let h_at = vp_push_struct1(mut s_r, 7u64, vp_origin(7u64, s_r.len()), VpStructOpts { ownership: blood.DeclOwnership.Affine }, vp_named0(r_at.to_u16()))
+    let h_at_enum = vp_push_struct1(mut s_r, 7u64, vp_origin(7u64, s_r.len()), VpStructOpts { ownership: blood.DeclOwnership.Affine }, vp_named0(r_at_enum.to_u16()))
+    let h_s_at = vp_push_struct1(mut s_r, 7u64, vp_origin(7u64, s_r.len()), VpStructOpts { ownership: blood.DeclOwnership.Affine }, vp_named0(r_s_at_u64.to_u16()))
     let h_cyc = vp_push_struct1(mut s_r, 7u64, vp_origin(7u64, s_r.len()), VpStructOpts { ownership: blood.DeclOwnership.Affine }, vp_named0(r_rcyc.to_u16()))
     let env_r = vp_build_env(7u64, move s_r)
     assert vp_holder_refused(env_r, h_cyc)
-    assert vp_holder_refused(env_r, h_64)
-    assert vp_holder_refused(env_r, h_64_enum)
-    assert vp_holder_refused(env_r, h_s_64)
+    assert vp_holder_refused(env_r, h_at)
+    assert vp_holder_refused(env_r, h_at_enum)
+    assert vp_holder_refused(env_r, h_s_at)
     let own_r = vp_own_table(env_r, [
         vp_named0(r_rcyc.to_u16()),
-        vp_named0(r_64.to_u16()),
-        vp_named0(r_65.to_u16()),
-        vp_named0(r_64_enum.to_u16()),
-        vp_named0(r_s_64_u64.to_u16()),
+        vp_named0(r_at.to_u16()),
+        vp_named0(r_past.to_u16()),
+        vp_named0(r_at_enum.to_u16()),
+        vp_named0(r_s_at_u64.to_u16()),
     ])
     assert !own_r[0].value_nominal && !own_r[0].refined_scalar
     assert !own_r[1].value_nominal && !own_r[2].value_nominal

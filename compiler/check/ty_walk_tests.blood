@@ -368,7 +368,7 @@ test "checker blocker_walk caches closed non-generic rows and skips zero-arg imp
     assert call_type_blocker(env, mut s, tys[7], .Discardable, at)? is .None
     assert blocker_cache_get(s, 8, .Discardable) == 14
 
-    // 4. Depth-bound parity on cached Shell10 (height 11): 117 + 11 == 128 passes, 118 + 11 fails.
+    // 4. Depth-bound parity on cached Shell10 (height 11): 11 levels are left at the first depth, one too few at the second.
     let mk_deep: fn(u64, blood.Site) -> BlockerContext = { depth, site =>
         let frames: Vec<BlockerFrame> = [BlockerFrame { path: blood.SlotPath { slots: [] }, row: .None, args: [] }]
         let active: Vec<u64> = []
@@ -378,11 +378,11 @@ test "checker blocker_walk caches closed non-generic rows and skips zero-arg imp
         }
         BlockerContext { rule: .Discardable, at: site, frames, active, next_frame_id: (depth + 1).to_u32() }
     }
-    let ok_bc = mk_deep(117, at)
+    let ok_bc = mk_deep(BLOCKER_MAX_DEPTH - 11, at)
     assert blocker_walk(env, mut s, mut ok_bc, 0, tys[4])? is .None
-    let too_deep = mk_deep(118, at)
+    let too_deep = mk_deep(BLOCKER_MAX_DEPTH - 10, at)
     assert try { let _ = blocker_walk(env, mut s, mut too_deep, 0, tys[4])?; false } catch {
-        blood.Unsupported { feature, .. } => feature is .Ownership
+        blood.Unsupported { feature, .. } => feature is .Link { stop: .NominalDepth }
     }
 
     // 5. Cold zero-arg Named and Variant skip interning; nested generic inside Mid still rebases.
@@ -416,7 +416,7 @@ test "checker blocker_walk caches closed non-generic rows and skips zero-arg imp
     assert call_type_blocker(env, mut sx, cx_ty, .Discardable, at)? is .None
     assert blocker_cache_get(sx, 6, .Discardable) == 12 && blocker_cache_get(sx, 23, .Discardable) == 0
 
-    // 8. Cold-walk parity at BLOCKER_MAX_DEPTH: A { c: C } clears C locally so 128 wrappers ending
+    // 8. Cold-walk parity at BLOCKER_MAX_DEPTH: A { c: C } clears C locally so as many wrappers ending
     //    in C pass on a cold shared walk; a warm repeat skips A's body and must retry cold.
     let dn = BLOCKER_MAX_DEPTH + 2
     let dsigs: Vec<blood.Sig> = [
@@ -444,7 +444,7 @@ test "checker blocker_walk caches closed non-generic rows and skips zero-arg imp
     call_args_meet_indexed(denv, mut ds, [], [a_ty, b0_ty], false, .CopiedArgument, empty, at)?
     assert call_type_blocker(denv, mut ds, pair_ty, .CopiedArgument, at)? is .None
     assert try { let _ = call_type_blocker(denv, mut ds, b0_ty, .CopiedArgument, at)?; false } catch {
-        blood.Unsupported { feature, .. } => feature is .Ownership
+        blood.Unsupported { feature, .. } => feature is .Link { stop: .NominalDepth }
     }
     assert ds.b.g.types.nodes.len() == d_before
 }
@@ -525,20 +525,21 @@ test "shared closure walk enforces per-caller target, infer, depth, missing, and
     assert closure_walk_hit(pred_sig, .Root, id7) is .No
     assert closure_walk_hit(pred_peel_own_infer, .Root, id4) is .No
 
-    // Depth cap: 127 passes; 128 fails closed even when the leaf was memoized at depth 1.
+    // Depth cap: one level below it passes; the cap fails closed even when the leaf was memoized at depth 1.
+    let cap = CLOSURE_WALK_DEPTH.to_u64()
     let dnodes: Vec<blood.TyNode> = [.Bool]
-    for k in 0u64..128u64 { dnodes.push(.View { elem: blood.Ordinal.of(k) }) }
-    let d127: blood.TyId = blood.Ordinal.of(127)
-    let d128: blood.TyId = blood.Ordinal.of(128)
-    dnodes.push(.Tuple { items: [id0, d127] })
-    let shared128: blood.TyId = blood.Ordinal.of(129)
+    for k in 0..cap { dnodes.push(.View { elem: blood.Ordinal.of(k) }) }
+    let below: blood.TyId = blood.Ordinal.of(cap - 1)
+    let at_cap: blood.TyId = blood.Ordinal.of(cap)
+    dnodes.push(.Tuple { items: [id0, below] })
+    let shared: blood.TyId = blood.Ordinal.of(cap + 1)
     let dtbl = blood.Types { nodes: dnodes }
     let spill_sc = ClosureScope { deps: empty_deps, root: dtbl }
     let cap_sc = ClosureScope { deps: empty_deps, root: dtbl, depth: .FailClosed }
-    assert closure_walk_hit(cap_sc, .Root, d127) is .No
-    assert closure_walk_hit(cap_sc, .Root, d128) is .Yes
-    assert closure_walk_hit(cap_sc, .Root, shared128) is .Yes
-    assert closure_walk_hit(spill_sc, .Root, shared128) is .No
+    assert closure_walk_hit(cap_sc, .Root, below) is .No
+    assert closure_walk_hit(cap_sc, .Root, at_cap) is .Yes
+    assert closure_walk_hit(cap_sc, .Root, shared) is .Yes
+    assert closure_walk_hit(spill_sc, .Root, shared) is .No
 
     // Promoted `ClosureMemo.large` keeps sentinel rows and >32-bit indices distinct from homes.
     let big = ClosureMemo {}

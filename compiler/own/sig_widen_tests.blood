@@ -653,6 +653,28 @@ test "flow_cp_crosses_handle: forwarding moved struct preserves synthetic traili
     assert sw_check_with_sig(hsrc, wrap_h_sig, ".ok_h")? == "accepted"
 }
 
+/// A callee's `changes` cut at `steps`: that place, and whatever handles are behind it.
+priv fn sw_cut_sig(steps: Vec<blood.PathStep>) -> blood.FactsSig {
+    let sig = empty_sig(1)
+    let past = steps.clone()
+    past.push(sw_d())
+    sig.changes[0] = [blood.ParamPath { input: 0, steps: steps.clone() }, blood.ParamPath { input: 0, steps: past }]
+    sig
+}
+
+test "check_handles_writable: a truncation marker on a value that owns all it holds is writable" {
+    let src = "${STRICT_STD}${P0_STD}struct Own { xs: std.Vec<u64>, kids: std.Vec<Own> }\nstruct Mix { own: Own, sl: [u64] }\nfn stub(mut o: Own) {}\nfn stub_mix(mut m: Mix) {}\nfn own_new() -> Own { Own { xs: std.Vec.new<u64>(), kids: std.Vec.new<Own>() } }\nconst RO: [u64] = [1u64, 2u64]\nfn owned() { let r = own_new()\n stub(mut r) }\nfn beside_ro() { let r = Mix { own: own_new(), sl: RO }\n stub_mix(mut r) }\n"
+    assert sw_check_home_named(src, "stub", sw_cut_sig([]), ".owned")? == "accepted"
+    assert sw_check_home_named(src, "stub", sw_cut_sig([sw_f(1), sw_f(0), sw_e()]), ".owned")? == "accepted"
+    // An `Element` no type places, as a folded cycle leaves it: the last placed value answers.
+    assert sw_check_home_named(src, "stub", sw_cut_sig([sw_f(1), sw_f(0), sw_e(), sw_e()]), ".owned")? == "accepted"
+    // A read-only slice in the same value is still found by a marker that covers it, and only then.
+    assert sw_check_home_named(src, "stub_mix", sw_cut_sig([]), ".beside_ro")? == "cannot_mutate_immutable_borrow"
+    assert sw_check_home_named(src, "stub_mix", sw_cut_sig([sw_e()]), ".beside_ro")? == "cannot_mutate_immutable_borrow"
+    assert sw_check_home_named(src, "stub_mix", sw_cut_sig([sw_f(1)]), ".beside_ro")? == "cannot_mutate_immutable_borrow"
+    assert sw_check_home_named(src, "stub_mix", sw_cut_sig([sw_f(0)]), ".beside_ro")? == "accepted"
+}
+
 test "solve_scc_sigs: same-root convergent recursion stays exact without widening" {
     let src = "struct Node { x: i64, y: i64, kids: std.Vec<Node> }\nfn walk(mut n: Node, k: i64) { if std.Vec.len<Node>(n.kids) > 0u64 { n.kids.items[0u64].x = 1i64 }\n if k > 0i64 { walk(mut n, k - 1i64) } }\nfn use_v(v: view i64) -> i64 { v }\nfn ok_disjoint_child(mut n: Node) -> i64 { let r: view i64 = n.kids.items[0u64].y\n walk(mut n, 2i64)\n use_v(r) }\nfn bad_same_child(mut n: Node) -> i64 { let r: view i64 = n.kids.items[0u64].x\n walk(mut n, 2i64)\n use_v(r) }\n"
     let sig = sw_solve_sig(src, ".walk")?
@@ -752,7 +774,11 @@ test "flow_store_backing_at: folded handles and ScopeFrames across duplicate Ele
     let absrc = "${SW_SEED_FN}struct Box<T> { a: std.Vec<T> }\nstruct A { b: std.Vec<Box<A>>, out: [view str] }\nfn stash_b_stub(mut x: Box<A>, src: view str) {}\nfn write_a(mut x: A, src: view str) { if x.out.len > 0u64 { x.out[0u64] = src } }\nfn stash_a(mut x: A, src: view str) { if std.Vec.len<Box<A>>(x.b) > 0u64 { stash_b_stub(mut x.b.items[0u64], src) } }\nfn stash_b(mut x: Box<A>, src: view str) { if std.Vec.len<A>(x.a) > 0u64 { write_a(mut x.a.items[0u64], src)\n stash_a(mut x.a.items[0u64], src) } }\nfn leak_a() -> std.Vec<view str> { ${s_out} let tmp = std.text.concat(\"a\", \"b\")\n let leaf = A { b: std.Vec.new<Box<A>>(), out: sl }\n let mid = Box<A> { a: std.Vec.new<A>() }\n std.Vec.push<A>(mut mid.a, move leaf)\n ${s_b1} let root = A { b: std.Vec.new<Box<A>>(), out: e1 }\n std.Vec.push<Box<A>>(mut root.b, move mid)\n stash_a(mut root, tmp)\n out }\nfn ok_a(src: view str) -> std.Vec<view str> { ${s_out} let leaf = A { b: std.Vec.new<Box<A>>(), out: sl }\n let mid = Box<A> { a: std.Vec.new<A>() }\n std.Vec.push<A>(mut mid.a, move leaf)\n ${s_b1} let root = A { b: std.Vec.new<Box<A>>(), out: e1 }\n std.Vec.push<Box<A>>(mut root.b, move mid)\n stash_a(mut root, src)\n out }\n"
     let (abv, absigs) = sw_mutual_pair(absrc, ".stash_a", ".stash_b")?
     assert abv == "accepted"
-    assert absigs[0].escapes.any(|r| r.into_param == 0 && r.into_steps.len() > 0 && r.into_steps[r.into_steps.len() - 1] is blood.PathStep.Deref)
+    // `x.b[].a.out` stands for `out` at every depth (a path names only its first element), so the row
+    // names it instead of ending in the `Deref` of a truncated path.
+    let into_out: Vec<blood.PathStep> = [sw_f(0), sw_f(0), sw_e(), sw_f(0), sw_f(0), sw_f(1)]
+    assert absigs[0].escapes.any(|r| r.into_param == 0 && r.into_steps == into_out)
+    assert !absigs[0].escapes.any(|r| r.into_steps.len() > into_out.len() + 1)
     assert sw_check_with_sig(absrc, absigs[0].clone(), ".leak_a")? == "view_escapes"
     assert sw_check_with_sig(absrc, absigs[0].clone(), ".ok_a")? == "accepted"
     // Negative control: stripping the synthetic trailing `Deref` (and clearing `changes[0]` and
@@ -796,37 +822,31 @@ test "flow_store_backing_at: folded handles and ScopeFrames across duplicate Ele
     // `scope_enter` result inside a recursive struct's `Vec` is already refused independently).
     let fsrc = "${SW_TASK_HDR}struct FNode { kids: std.Vec<FNode>, sf: std.tasks.ScopeFrame }\nfn spawn_on(mut n: FNode, job: || -> ()) { let t = std.tasks.fork(n.sf, job); std.tasks.cancel(move t) }\nfn walk_f(mut n: FNode, job: || -> ()) { if n.kids.len() > 0u64 { spawn_on(mut n.kids.items[0u64], job); walk_f(mut n.kids.items[0u64], job) } }\nfn bad_f1() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let scratch = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut scratch.kids.items[0u64], || { let _ = xs.len(); () }); xs.clear(); std.tasks.Tasks.scope_exit(scratch.kids.items[0u64].kids.items[0u64].sf) }\nfn ok_f1() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let scratch = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut scratch.kids.items[0u64], || { let _ = xs.len(); () }); std.tasks.Tasks.scope_exit(scratch.kids.items[0u64].kids.items[0u64].sf); xs.clear() }\nfn bad_f1_mid() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let scratch = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut scratch.kids.items[0u64], || { let _ = xs.len(); () }); xs.clear(); std.tasks.Tasks.scope_exit(scratch.kids.items[0u64].sf) }\nfn ok_f1_mid() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let scratch = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut scratch.kids.items[0u64], || { let _ = xs.len(); () }); std.tasks.Tasks.scope_exit(scratch.kids.items[0u64].sf); xs.clear() }\nfn bad_f0_deep() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let root = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut root, || { let _ = xs.len(); () }); xs.clear(); std.tasks.Tasks.scope_exit(root.kids.items[0u64].kids.items[0u64].sf) }\nfn ok_f0_deep() needs { std.tasks.Tasks } { let xs: Vec<u64> = [1u64]; let leaf = FNode { kids: [], sf: std.tasks.ScopeFrame { x: 1u64 } }; let mid = FNode { kids: [move leaf], sf: std.tasks.ScopeFrame { x: 0u64 } }; let root = FNode { kids: [move mid], sf: std.tasks.ScopeFrame { x: 0u64 } }; walk_f(mut root, || { let _ = xs.len(); () }); std.tasks.Tasks.scope_exit(root.kids.items[0u64].kids.items[0u64].sf); xs.clear() }\n"
     let fsig = sw_solve_home(fsrc, ".walk_f")?
-    assert fsig.escapes.any(|r| r.into_param == 0 && r.into_steps.len() > 0 && r.into_steps[r.into_steps.len() - 1] is blood.PathStep.Deref)
+    // `n.kids[].sf` stands for the `sf` of every deeper node, so one row says it all.
+    let into_sf: Vec<blood.PathStep> = [sw_f(0), sw_f(0), sw_e(), sw_f(1)]
+    assert fsig.escapes.len() == 1 && fsig.escapes[0].into_param == 0 && fsig.escapes[0].into_steps == into_sf
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".bad_f1")? == "live_view"
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".ok_f1")? == "accepted"
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".bad_f1_mid")? == "live_view"
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".ok_f1_mid")? == "accepted"
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".bad_f0_deep")? == "live_view"
     assert sw_check_home_named(fsrc, ".walk_f", fsig.clone(), ".ok_f0_deep")? == "accepted"
-    // Negative control: `bad_f1_mid` (`scope_exit(scratch.kids.items[0].sf)`) is caught only when
-    // the synthetic trailing `Deref` is present (R4's `live_path` also folds `bad_f1`'s deep
-    // `scope_exit` via `flow_read_path`), and multi-row escapes stay row-order-independent.
+    // `bad_f1_mid` (`scope_exit(scratch.kids.items[0].sf)`) is caught with and without a trailing
+    // `Deref`: the argument is past the repeat, and `scratch.kids[].sf` stands for all under it.
     let f_with_d = empty_sig(2)
     f_with_d.escapes = [blood.EscapeRow { into_param: 0, into_steps: [sw_f(0), sw_f(0), sw_e(), sw_d()], kind: blood.LoanKind.View, sources: [blood.OriginSource.Held { input: 1, steps: [] }] }]
     let f_no_d = empty_sig(2)
     f_no_d.escapes = [blood.EscapeRow { into_param: 0, into_steps: [sw_f(0), sw_f(0), sw_e()], kind: blood.LoanKind.View, sources: [blood.OriginSource.Held { input: 1, steps: [] }] }]
-    assert sw_check_home_named(fsrc, ".walk_f", f_with_d, ".bad_f1_mid")? == "live_view"
-    assert sw_check_home_named(fsrc, ".walk_f", f_no_d, ".bad_f1_mid")? == "accepted"
-    // Assert `fsig.escapes` actually contains a mixed multi-row shape (>= 2 distinct rows, mixing
-    // a truncated `Deref` row and a non-`Deref` row) and that reversing produces identical results.
-    assert fsig.escapes.len() >= 2
-    assert fsig.escapes.any(|r| r.into_steps.len() > 0 && r.into_steps[r.into_steps.len() - 1] is blood.PathStep.Deref)
-    assert fsig.escapes.any(|r| r.into_steps.len() == 0 || !(r.into_steps[r.into_steps.len() - 1] is blood.PathStep.Deref))
-    for i in 0..fsig.escapes.len() {
-        for j in (i + 1)..fsig.escapes.len() {
-            assert fsig.escapes[i].into_param != fsig.escapes[j].into_param || fsig.escapes[i].into_steps != fsig.escapes[j].into_steps
-        }
-    }
+    assert sw_check_home_named(fsrc, ".walk_f", f_with_d.clone(), ".bad_f1_mid")? == "live_view"
+    assert sw_check_home_named(fsrc, ".walk_f", f_no_d.clone(), ".bad_f1_mid")? == "live_view"
+    assert sw_check_home_named(fsrc, ".walk_f", f_no_d, ".ok_f1_mid")? == "accepted"
+    assert sw_check_home_named(fsrc, ".walk_f", empty_sig(2), ".bad_f1_mid")? == "accepted"
+    // A truncated `Deref` row beside an exact one gives the same results in either order.
     let frev = fsig.clone()
-    let rev_rows: Vec<blood.EscapeRow> = []
-    let ri = fsig.escapes.len()
-    while ri > 0 { ri -= 1; rev_rows.push(fsig.escapes[ri].clone()) }
-    frev.escapes = rev_rows
+    frev.escapes = [fsig.escapes[0].clone(), f_with_d.escapes[0].clone()]
+    assert sw_check_home_named(fsrc, ".walk_f", frev.clone(), ".bad_f1_mid")? == "live_view"
+    assert sw_check_home_named(fsrc, ".walk_f", frev.clone(), ".ok_f1_mid")? == "accepted"
+    frev.escapes = [f_with_d.escapes[0].clone(), fsig.escapes[0].clone()]
     assert sw_check_home_named(fsrc, ".walk_f", frev.clone(), ".bad_f1")? == "live_view"
     assert sw_check_home_named(fsrc, ".walk_f", frev.clone(), ".ok_f1")? == "accepted"
     assert sw_check_home_named(fsrc, ".walk_f", frev.clone(), ".bad_f1_mid")? == "live_view"
@@ -2636,10 +2656,27 @@ test "solve_scc_sigs_with: parallel jslots esc_src_overflow fails closed with Bu
 }
 
 test "solve_scc_sigs_with: parallel close surfaces sg_close SccGap under width 4" {
-    // Member 0 drops a loop-turn enum with str payloads across both variants: sg_solve succeeds
-    // (live.enum_drop_partial is only a field), then sg_close fails BranchFieldState.
-    let defs = "enum LF { Spawn { msg: str }, Cc { msg: str } }\nenum ResStr { Ok { value: str }, Err { error: LF } }\nfn load_res(flag: bool) -> ResStr { if flag { ResStr.Ok { value: std.text.concat(\"a\", \"b\") } } else { ResStr.Err { error: LF.Spawn { msg: std.text.concat(\"c\", \"d\") } } } }\nfn next_stub(flag: bool, k: i64) -> u64 { if flag && k > 0i64 { 1u64 } else { 0u64 } }\n"
-    let body0 = "fn g0(flag: bool, k: i64) -> u64 { let outer: str = \"\"; for j in 0u64..2u64 { let s: str = match load_res(j == 0u64) { ResStr.Ok { value } => value, ResStr.Err { error: LF.Spawn { .. } } => \"\", ResStr.Err { error: LF.Cc { .. } } => \"\" }; if j == 0u64 { outer = s } }; if k > 0i64 { return next_stub(flag, k - 1i64) }\n outer.len }\n"
+    // Member 0 moves a field out of an intact linear struct: sg_solve succeeds, then sg_close
+    // fails ElementLinear in check_authority under both width 1 and width 4.
+    let defs = """
+    linear struct Fd { raw: u64 }
+    fn open() -> Fd { Fd { raw: 1u64 } }
+    fn close(move f: Fd) -> u64 { match f { Fd { raw } => raw } }
+    linear struct Seal { fd: Fd }
+    fn close_seal(move s: Seal) -> u64 { match s { Seal { fd } => close(move fd) } }
+    fn next_stub(flag: bool, k: i64) -> u64 { if flag && k > 0i64 { 1u64 } else { 0u64 } }
+
+    """
+    let body0 = """
+    fn g0(flag: bool, k: i64) -> u64 {
+        let s = Seal { fd: open() }
+        let f = move s.fd
+        let n = close(move f) + close_seal(move s)
+        if k > 0i64 { return next_stub(flag, k - 1i64) }
+        n
+    }
+
+    """
     let src = "${defs}${body0}"
     let names: Vec<str> = [".g0"]
     for i in 1..4u64 {
@@ -2647,6 +2684,8 @@ test "solve_scc_sigs_with: parallel close surfaces sg_close SccGap under width 4
         names.push(".g${i}")
     }
     let ring = sw_ring_inputs(src, names)?
+    let seed: Vec<blood.FactsSig> = [empty_sig(2) for _ in 0..4]
+    let _ = sg_solve(ring[0], ring[0].cfg.clone(), seed, 0, [], true)?
     let (m1, r1, f1n) = try {
         let _ = solve_scc_sigs_with(ring.clone(), 1)?
         (999u64, Option<blood.PartialGap>.None, "")
@@ -2664,9 +2703,10 @@ test "solve_scc_sigs_with: parallel close surfaces sg_close SccGap under width 4
         blood.Unsupported { feature, .. } => (2000u64, Option<blood.PartialGap>.None, blood.feature_name(feature))
     }
     assert f1n == "ownership" && f4n == "ownership"
-    assert r1 is Option.Some { value: blood.PartialGap.BranchFieldState }
-    assert r4 is Option.Some { value: blood.PartialGap.BranchFieldState }
-    assert m1 == m4
+    assert r1 is Option.Some { value: blood.PartialGap.ElementLinear }
+    assert r4 is Option.Some { value: blood.PartialGap.ElementLinear }
+    assert m1 == 0
+    assert m4 == 0
 }
 
 test "sg_join_in: widen=false exact merge thresholds for reads and changes match sg_join" {

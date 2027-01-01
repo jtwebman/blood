@@ -3986,3 +3986,292 @@ test "Net.accept_nonblocking_borrowed accepts on SimNet and loopback TCP" {
         assert rx.view_of().eq(b"hi")
     }
 }
+
+/// The errno `std.sys.Net.peer_addr(fd)` fails with, or `0`.
+priv fn peer_addr_errno(fd: std.os.Fd) -> i32 needs { std.sys.Net } {
+    try {
+        let _ = std.sys.Net.peer_addr(fd)?
+        0i32
+    } catch {
+        e => v6_io_errno(e),
+    }
+}
+
+/// Connects to a listener on `home` and checks that both ends name the same two addresses.
+priv fn check_socket_names(home: std.sys.SocketAddr) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener: std.os.Fd = std.sys.Net.listen(home, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let served: std.sys.SocketAddr = std.sys.Net.local_addr(listener)?
+    assert served.port() != 0u16 && served.port() == std.sys.Net.local_port(listener)?
+    assert served == home.with_port(served.port())
+    assert peer_addr_errno(listener) == std.os.ENOTCONN
+
+    let cli: std.os.Fd = std.sys.Net.connect(served, .None)?
+    defer std.sys.Net.close_quiet(move cli)
+    let srv: std.os.Fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move srv)
+    let dialed_from: std.sys.SocketAddr = std.sys.Net.local_addr(cli)?
+    assert dialed_from == home.with_port(dialed_from.port()) && dialed_from.port() != served.port()
+    assert std.sys.Net.peer_addr(cli)? == served
+    assert std.sys.Net.local_addr(srv)? == served
+    assert std.sys.Net.peer_addr(srv)? == dialed_from
+
+    // The address outlives the peer's half of the connection.
+    std.sys.Net.shutdown_write(cli)?
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert std.sys.Net.recv_upto(srv, mut rx, 8u64)? == 0u64
+    assert std.sys.Net.peer_addr(srv)? == dialed_from
+
+    let server: std.os.Fd = std.sys.bind_udp(home)?
+    defer std.sys.Net.close_quiet(move server)
+    let serves: std.sys.SocketAddr = std.sys.Net.local_addr(server)?
+    assert serves.port() != 0u16 && peer_addr_errno(server) == std.os.ENOTCONN
+    let asker: std.os.Fd = std.sys.dial_udp(serves)?
+    defer std.sys.Net.close_quiet(move asker)
+    assert std.sys.Net.peer_addr(asker)? == serves
+}
+
+/// Whether this host has no IPv6 loopback.
+priv fn lacks_v6() -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    match move (try std.sys.Net.listen(std.sys.SocketAddr.localhost_v6(0u16), std.sys.ListenOptions {})) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            false
+        },
+        .Err(e) => {
+            let code: i32 = v6_io_errno(e)
+            if code != std.os.EAFNOSUPPORT && code != std.os.EADDRNOTAVAIL { fail e }
+            true
+        },
+    }
+}
+
+test "Net.Live local_addr and peer_addr name both ends of IPv4 and IPv6 sockets" {
+    if std.os.target() is .Wasm { return }
+    provide { std.sys.Net.Live } {
+        check_socket_names(std.sys.SocketAddr.localhost(0u16))?
+        if !lacks_v6()? { check_socket_names(std.sys.SocketAddr.localhost_v6(0u16))? }
+    }
+}
+
+test "SimNet local_addr and peer_addr name both ends of IPv4 and IPv6 sockets" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimNet } {
+        check_socket_names(std.sys.SocketAddr.localhost(0u16))?
+        check_socket_names(std.sys.SocketAddr.localhost_v6(0u16))?
+        let unbound: std.os.Fd = std.sys.Net.socket(.V6, .Stream)?
+        defer std.sys.Net.close_quiet(move unbound)
+        assert std.sys.Net.local_addr(unbound)? == std.sys.SocketAddr.unspecified_v6(0u16)
+        assert peer_addr_errno(unbound) == std.os.ENOTCONN
+    }
+}
+
+test "Net.Live local_addr of an unbound socket is unspecified, and Invalid on Windows" {
+    if std.os.target() is .Wasm { return }
+    provide { std.sys.Net.Live } {
+        let unbound: std.os.Fd = std.sys.Net.socket(.V4, .Stream)?
+        defer std.sys.Net.close_quiet(move unbound)
+        match try std.sys.Net.local_addr(unbound) {
+            .Ok(a) => { assert !(std.os.target() is .Windows) && a == std.sys.SocketAddr.unspecified(0u16) },
+            .Err(e) => { assert std.os.target() is .Windows && v6_io_errno(e) == std.os.EINVAL },
+        }
+        assert peer_addr_errno(unbound) == std.os.ENOTCONN
+    }
+}
+
+test "Net.Live local_addr and peer_addr refuse Unix sockets with EAFNOSUPPORT" {
+    if !(std.os.target() is .Linux | .MacOs) { return }
+    provide { std.os.Libc, std.sys.Net.Live } {
+        let (a, b) = std.os.unix_pair()?
+        defer std.os.close_quiet(move a)
+        defer std.os.close_quiet(move b)
+        assert peer_addr_errno(a) == std.os.EAFNOSUPPORT
+        assert (try std.sys.Net.local_addr(b)) is .Err(e) && v6_io_errno(e) == std.os.EAFNOSUPPORT
+    }
+}
+
+test "local_addr and peer_addr fail ENOTSUP in a layer that leaves them out" {
+    provide { std.sys.net_tests.CustomMulticastNet } {
+        let fd: std.os.Fd = std.sys.Net.socket(.V4, .Stream)?
+        defer std.sys.Net.close_quiet(move fd)
+        assert peer_addr_errno(fd) == std.os.ENOTSUP
+        assert (try std.sys.Net.local_addr(fd)) is .Err(e) && v6_io_errno(e) == std.os.ENOTSUP
+    }
+}
+
+/// The kind a refused call fails with, or `None` when it was accepted.
+priv fn keepalive_err_kind(fd: std.os.Fd, keepalive: Option<std.sys.Keepalive>) -> Option<std.sys.IoKind> needs { std.sys.Net } {
+    try {
+        std.sys.Net.set_keepalive(fd, keepalive)?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind),
+    }
+}
+
+priv fn user_timeout_err_kind(fd: std.os.Fd, timeout: Option<std.time.Duration>) -> Option<std.sys.IoKind> needs { std.sys.Net } {
+    try {
+        std.sys.Net.set_user_timeout(fd, timeout)?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind),
+    }
+}
+
+priv fn keepalive_read_err_kind(fd: std.os.Fd) -> Option<std.sys.IoKind> needs { std.sys.Net } {
+    try {
+        let _ = std.sys.Net.keepalive(fd)?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind),
+    }
+}
+
+test "Net.Live set_keepalive sets what it is given, keeps the rest, and turns off" {
+    if std.os.target() is .Wasm { return }
+    provide { std.sys.Net.Live } {
+        let fd: std.os.Fd = std.sys.Net.socket(.V4, .Stream)?
+        defer std.sys.Net.close_quiet(move fd)
+        assert std.sys.Net.keepalive(fd)? is .None
+
+        std.sys.Net.set_keepalive(fd, .Some(std.sys.Keepalive {}))?
+        let system: std.sys.Keepalive = std.sys.Net.keepalive(fd)? ?? std.sys.Keepalive {}
+        assert system.idle is .Some(_) && system.interval is .Some(_) && system.probes is .Some(_)
+
+        std.sys.Net.set_keepalive(fd, .Some(std.sys.Keepalive {
+            idle: .Some(std.time.millis(41001)), interval: .Some(std.time.seconds(7)), probes: .Some(4),
+        }))?
+        let set: Option<std.sys.Keepalive> = .Some(std.sys.Keepalive {
+            idle: .Some(std.time.seconds(42)), interval: .Some(std.time.seconds(7)), probes: .Some(4),
+        })
+        assert std.sys.Net.keepalive(fd)? == set
+
+        std.sys.Net.set_keepalive(fd, .None)?
+        assert std.sys.Net.keepalive(fd)? is .None
+        std.sys.Net.set_keepalive(fd, .Some(std.sys.Keepalive { probes: .Some(5) }))?
+        assert std.sys.Net.keepalive(fd)? == .Some(std.sys.Keepalive {
+            idle: .Some(std.time.seconds(42)), interval: .Some(std.time.seconds(7)), probes: .Some(5),
+        })
+
+        std.sys.Net.set_keepalive(fd, .Some(system))?
+        assert std.sys.Net.keepalive(fd)? == .Some(system)
+    }
+}
+
+test "Net.Live set_keepalive takes the same limits everywhere, and a refused value changes nothing" {
+    if std.os.target() is .Wasm { return }
+    provide { std.sys.Net.Live } {
+        let fd: std.os.Fd = std.sys.Net.socket(.V4, .Stream)?
+        defer std.sys.Net.close_quiet(move fd)
+        for (seconds, probes) in [(1i64, 1u32), (32767i64, 127u32)] {
+            let limit: std.sys.Keepalive = std.sys.Keepalive {
+                idle: .Some(std.time.seconds(seconds)), interval: .Some(std.time.seconds(seconds)), probes: .Some(probes),
+            }
+            std.sys.Net.set_keepalive(fd, .Some(limit))?
+            assert std.sys.Net.keepalive(fd)? == .Some(limit)
+        }
+        std.sys.Net.set_keepalive(fd, .None)?
+        let ok: Option<std.time.Duration> = .Some(std.time.seconds(9))
+        let wrong: [std.sys.Keepalive; 7] = [
+            std.sys.Keepalive { idle: .Some(std.time.seconds(0)) },
+            std.sys.Keepalive { idle: .Some(std.time.seconds(-1)) },
+            std.sys.Keepalive { idle: .Some(std.time.millis(32767001)) },
+            std.sys.Keepalive { idle: ok, interval: .Some(std.time.seconds(0)) },
+            std.sys.Keepalive { idle: ok, interval: .Some(std.time.nanos(std.u64.MAX)) },
+            std.sys.Keepalive { idle: ok, interval: ok, probes: .Some(0) },
+            std.sys.Keepalive { idle: ok, interval: ok, probes: .Some(128) },
+        ]
+        for w in wrong {
+            assert keepalive_err_kind(fd, .Some(w)) == .Some(.Invalid)
+            assert std.sys.Net.keepalive(fd)? is .None
+        }
+        std.sys.Net.set_keepalive(fd, .Some(std.sys.Keepalive {}))?
+        assert std.sys.Net.keepalive(fd)? == .Some(std.sys.Keepalive {
+            idle: .Some(std.time.seconds(32767)), interval: .Some(std.time.seconds(32767)), probes: .Some(127),
+        })
+    }
+}
+
+test "Net.Live set_user_timeout rounds up to what the system counts in, and None clears it" {
+    if std.os.target() is .Wasm { return }
+    let mac: bool = std.os.target() is .MacOs
+    provide { std.sys.Net.Live } {
+        let fd: std.os.Fd = std.sys.Net.socket(.V4, .Stream)?
+        defer std.sys.Net.close_quiet(move fd)
+        let least: i32 = if std.os.target() is .Windows { 20 } else { 1 }
+        for (timeout, millis, seconds) in [
+            (std.time.seconds(30), 30000i32, 30i32),
+            (std.time.millis(1500), 1500i32, 2i32),
+            (std.time.nanos(20000001), 21i32, 1i32),
+            (std.time.nanos(1), least, 1i32),
+        ] {
+            std.sys.Net.set_user_timeout(fd, .Some(timeout))?
+            provide { std.os.Libc } {
+                assert std.os.get_option(fd, std.os.IPPROTO_TCP, std.os.TCP_USER_TIMEOUT)? == if mac { seconds } else { millis }
+            }
+        }
+        for wrong in [std.time.seconds(0), std.time.millis(-1), std.time.millis(2147483648)] {
+            assert user_timeout_err_kind(fd, .Some(wrong)) == .Some(.Invalid)
+        }
+        std.sys.Net.set_user_timeout(fd, .None)?
+        provide { std.os.Libc } {
+            assert std.os.get_option(fd, std.os.IPPROTO_TCP, std.os.TCP_USER_TIMEOUT)? == 0
+        }
+    }
+}
+
+test "Net keepalive and user timeout fail ENOTSUP in a layer without them, EBADF on no socket, ENOSYS on WASM" {
+    let missing: Option<std.sys.IoKind> = .Some(std.sys.io_of(std.os.ENOTSUP, "").kind)
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimNet } {
+        let fd: std.os.Fd = std.sys.Net.socket(.V4, .Stream)?
+        defer std.sys.Net.close_quiet(move fd)
+        assert keepalive_err_kind(fd, .Some(std.sys.Keepalive {})) == missing
+        assert keepalive_read_err_kind(fd) == missing
+        assert user_timeout_err_kind(fd, .None) == missing
+    }
+    let code: i32 = if std.os.target() is .Wasm { std.os.ENOSYS } else { std.os.EBADF }
+    let want: Option<std.sys.IoKind> = .Some(std.sys.io_of(code, "").kind)
+    provide { std.os.Libc, std.sys.Net.Live } {
+        let bad: std.os.Fd = std.os.from_raw(-1i32)
+        defer { let _ = std.os.into_raw(move bad) }
+        assert keepalive_err_kind(bad, .None) == want
+        assert keepalive_read_err_kind(bad) == want
+        assert user_timeout_err_kind(bad, .None) == want
+    }
+}
+
+test "Net.Live set_user_timeout ends a Linux connection whose peer stopped taking bytes" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let peer: std.os.Fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.set_nonblocking(client, true)?
+        std.sys.Net.set_user_timeout(client, .Some(std.time.millis(300)))?
+
+        let block: std.bytes.Bytes = std.bytes.Bytes.new()
+        block.resize(65536, 7)
+        let start: std.time.Timer = std.time.Timer.start()
+        let ended: Option<std.sys.IoKind> = .None
+        while ended is .None && start.elapsed_ms() < 20000 {
+            try {
+                let _ = std.sys.Net.send_from(client, block, 0)?
+            } catch {
+                std.sys.IoError { kind, .. } => if kind is .WouldBlock {
+                    let poll = std.os.poll_batch_fd(client.borrow(), std.os.POLLOUT)
+                    provide { std.os.Libc } {
+                        if (try std.os.Libc.poll(mut poll, std.ffi.CNfds.from_u64(1), 1000i32)) is .Err(e) {
+                            assert e.code == std.os.EINTR
+                        }
+                    }
+                } else {
+                    ended = .Some(kind)
+                },
+            }
+        }
+        assert ended == .Some(std.sys.io_of(std.os.ETIMEDOUT, "").kind)
+    }
+}

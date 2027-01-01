@@ -2512,6 +2512,22 @@ pub fn std.slice.all<T: ?Discard>(s: [T], pred: |T| -> bool) -> bool {
     }
 }
 
+/// Whether any item equals `x`.
+@inline
+pub fn std.slice.contains<T: std.Eq + ?Discard>(s: [T], x: T) -> bool {
+    let n: u64 = s.len;
+    let blocks: u64 = n / 16;
+    for blk: u64 in 0..blocks {
+        let base: u64 = blk * 16;
+        let chunk: [T] = s[base..base + 16];
+        let hit: u8 = 0;
+        for k: u64 in 0..16 { hit = hit | (if std.Eq.eq(chunk[k], x) { 1u8 } else { 0u8 }) };
+        if hit != 0 { return true }
+    };
+    for i: u64 in blocks * 16..n { if std.Eq.eq(s[i], x) { return true } };
+    false
+}
+
 /// Borrows item `i` in place without copying, or returns `None` when `i >= s.len()`.
 @inline
 pub fn std.slice.get<T: ?Discard>(s: [T], i: u64) -> Option<view T> from { s } {

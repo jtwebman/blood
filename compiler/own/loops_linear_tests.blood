@@ -1024,11 +1024,11 @@ test "flow_copy_taint_bits: no copy loans returns zeroed stride words without di
     }
     let cur = StateCursor { discover: true, leaves: [], origins: origin_scratch_new(2, 3), vacancies: [] }
     flow_slot_add(mut cur.origins, blood.Ordinal.of(0), [1, 2, 4])
-    let got = flow_copy_taint_bits(g, d, loans, mut cur, base)
+    let got = flow_copy_taint_bits(g, d, loans, mut cur, base, .All)
     assert got == [0, 0, 0]
     assert cur.parent_reads.len() == 0
     let zero_cur = StateCursor { discover: true, leaves: [], origins: origin_scratch_new(2, 0), vacancies: [] }
-    let zero = flow_copy_taint_bits(g, d, loans, mut zero_cur, base)
+    let zero = flow_copy_taint_bits(g, d, loans, mut zero_cur, base, .All)
     assert zero.len() == 0
     assert zero_cur.parent_reads.len() == 0
 }

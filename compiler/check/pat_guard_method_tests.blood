@@ -49,9 +49,9 @@ test "a match guard refuses a static trait call that can fail" {
 /// A guard's intrinsic must be a read-only predicate: a static owner call answers as an intrinsic
 /// with no signature to read, so its registry row is the whole rule.
 test "a guard's intrinsic op must be a pure read-only predicate" {
-    assert pat_guard_intrinsic("str_len") && pat_guard_intrinsic("buf_get") && pat_guard_intrinsic("slice_len")
+    assert pat_guard_intrinsic("str_len") && pat_guard_intrinsic("buf_get") && pat_guard_intrinsic("slice_len") && pat_guard_intrinsic("buf_slice")
     assert !pat_guard_intrinsic("buf_push") && !pat_guard_intrinsic("buf_set") && !pat_guard_intrinsic("str_push")
-    assert !pat_guard_intrinsic("now_ns") && !pat_guard_intrinsic("buf_slice") && !pat_guard_intrinsic("no_such_op")
+    assert !pat_guard_intrinsic("now_ns") && !pat_guard_intrinsic("buf_slice_mut") && !pat_guard_intrinsic("no_such_op")
 }
 
 priv fn guard_impl_fixture(op: blood.SigOp, op_needs: Vec<blood.SigOpNeeds>) -> (Env, State) fails { blood.Unsupported } {
@@ -377,14 +377,34 @@ test "predicate purity checks deferred ordering at its inferred type" {
     assert guard_compare("<", "Key") == "rej:invalid_pattern_guard"
 }
 
-test "a buffer slice signature is a contract read but not a guard read" {
+test "a buffer slice signature is a contract read and a guard read" {
     let sig = gs_fn([blood.TyNode.Param { index: 0 }, blood.TyNode.Buf { elem: blood.Ordinal.of(0) }, blood.TyNode.Slice { elem: blood.Ordinal.of(0) }],
         [blood.SigParam { binder: blood.Binder.View, ty: blood.Ordinal.of(1) }], 2, .Some("buf_slice"))
     let env = fx_env([], sig)
     predicate_fn_sig(env, Option.Some(0u32), sig, fx_at(0), PredicateContext.Contract)?
-    assert try { pat_guard_signature(env, blood.SlotPath { slots: [0u16] }, sig, fx_at(0))?; false } catch {
-        blood.Rejected { diags } => diags[0].code is blood.Code.InvalidPatternGuard
-    }
+    pat_guard_signature(env, blood.SlotPath { slots: [0u16] }, sig, fx_at(0))?
+}
+
+/// `len` stands in for any read-only function that takes a list as a slice.
+priv const GUARD_LISTS: str = "${PV_HEAD}enum Ev { A(u64), B(u64), C }\nstruct Worse { n: u64 }\nfn worse(n: u64) -> u64 fails { Worse } { fail Worse { n } }\nfn len(xs: [u64]) -> u64 { 2 }\nfn grow(mut xs: [u64]) -> u64 { 2 }\nfn names(xs: [str]) -> u64 { 2 }\n"
+
+test "a guard may read a list as a slice (#9071)" {
+    for body in [
+        "fn f(x: u64, a: [u64; 2]) -> u64 { match x { v if len(a) == 2 => v, _ => 0 } }",
+        "fn f(x: u64) -> u64 { match x { v if len([v, 3]) == 2 => v, _ => 0 } }",
+        "fn f(x: u64) -> u64 { match x { v if { let a = [v]; len(a) == 1 } => v, _ => 0 } }",
+        "fn f(x: Ev, a: [u64; 2]) -> u64 { match x { .A(v) | .B(v) if len(a) == v => v, _ => 0 } }",
+        "fn f(x: Ev) -> u64 { match x { .A(v) | .B(v) if len([v, v]) == v => v, _ => 0 } }",
+        "fn f(x: u64, a: [u64; 2]) -> u64 { try { worse(x)? } catch { Worse { n } if len(a) == n => n, _ => 0 } }",
+    ] { let got = pv_status("${GUARD_LISTS}$body"); if got != "ok" { std.test.fail_msg("$got for $body") } }
+}
+
+test "a guard may not write to a list or move into one" {
+    let rows: Vec<(str, str)> = [
+        ("fn f(x: u64, mut a: [u64; 2]) -> u64 { match x { v if grow(mut a) == 2 => v, _ => 0 } }", "unsup:construct: guard@4"),
+        ("fn f(x: u64, s: str) -> u64 { match x { v if names([move s]) == 1 => v, _ => 0 } }", "rej:use_after_move:"),
+    ]
+    for (body, want) in rows { let got = pv_status("${GUARD_LISTS}$body"); if got != want { std.test.fail_msg("$got for $body") } }
 }
 
 test "direct and resolved dot guards reject a clock even with read-only signatures" {

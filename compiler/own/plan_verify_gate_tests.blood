@@ -2849,19 +2849,19 @@ priv fn gate_fallible_probe_status(src: str, want: str) -> (str, u64, u64, u64, 
 test "own plan gate: fallible BlockEntry drops run after lower_payload unwrap on unsplit scratch structs" {
     let pre = "namespace p;\nstruct Err { c: u64 }\nstruct Bytes { data: buf<u8>, len: u64 }\nfn mk_bytes() -> Bytes { Bytes { data: std.Vec.new<u8>().items, len: 0u64 } }\nfn view_bytes(b: Bytes) -> [u8] from { b } { std.buf_slice<u8>(b.data, 0u64, b.len) }\nstruct Decode { a: std.Vec<u64>, b: Bytes }\nstruct Scratch { vals: std.Vec<u64>, decode: Decode, row: Bytes, res: Bytes }\nstruct Spec { kind: u64, order: std.Vec<u64> }\nenum Key { Rowid(i64), Record([u8], u64) }\nfn mk_scratch() -> Scratch { Scratch { vals: std.Vec.new<u64>(), decode: Decode { a: std.Vec.new<u64>(), b: mk_bytes() }, row: mk_bytes(), res: mk_bytes() } }\nfn prime(mut e: Scratch) fails { Err } { std.Vec.push<u64>(mut e.vals, 1u64) }\nfn next_row(mut row: Bytes) -> bool fails { Err } { row.len = 0u64; true }\nfn make_key(spec: Spec, bytes: [u8]) -> Key from { bytes } fails { Err } { if bytes.len == 0 { fail Err { c: 1 } }; Key.Record(bytes, spec.kind) }\nfn find_it(key: Key, mut d: Decode) -> bool fails { Err } { let n: u64 = match key { Key.Rowid(x) => if x < 0 { 0u64 } else { 1u64 }, Key.Record(_, _) => 2u64 }; std.Vec.push<u64>(mut d.a, n); true }\nfn decode_it(id: i64, mut d: Decode) -> u64 fails { Err } { std.Vec.len<u64>(d.a) + if id < 0 { 0u64 } else { 1u64 } }\nfn put_res(mut res: Bytes) fails { Err } { res.len = 1u64 }\nfn use_two(key: Key, out: [u8]) fails { Err } { if out.len == 99 && (key is Key.Rowid) { fail Err { c: 2 } } }\n"
     let pre_copy = "namespace p;\n@derive(Copy) struct Err { c: u64 }\nstruct Bytes { data: buf<u8>, len: u64 }\nfn mk_bytes() -> Bytes { Bytes { data: std.Vec.new<u8>().items, len: 0u64 } }\nfn view_bytes(b: Bytes) -> [u8] from { b } { std.buf_slice<u8>(b.data, 0u64, b.len) }\nstruct Decode { a: std.Vec<u64>, b: Bytes }\nstruct Scratch { vals: std.Vec<u64>, decode: Decode, row: Bytes, res: Bytes }\nstruct Spec { kind: u64, order: std.Vec<u64> }\nenum Key { Rowid(i64), Record([u8], u64) }\nfn mk_scratch() -> Scratch { Scratch { vals: std.Vec.new<u64>(), decode: Decode { a: std.Vec.new<u64>(), b: mk_bytes() }, row: mk_bytes(), res: mk_bytes() } }\nfn prime(mut e: Scratch) fails { Err } { std.Vec.push<u64>(mut e.vals, 1u64) }\nfn next_row(mut row: Bytes) -> bool fails { Err } { row.len = 0u64; true }\nfn make_key(spec: Spec, bytes: [u8]) -> Key from { bytes } fails { Err } { if bytes.len == 0 { fail Err { c: 1 } }; Key.Record(bytes, spec.kind) }\nfn find_it(key: Key, mut d: Decode) -> bool fails { Err } { let n: u64 = match key { Key.Rowid(x) => if x < 0 { 0u64 } else { 1u64 }, Key.Record(_, _) => 2u64 }; std.Vec.push<u64>(mut d.a, n); true }\nfn decode_it(id: i64, mut d: Decode) -> u64 fails { Err } { std.Vec.len<u64>(d.a) + if id < 0 { 0u64 } else { 1u64 } }\nfn put_res(mut res: Bytes) fails { Err } { res.len = 1u64 }\nfn use_two(key: Key, out: [u8]) fails { Err } { if out.len == 99 && (key is Key.Rowid) { fail Err { c: 2 } } }\n"
+    let pre_text = "namespace p;\nstruct Err { c: u64, s: str }\nstruct Bytes { data: buf<u8>, len: u64 }\nfn mk_bytes() -> Bytes { Bytes { data: std.Vec.new<u8>().items, len: 0u64 } }\nfn view_bytes(b: Bytes) -> [u8] from { b } { std.buf_slice<u8>(b.data, 0u64, b.len) }\nstruct Decode { a: std.Vec<u64>, b: Bytes }\nstruct Scratch { vals: std.Vec<u64>, decode: Decode, row: Bytes, res: Bytes }\nstruct Spec { kind: u64, order: std.Vec<u64> }\nenum Key { Rowid(i64), Record([u8], u64) }\nfn mk_scratch() -> Scratch { Scratch { vals: std.Vec.new<u64>(), decode: Decode { a: std.Vec.new<u64>(), b: mk_bytes() }, row: mk_bytes(), res: mk_bytes() } }\nfn prime(mut e: Scratch) fails { Err } { std.Vec.push<u64>(mut e.vals, 1u64) }\nfn next_row(mut row: Bytes) -> bool fails { Err } { row.len = 0u64; true }\nfn make_key(spec: Spec, bytes: [u8]) -> Key from { bytes } fails { Err } { if bytes.len == 0 { fail Err { c: 1, s: std.text.concat(\"a\", \"b\") } }; Key.Record(bytes, spec.kind) }\nfn find_it(key: Key, mut d: Decode) -> bool fails { Err } { let n: u64 = match key { Key.Rowid(x) => if x < 0 { 0u64 } else { 1u64 }, Key.Record(_, _) => 2u64 }; std.Vec.push<u64>(mut d.a, n); true }\nfn decode_it(id: i64, mut d: Decode) -> u64 fails { Err } { std.Vec.len<u64>(d.a) + if id < 0 { 0u64 } else { 1u64 } }\nfn put_res(mut res: Bytes) fails { Err } { res.len = 1u64 }\nfn use_two(key: Key, out: [u8]) fails { Err } { if out.len == 99 && (key is Key.Rowid) { fail Err { c: 2, s: std.text.concat(\"a\", \"b\") } } }\n"
     let drop_body = "fn f() fails { Err } { let e = mk_scratch(); prime(mut e)?; let spec = Spec { kind: 0, order: std.Vec.new<u64>() }; while next_row(mut e.row)? { let key = make_key(spec, view_bytes(e.row))?; if !find_it(key, mut e.decode)? { continue }; let id = match key { Key.Rowid(n) => n, Key.Record(_, _) => 0i64 }; let _ = decode_it(id, mut e.decode)? } }\n"
     let alter_body = "fn f() fails { Err } { let e = mk_scratch(); prime(mut e)?; let spec = Spec { kind: 0, order: std.Vec.new<u64>() }; while next_row(mut e.row)? { let key = make_key(spec, view_bytes(e.row))?; let _ = find_it(key, mut e.decode)?; put_res(mut e.res)?; use_two(key, view_bytes(e.res))? } }\n"
     let unused_body = "fn f() fails { Err } { let e = mk_scratch(); let spec = Spec { kind: 0, order: std.Vec.new<u64>() }; let _ = make_key(spec, view_bytes(e.row))? }\n"
     let bare_body = "fn f() fails { Err } { let row = mk_bytes(); let spec = Spec { kind: 0, order: std.Vec.new<u64>() }; let key = make_key(spec, view_bytes(row))?; if key is Key.Rowid { let _ = row.len } }\n"
     // 1. drop_effects shape: unsplit `e` (local 0) stays 1 leaf, loops with `mut e.row`, borrows
     //    `e.row` into fallible `make_key(...)`, and passes `key` alongside `mut e.decode`.
-    //    With non-Copy `Err`, `make_key`'s fail edge defers `DropSlot(0)` to return cleanup because
-    //    `s2_temp_carries` treats non-`Copy` nominal error payloads as carrying the lowered
-    //    `Result`'s loan; the other 4 fail edges emit `DropSlot(0)` strictly after
-    //    `ExtractEnumField`. With `@derive(Copy) struct Err`, all 5 fail edges emit `DropSlot(0)`
-    //    strictly after `ExtractEnumField` (proving `plan_entry_after_unwrap` reorders rather than omits).
+    //    All 5 fail edges emit `DropSlot(0)` strictly after `ExtractEnumField`, whatever the error is
+    //    made of (proving `plan_entry_after_unwrap` reorders rather than omits).
     let (st_drop, lf_drop, _, fa_drop, be_drop) = gate_fallible_probe_status("${pre}${drop_body}", ".f")?
-    assert st_drop == "ok" && lf_drop == 1 && !be_drop && fa_drop == 4
+    assert st_drop == "ok" && lf_drop == 1 && !be_drop && fa_drop == 5
+    let (st_drop_t, lf_drop_t, _, fa_drop_t, be_drop_t) = gate_fallible_probe_status("${pre_text}${drop_body}", ".f")?
+    std.test.assert_eq("an error that holds text", "$st_drop_t $lf_drop_t $fa_drop_t $be_drop_t", "ok 1 5 false")
     let (st_drop_c, lf_drop_c, _, fa_drop_c, be_drop_c) = gate_fallible_probe_status("${pre_copy}${drop_body}", ".f")?
     assert st_drop_c == "ok" && lf_drop_c == 1 && !be_drop_c && fa_drop_c == 5
     // 2. alter_rows shape: also mutates `mut e.res` while `key` (borrowing `e.row`) stays live.
@@ -2988,7 +2988,8 @@ test "own plan gate: OwnedTag + call_dead_view defers conflicting whole drops to
     let (n3, _, _, _, _, _) = gate_whole_drop_probe(extra, "fn t(outer: view u64) -> u64 { let h: view u64 = { let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; pick_outer_both(outer, vn) }; h.to_owned() }", 1u32)?
     assert n3 == "probe:view_escapes"
     let (n4, _, _, _, _, _) = gate_whole_drop_probe(extra, "fn t(outer: view u64) -> u64 { let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; let h = pick_outer_view(outer, vn); bump_mut(mut o.n); h.to_owned() }", 1u32)?
-    assert n4 == "verify:lender_killed"
+    // The callee only gives back `outer`, so `o.n` isn't lent any more.
+    assert n4 == "ok"
     // 7. 3-level disjoint partial move passes; same-parent `Mut`/`View`/`Copy` borrows and scalar
     //    writes inside a moved subtree (including 3-level and affine `MoveBits`) keep
     //    `probe:use_after_move` because `collect_split_demanded` does not split through moved paths.
@@ -4493,7 +4494,16 @@ test "own plan gate: borrowed coalesce and match mutations avoid BorrowedWrite" 
     let sl_ro = "fn f(xs: [str]) { let x: str = xs[0]; x.push(\"!\") }"
     assert compile_probe_closed("${hdr}${sl_ro}", ".f")?.verdict == "moved_read_param"
     let sl_mv = "fn f(move xs: [str]) { let x: str = xs[0]; x.push(\"!\") }"
-    assert compile_probe_closed("${hdr}${sl_mv}", ".f")?.verdict == "mut_place_empty"
+    assert compile_probe_closed("${hdr}${sl_mv}", ".f")?.verdict == "move_from_index"
+    // Said once, where the element is taken, however many ways out there are.
+    let taken: Vec<blood.Site> = []
+    for rest in ["", "if x.len() == 1 { return () }", "if x.len() == 1 { return () }; if x.len() == 2 { return () }"] {
+        let pb = compile_probe_closed("${hdr}fn f(move xs: [str]) { let x: str = xs[0]; x.push(\"!\"); ${rest} }", ".f")?
+        assert !pb.diags.any({ d => d.code is .MutPlaceEmpty })
+        for d in pb.diags { if d.code is .MoveFromIndex { taken.push(d.site) } }
+    }
+    std.test.assert_eq("one for each body", taken.len(), 3)
+    assert taken[0] == taken[1] && taken[1] == taken[2]
     let box_mut = "fn f(mut b: BoxStr) { let x: str = b.s; x.push(\"!\") }"
     assert compile_probe_closed("${hdr}${box_mut}", ".f")?.verdict == "mut_place_empty"
     let lin_q = "fn f(opt: std.Option<Tok>) -> u64 { let x: Tok = opt ?? Tok { n: 0 }; "
@@ -4584,4 +4594,275 @@ test "own plan gate: borrowed coalesce and conditional loop take isolate lender 
         }
         assert out.status is .Code { code: 0 }
     }
+}
+
+/// The rule `verify_bir_own` refuses `want` with, once `[access]` has accepted it.
+priv fn gate_refusal(src: str, want: str) -> Option<blood.prove.OwnRule> fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported, blood.cfg.WriteGap, compiler.InvalidBir } {
+    try { let _ = gate_run(src, want)?; .None }
+    catch {
+        blood.prove.OwnInvalid { rule, .. } => .Some(rule)
+        _ => ?
+    }
+}
+
+test "own plan gate: a view read out of a `mut` parameter outlives a write to what can't hold its target" {
+    let decls = """
+namespace p;
+struct Ast { sql: str, words: buf<str> }
+struct Item { name: str, at: u64 }
+struct Binder { ast: view Ast, spent: u64, out: buf<Item> }
+fn count(mut b: Binder, n: u64) { b.spent = b.spent + n }
+fn wipe(mut b: Binder) { b.spent = 0u64; std.buf_truncate<Item>(mut b.out, 0u64) }
+"""
+    let wrong: Vec<str> = []
+    for body in [
+        "let a: view Ast = b.ast; count(mut b, 1u64); a.sql.len",
+        "let a: view Ast = b.ast; wipe(mut b); a.sql.len",
+        "let a: view Ast = b.ast; std.buf_truncate<Item>(mut b.out, 0u64); a.sql.len",
+    ] {
+        let refused = gate_refusal("${decls}fn probe(mut b: Binder) -> u64 { ${body} }", ".probe")?
+        if !(refused is .None) { wrong.push(body.clone()) }
+    }
+    // Text can't lie in a list of numbers (#788).
+    let numbers: Vec<(str, str)> = [
+        ("v: view str, marks: buf<u64>", "let t: view str = s.v; std.buf_truncate<u64>(mut s.marks, 0u64); t.len"),
+        ("v: view str, marks: buf<u64>", "let t: view str = s.v[1u64..]; wipe(mut s); t.len"),
+        ("v: [u8], marks: buf<u32>", "let t = s.v; s.marks = std.buf_new<u32>(); t.len"),
+    ]
+    for (fields, body) in numbers {
+        let elem = if fields.contains("u32") { "u32" } else { "u64" }
+        let refused = gate_refusal("namespace p;\nstruct S { ${fields} }\nfn wipe(mut s: S) { std.buf_truncate<${elem}>(mut s.marks, 0u64) }\nfn probe(mut s: S) -> u64 { ${body} }", ".probe")?
+        if !(refused is .None) { wrong.push(body.clone()) }
+    }
+    // By their types alone, these views could look into the very list that's cleared.
+    let aliased: Vec<(str, str)> = [
+        ("struct X { v: view Item, b: buf<Item> }", "let v: view Item = x.v; clear(mut x); v.at"),
+        ("struct X { v: view str, b: buf<Item> }", "let v: view str = x.v; clear(mut x); v.len"),
+        ("struct Top { name: view str }\nstruct X { v: view Top, b: buf<Item> }", "let v: view Top = x.v; clear(mut x); v.name.len"),
+        ("struct Row { item: Item }\nstruct X { v: view Item, b: buf<Row> }", "let v: view Item = x.v; clear(mut x); v.at"),
+        ("struct X { v: [Item], b: buf<Item> }", "let v = x.v; clear(mut x); v.len"),
+        ("struct X { v: [u64], b: buf<Item> }", "let v = x.v; clear(mut x); v.len"),
+        ("struct X { v: [u8], b: buf<Item> }", "let v = x.v; clear(mut x); v.len"),
+    ]
+    for (types, body) in aliased {
+        let elem = if types.contains("buf<Row>") { "Row" } else { "Item" }
+        let src = "namespace p;\nstruct Item { name: str, at: u64 }\n${types}\nfn clear(mut x: X) { std.buf_truncate<${elem}>(mut x.b, 0u64) }\nfn probe(mut x: X) -> u64 { ${body} }"
+        let refused = gate_refusal(src, ".probe")?
+        if !(refused is .Some(.LenderKilled)) { wrong.push(types.clone()) }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}
+
+test "own plan gate: a cell reached through a call's result or a view field is lent beside any later argument (#3566)" {
+    let decls = """
+namespace std.sync;
+@interior_mut
+struct Atom { v: u64 }
+struct Store { n: Atom, name: str }
+struct Db { store: Store, m: u64 }
+struct C { db: view Db, list: buf<u64>, paid: u64 }
+fn same(s: Store) -> view Store { s }
+fn add(a: Atom, n: u64) -> u64 { a.v + n }
+fn between(k: u64, a: Atom, n: u64) -> u64 { a.v + n + k }
+fn give(s: Store, n: u64) -> u64 { s.n.v + n }
+fn take(mut n: u64) -> u64 { let was = n; n = 0; was }
+fn fill(s: Store, mut list: buf<u64>) -> u64 { std.buf_truncate<u64>(mut list, 0u64); s.n.v }
+"""
+    let wrong: Vec<str> = []
+    for body in [
+        "fn probe(s: Store) -> u64 { add(same(s).n, 2u64) }",
+        "fn probe(s: Store) -> u64 { between(1u64, same(s).n, 2u64) }",
+        "fn probe(c: C) -> u64 { give(c.db.store, c.paid) }",
+        "fn probe(mut c: C) -> u64 { fill(c.db.store, mut c.list) }",
+        "fn probe(mut c: C) -> u64 { add(c.db.store.n, take(mut c.paid)) }",
+        "fn probe(mut c: C, b: bool) -> u64 { if b { let _ = add(c.db.store.n, take(mut c.paid)) }; add(c.db.store.n, take(mut c.paid)) }",
+        "fn probe(mut c: C) -> u64 { let t = 0u64; for i in 0..3 { t += add(c.db.store.n, take(mut c.paid) + i) }; t }",
+    ] {
+        let said: str = try { gate_ok("${GATE_STD}${decls}", body, ".probe")?; "" } catch {
+            blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+            compiler.InvalidBir { rule, .. } => "invalid ${compiler.rule_code(rule)}"
+            blood.Unsupported { .. } => "unsupported"
+            _ => ?
+        }
+        if said != "" { wrong.push("$said: $body") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+    // A cell itself still can't be copied out of what a call returns.
+    let copied = compile_probe_closed("${GATE_STD}${decls}fn probe(s: Store) -> Atom { same(s).n }", ".probe")?
+    assert copied.verdict != "accepted"
+}
+
+test "own plan gate: a field of a list's item, or behind a view that a call returns, is lent beside a later `mut` argument of the same value" {
+    let decls = """
+struct Words { xs: buf<u64> }
+struct Page { words: Words, n: u64 }
+struct Rows { page: Page, all: buf<Page> }
+struct C { rows: view Rows, paid: u64, own: Rows }
+fn at(r: Rows, i: u64) -> view Page from { r } { r.page }
+fn first(p: Page) -> view Page from { p } { p }
+fn use(w: Words, n: u64, mut paid: u64) -> u64 { paid += n; std.buf_len<u64>(w.xs) }
+fn whole(p: Page, mut paid: u64) -> u64 { paid += 1u64; p.n }
+"""
+    let wrong: Vec<str> = []
+    for body in [
+        "fn probe(mut c: C) -> u64 { use(c.rows.all[0u64].words, 1u64, mut c.paid) }",
+        "fn probe(mut c: C, i: u64) -> u64 { use(c.rows.all[i].words, c.rows.all[0u64].n, mut c.paid) }",
+        "fn probe(mut c: C, i: u64) -> u64 { whole(c.rows.all[i], mut c.paid) }",
+        "fn probe(mut c: C, i: u64) -> u64 { use(c.own.all[i].words, 1u64, mut c.paid) }",
+        "fn probe(c: C, i: u64, mut paid: u64) -> u64 { use(c.rows.all[i].words, 1u64, mut paid) }",
+        "fn probe(rows: view Rows, mut c: C, i: u64) -> u64 { use(rows.all[i].words, 1u64, mut c.paid) }",
+        "fn probe(c: C, mut paid: u64) -> u64 { use(at(c.rows, 0u64).words, 1u64, mut paid) }",
+        "fn probe(mut c: C) -> u64 { whole(at(c.rows, 0u64), mut c.paid) }",
+        "fn probe(mut c: C) -> u64 { use(at(c.rows, 0u64).words, 1u64, mut c.paid) }",
+        "fn probe(mut c: C) -> u64 { use(at(c.rows, 0u64).words, at(c.rows, 1u64).n, mut c.paid) }",
+        "fn probe(mut c: C) -> u64 { use(first(at(c.rows, 0u64)).words, 1u64, mut c.paid) }",
+        "fn probe(mut c: C, b: bool) -> u64 { if b { let _ = use(at(c.rows, 0u64).words, 1u64, mut c.paid) }; use(at(c.rows, 0u64).words, 1u64, mut c.paid) }",
+        "fn probe(rows: view Rows, mut c: C) -> u64 { use(at(rows, 0u64).words, 1u64, mut c.paid) }",
+        "fn probe(mut c: C) -> u64 { let paid = 0u64; use(at(c.own, 0u64).words, 1u64, mut paid) }",
+        "fn probe(mut c: C) -> u64 { let paid = 0u64; use(at(c.rows, 0u64).words, 1u64, mut paid) }",
+    ] {
+        let said: str = try { gate_ok("${GATE_STD}${decls}", body, ".probe")?; "" } catch {
+            blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+            compiler.InvalidBir { rule, .. } => "invalid ${compiler.rule_code(rule)}"
+            blood.Unsupported { .. } => "unsupported"
+            _ => ?
+        }
+        if said != "" { wrong.push("$said: $body") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}
+
+test "own plan gate: numbers copied out of what a view shows don't keep its lender" {
+    let decls = """
+namespace p;
+struct Buf { items: buf<u64> }
+@derive(Copy) enum May { None, Some { n: u64 } }
+@derive(Copy) struct Span { lo: u64, hi: u64 }
+struct Loose { lo: u64, on: bool }
+
+enum Rows { Query { query: Buf, over: May }, Range { query: Buf, at: Span }, Odd { query: Buf, at: Loose }, Pair { query: Buf, at: (u64, May) }, Lists { lists: Buf } }
+fn len(b: Buf) -> u64 { std.buf_len<u64>(b.items) }
+fn over(m: May) -> u64 { match m { May.Some { n } => n, May.None => 0u64 } }
+"""
+    let wrong: Vec<str> = []
+    for arm in [
+        "Rows.Query { query, over } => 1u64",
+        "Rows.Query { query, over: o } => over(o)",
+        "Rows.Range { query, at } => at.hi",
+        "Rows.Odd { query, at } => at.lo",
+        "Rows.Pair { query, at } => at.0",
+    ] {
+        for (head, lent) in [("move rows: Rows", ""), ("move given: Rows", "let rows = given; "), ("rows: Rows", "")] {
+            let body = "fn probe(${head}) -> u64 { ${lent}match rows { ${arm}, Rows.Lists { lists } => { let k: view Buf = lists; len(k) }, _ => 0u64 } }"
+            let said: str = try { gate_ok("${GATE_STD}${decls}", body, ".probe")?; "" } catch {
+                blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+                compiler.InvalidBir { rule, .. } => "invalid ${compiler.rule_code(rule)}"
+                blood.Unsupported { .. } => "unsupported"
+                _ => ?
+            }
+            if said != "" { wrong.push("$said: $body") }
+        }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}
+
+priv const GATE_FLOW: str = """
+namespace p;
+struct Flow { phase: u8, left: u64 }
+struct Bad { m: str }
+struct Step { data: [u8] }
+enum Got { Fine([u8]), Bad(u64) }
+trait Source { fn take(mut f: Self, input: [u8]) -> [u8] }
+fn read(mut f: Flow, input: [u8]) -> Step from { input } fails { Bad } { f.left += 1u64; if input.len < 2u64 { fail Bad { m: "a" } }; Step { data: input[1u64..] } }
+fn attempt(mut f: Flow, input: [u8]) -> Got from { input } { f.left += 1u64; if input.len < 2u64 { Got.Bad(3u64) } else { Got.Fine(input[1u64..]) } }
+fn seen(f: Flow, input: [u8]) -> Step from { input } { Step { data: input[f.left..] } }
+fn own(f: Flow, input: [u8], bytes: [u8; 4]) -> [u8] from { input, bytes } { if f.left == 0u64 { input } else { bytes[0u64..4u64] } }
+fn constant(f: Flow) -> view str from {} { if f.left == 0u64 { "none" } else { "some" } }
+fn wrote(mut f: Flow) -> u64 { f.left = 1u64; f.left }
+"""
+
+/// The type alone says that a `[u8]` may point into a `Flow`, which has a `u8`. Its callee says it doesn't.
+test "own plan gate: a call's result borrows only from what its callee says" {
+    let wrong: Vec<str> = []
+    for (body, want) in [
+        ("fn probe(input: [u8]) -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let step = seen(flow, input); let n = wrote(mut flow); n + step.data.len }", ""),
+        ("fn probe(input: [u8]) -> u64 fails { Bad } { let flow = Flow { phase: 1, left: 0u64 }; let step = read(mut flow, input)?; let n = wrote(mut flow); n + step.data.len }", ""),
+        ("fn probe(input: [u8]) -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let got = attempt(mut flow, input); match got { Got.Fine(x) => wrote(mut flow) + x.len, Got.Bad(x) => wrote(mut flow) + x } }", ""),
+        ("fn probe(input: [u8]) -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let bytes: [u8; 4] = [1, 2, 3, 4]; let got = own(flow, input, bytes); let n = wrote(mut flow); n + got.len }", ""),
+        ("fn probe(input: [u8]) -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let bytes: [u8; 4] = [1, 2, 3, 4]; let got = own(flow, input, bytes); bytes = [5, 6, 7, 8]; got.len }", "live_view"),
+        ("fn probe() -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let got = constant(flow); let n = wrote(mut flow); n + got.len }", ""),
+        ("fn probe<S: Source>(mut s: S, input: [u8]) -> u64 { let got = Source.take(mut s, input); let next = Source.take(mut s, input); got.len + next.len }", "live_view"),
+    ] {
+        let probe = compile_probe("${GATE_STD}${GATE_FLOW}${body}", ".probe")?
+        let said: str = if probe.verdict != "accepted" { probe.verdict.clone() } else {
+            try { let _ = gate_run_body(move probe)?; "" } catch {
+                blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+                _ => ?
+            }
+        }
+        if said != want { wrong.push("$said: $body") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}
+
+test "own verify: without what a callee says of its result, its type decides" {
+    let run = gate_run("${GATE_FLOW}fn probe(input: [u8]) -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let step = seen(flow, input); let n = wrote(mut flow); n + step.data.len }", ".probe")?
+    blood.prove.verify_bir_own(run.module, run.f)?
+    let silent = run.f.clone()
+    for i in 0..silent.call_muts.len() { silent.call_muts[i].unlent = []; silent.call_muts[i].transient = [] }
+    let said = try { blood.prove.verify_bir_own(run.module, silent)?; "accepted" } catch { blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule) }
+    std.test.assert_eq_str("rule", said, "lender_killed")
+}
+
+priv const GATE_SHOWN: str = """
+namespace p;
+struct Plain { text: str, data: [u8] }
+struct Around { plain: Plain, at: u64 }
+enum Held { Text(Plain), No }
+fn mk() -> str { "ab".clone() }
+fn lost(move s: Plain) -> u64 { s.text.len }
+fn lost_around(move s: Around) -> u64 { s.plain.text.len }
+fn lost_held(move s: Held) -> u64 { if s is Held.No { 0u64 } else { 1u64 } }
+fn change(mut b: [u8; 4]) -> u64 { b[0u64] = 9; 1u64 }
+"""
+
+/// A slice that's copied out of what a view shows points where that one's slice points, not into it.
+test "own plan gate: a slice copied out through a view outlives what the view showed" {
+    let wrong: Vec<str> = []
+    for (body, want) in [
+        ("fn probe(input: [u8]) -> u64 { let p = Plain { text: mk(), data: input }; let v: view Plain = p; let b = v.data; let n = lost(move p); n + b.len }", ""),
+        ("fn probe(input: [u8]) -> u64 { let p = Around { plain: Plain { text: mk(), data: input }, at: 1u64 }; let v: view Around = p; let w: view Plain = v.plain; let b = w.data; let n = lost_around(move p); n + b.len }", ""),
+        ("fn probe(input: [u8]) -> u64 { let p = Held.Text(Plain { text: mk(), data: input }); let b: [u8] = match p { Held.Text(x) => x.data, Held.No => input }; let n = lost_held(move p); n + b.len }", ""),
+        ("fn probe(input: [u8]) -> u64 { let p = Plain { text: mk(), data: input }; let v: view Plain = p; let b: view str = v.text; let n = lost(move p); n + b.len }", "live_view"),
+        ("fn probe() -> u64 { let bytes: [u8; 4] = [1, 2, 3, 4]; let p = Plain { text: mk(), data: bytes[0u64..4u64] }; let v: view Plain = p; let b = v.data; let n = change(mut bytes); n + b.len }", "live_view"),
+    ] {
+        let probe = compile_probe("${GATE_STD}${GATE_SHOWN}${body}", ".probe")?
+        let said: str = if probe.verdict != "accepted" { probe.verdict.clone() } else {
+            try { let _ = gate_run_body(move probe)?; "" } catch {
+                blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+                _ => ?
+            }
+        }
+        if said != want { wrong.push("$said: $body") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}
+
+test "own verify: a slice copied out through a view still keeps what it points into" {
+    let run = gate_run("${GATE_SHOWN}fn probe() -> u64 { let bytes: [u8; 4] = [1, 2, 3, 4]; let other: [u8; 4] = [5, 6, 7, 8]; let p = Plain { text: mk(), data: bytes[0u64..4u64] }; let v: view Plain = p; let b = v.data; let n = change(mut other); n + b.len }", ".probe")?
+    blood.prove.verify_bir_own(run.module, run.f)?
+    // `data` made of the array that changes while `b` lives.
+    let crossed = run.f.clone()
+    let found: u64 = 0
+    for bi in 0..crossed.blocks.len() {
+        for ii in 0..crossed.blocks[bi].insts.len() {
+            let compiler.BirOp.BufSlice { dst, elem_ty, place, start, end, writable, bounds } = crossed.blocks[bi].insts[ii].op else { continue }
+            let other = compiler.BirPlace { root: 1u32, projections: place.projections.clone() }
+            crossed.blocks[bi].insts[ii].op = compiler.BirOp.BufSlice { dst, elem_ty, place: move other, start, end, writable, bounds }
+            found += 1
+        }
+    }
+    std.test.assert_eq("slices made", found, 1u64)
+    let said: str = try { blood.prove.verify_bir_own(run.module, crossed)?; "accepted" } catch { blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule) }
+    std.test.assert_eq_str("rule", said, "lender_killed")
 }

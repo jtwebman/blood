@@ -568,12 +568,11 @@ test "own count-holes discriminator keeps rule-0 ownership gaps unjudged even on
     assert body_missing_sig_v == "unsupported:ownership"
     assert ch_classify("index.loop_keep", "hole", body_missing_sig_v) == .Unjudged
 
-    // Unrelated rule-0 `Unsupported { feature: .Ownership }` from `check/call.blood:236`
-    // (polymorphic-recursion depth exhaustion in `check_draft`) stays `Unjudged`.
+    // A type that never stops growing (`Unsupported` in `check_draft`, which names the depth) stays `Unjudged`.
     let checker_depth_v = ch_snippet_outcome(
         std.text.concat(CH_STD, "namespace count_holes_index;\nstruct Poly<A> { next: buf<Poly<buf<A>>> }\nfn drop_poly<T>(x: T) {}\nfn loop_keep(p: Poly<u64>) { drop_poly<Poly<u64>>(p) }\n"),
         ".loop_keep",
     )
-    assert checker_depth_v == "front:unsupported:ownership"
+    assert checker_depth_v == "front:unsupported:link: nominal_depth"
     assert ch_classify("index.loop_keep", "hole", checker_depth_v) == .Unjudged
 }

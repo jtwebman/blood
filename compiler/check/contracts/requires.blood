@@ -2,13 +2,13 @@
 /// purity is a semantic obligation, not a structural codec walk.
 namespace blood.check;
 
-/// Eligibility here concerns effects, not whether an index is in bounds. A buffer-to-slice
-/// view is allowed in a contract or law, not as a guard operation.
 @derive(Copy)
 pub enum PredicateContext { Contract, Guard, Law }
-pub fn predicate_read(op: str, context: PredicateContext) -> bool {
+
+/// Eligibility here concerns effects, not whether an index is in bounds.
+pub fn predicate_read(op: str) -> bool {
     match op {
-        "str_len" | "slice_len" | "buf_len" | "str_byte" | "buf_get" | "str_slice" | "slice_sub" => true
+        "str_len" | "slice_len" | "buf_len" | "str_byte" | "buf_get" | "str_slice" | "slice_sub" | "buf_slice" => true
         "lend" | "load_u32_le" | "load_u64_le" => true
         "popcount" | "leading_zeros" | "trailing_zeros" | "swap_bytes" | "rotate_left" | "rotate_right" => true
         "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "mul_hi" | "clmul_u64" | "compress_bits" | "expand_bits" | "crc32c_raw_u64" | "carrying_add" | "borrowing_sub" => true
@@ -18,7 +18,6 @@ pub fn predicate_read(op: str, context: PredicateContext) -> bool {
         | "simd_udot" | "simd_sdot" | "simd_usdot" | "simd_compress" | "simd_madd" | "simd_widen_u8" | "simd_widen_i8"
         | "simd_mul_q15" | "simd_wrapping_mul_q15" | "simd_mul_q15_add" | "simd_mul_q15_sub"
         | "simd_sat_usmadd" => true
-        "buf_slice" => !(context is PredicateContext.Guard)
         _ => false
     }
 }
@@ -101,7 +100,7 @@ pub fn lossless_int_cast_cfg(g: blood.cfg.Cfg, dst: blood.cfg.TempId, args: Vec<
 /// pure (deterministic, no host capability) and taking every argument read-only. A buffer write, a
 /// clock read or a moved argument is no guard.
 pub fn pat_guard_intrinsic(op: str) -> bool {
-    if !predicate_read(op, PredicateContext.Guard) { return false }
+    if !predicate_read(op) { return false }
     match blood.intrinsics.shape_of(op) {
         Option.Some(value) => {
             if !value.deterministic || blood.intrinsics.caps_of(op) != 0 { return false }
@@ -113,7 +112,7 @@ pub fn pat_guard_intrinsic(op: str) -> bool {
 }
 
 priv fn predicate_intrinsic(op: str, context: PredicateContext) -> bool {
-    if context is PredicateContext.Guard { pat_guard_intrinsic(op) } else { predicate_read(op, context) }
+    if context is PredicateContext.Guard { pat_guard_intrinsic(op) } else { predicate_read(op) }
 }
 
 pub fn requires_intrinsic_ok(s: State, dst: blood.cfg.TempId, row: blood.intrinsics.IntrinsicId, args: Vec<blood.cfg.Arg>, context: PredicateContext) -> bool {

@@ -119,7 +119,7 @@ priv fn seq_slot_node_bytes(kind: CloneNodeKind, len: u64) -> u64 {
 }
 
 priv fn seq_slot_enter(m: compiler.BirModule, h: Heap, wv: WalkVal, ty: u32, trim: StrCapTrim, depth: u64, mut diff_cache: Map<u32, bool>, mut stack: Vec<SlotCostFrame>, mut visiting: Set<u32>, mut memo: Map<u64, SlotCost>) -> Option<SlotCost> fails { Gap } {
-    if depth > 64 { fail Gap { what: "buf_filled element nesting limit" } }
+    if depth > EVAL_TREE_STACK_LIMIT { fail Gap { what: "buf_filled element nesting limit" } }
     if wv is .Str { len, cap, storage } {
         if storage is .Heap { id, start } { let _ = heap_str_ref_bank(h, id, start, len)? }
         return .Some(seq_slot_str_cost(m, len, cap, storage, ty, trim))
@@ -128,7 +128,7 @@ priv fn seq_slot_enter(m: compiler.BirModule, h: Heap, wv: WalkVal, ty: u32, tri
     let key = (id.raw.to_u64() << 32) | (if trim is .Trim { ty.to_u64() } else { 0xffff_fffe })
     if visiting.contains(id.raw) { fail Gap { what: "cyclic value in clone" } }
     if memo.get_cloned(key) is .Some(value) {
-        if value.height > 64 - depth { fail Gap { what: "buf_filled element nesting limit" } }
+        if value.height > EVAL_TREE_STACK_LIMIT - depth { fail Gap { what: "buf_filled element nesting limit" } }
         return .Some(value)
     }
     match heap_reserved_classify(m, h, id, ty, trim, depth, mut diff_cache)? {
@@ -290,9 +290,9 @@ priv fn seq_str_push_apply(
 priv fn seq_cap_mul(per: u64, n: u64) -> u64 { if per != 0 && n > std.u64.MAX / per { std.u64.MAX } else { per * n } }
 
 priv fn seq_zero_ty_info(m: compiler.BirModule, ty: u32, depth: u64, mut memo: Map<u32, (bool, u64)>) -> (bool, u64) fails { Gap } {
-    if depth >= 64 || ty.to_u64() >= m.types.len() { fail Gap { what: "volatile_zero unsupported element type" } }
+    if depth >= EVAL_TREE_STACK_LIMIT || ty.to_u64() >= m.types.len() { fail Gap { what: "volatile_zero unsupported element type" } }
     if memo.get_cloned(ty) is .Some((zst, h)) {
-        if depth + h >= 64 { fail Gap { what: "volatile_zero unsupported element type" } }
+        if depth + h >= EVAL_TREE_STACK_LIMIT { fail Gap { what: "volatile_zero unsupported element type" } }
         return (zst, h)
     }
     let res: (bool, u64) = match m.types[ty.to_u64()] {
@@ -336,7 +336,7 @@ priv fn seq_zero_ty_info(m: compiler.BirModule, ty: u32, depth: u64, mut memo: M
 }
 
 priv fn seq_zero_val(m: compiler.BirModule, ty: u32, depth: u64, mut h: Heap, mut clk: EvalClock, f: EvalFrame, mut memo: Map<u32, Val>) -> Val fails { Trap, Gap } {
-    if depth >= 64 || ty.to_u64() >= m.types.len() { fail Gap { what: "volatile_zero unsupported element type" } }
+    if depth >= EVAL_TREE_STACK_LIMIT || ty.to_u64() >= m.types.len() { fail Gap { what: "volatile_zero unsupported element type" } }
     if memo.get_cloned(ty) is .Some(cached) { return cached }
     let out: Val = match m.types[ty.to_u64()] {
         .Unit => .Unit

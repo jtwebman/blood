@@ -40,12 +40,14 @@ priv fn vb_mem_deref_mut(mem: compiler.BirMem) -> bool {
 }
 
 /// Whether `inst` directly writes through a `BirProj.Deref { mutable: true }` (including
-/// `AtomicWrite`, writable `BufSlice`, and writing ownership overlays). Opaque call and
+/// writable `BufSlice` and writing ownership overlays), or atomically through any `Deref`: an
+/// `@interior_mut` cell is written through a shared `view` too. Opaque call and
 /// raw-address writes are handled separately by `bir_opaque_write`, and COW-preparing
 /// `StackCapture` indirect projections are handled by `vb_inst_writes_slot` /
 /// `vb_inst_writes_raw_seq`.
 priv fn vb_inst_deref_mut_write(inst: compiler.BirInst) -> bool {
-    let op_mut = compiler.any_op_place(inst.op, |place, acc| vb_access_writes_place(acc) && vb_place_deref_mut(place))
+    let op_mut = compiler.any_op_place(inst.op, |place, acc| vb_access_writes_place(acc)
+        && (vb_place_deref_mut(place) || (acc is compiler.BirPlaceAccess.AtomicWrite && place.projections.any(|p| p is compiler.BirProj.Deref))))
     op_mut || vb_own_deref_mut_write(inst.ownership)
 }
 

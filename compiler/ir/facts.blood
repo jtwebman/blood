@@ -174,9 +174,10 @@ pub struct FactsSig {
     /// impure, because Law S3/S4 keeps every one of those ops unnameable from Realm.User.
     worker_sync: bool = false
     transient: Vec<u32> = []
-    /// The sorted inputs the body never keeps a copy of (no `CopiedStrParam` taint, capture or
-    /// `mut` binder): each leaves, if at all, only as a borrow its `result_origins` or `escapes`
-    /// name. `transient` is the subset that does not leave; empty means unknown.
+    /// The sorted inputs the body never keeps a copy of (no `CopiedStrParam` taint or capture):
+    /// each leaves, if at all, only as a borrow its `result_origins` or `escapes` name, or, of a
+    /// `mut` one, as text that was stored in it and is moved out. `transient` is the subset that
+    /// does not leave; empty means unknown.
     lent_only: Vec<u32> = []
     slot_bounds: Vec<SlotBound> = []
     result_origins: Vec<Vec<ResultOrigin>> = []
@@ -273,6 +274,13 @@ pub struct Facts {
     /// Call arguments the callee keeps only as a borrow in its result (`FactsSig.lent_only`, no
     /// escape row): a no-copy view may be lent to one where the call's result is only viewed.
     lent_args: Vec<blood.cfg.ArgAt> = []
+    /// Direct-call args that the callee copies nothing of and that neither its result nor a failure
+    /// borrows from. Text that was stored in a `mut` one may still leave.
+    unlent_args: Vec<blood.cfg.ArgAt> = []
+    /// Call `mut` args of which no borrow that they hold reaches another argument: no `escapes` row
+    /// names them, and there's no lent text in them that may go on (`FlowResult.handed_text`). Text
+    /// that's copied out of them borrows nothing.
+    apart_args: Vec<blood.cfg.ArgAt> = []
     complete: bool = false
 }
 

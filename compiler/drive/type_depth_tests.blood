@@ -1,0 +1,92 @@
+/// Types nested 200 levels deep get the same answers as shallow ones (#2264, #7157), and
+/// one that grows for ever is refused as that.
+namespace blood.drive;
+
+/// `S0`, which holds `S1`, and so on down to `S$steps`, which `rest` declares.
+priv fn deep_decls(kind: str, before: str, after: str, steps: u64, rest: str) -> str {
+    let s: str = "namespace held\nstruct W<T> { x: T }\n"
+    for i in 0..steps { s.push("$kind S$i { ${before}S${i + 1}${after} }\n") }
+    s.push(rest)
+    s
+}
+
+priv fn deep_chain(before: str, after: str, rest: str) -> str { deep_decls("struct", "x: ${before}", after, 200, rest) }
+
+priv fn assert_deep(label: str, source: str, def: str, want: str) needs { std.os.Libc, std.test.Asserts } fails { blood.Unsupported } {
+    std.test.assert_eq_str("$label $def", static_store_verdict(source, def)?, want)
+}
+
+test "own: a type nested 200 deep moves, drops and lends like any other (#2264)" {
+    provide { std.os.Libc } {
+        let rest = "struct S200 { b: buf<u64> }\nfn keep(move a: S0) -> S0 { a }\nfn look(a: view S0) -> u64 { 1 }\nfn use_it(move a: S0) -> u64 { let b = keep(a); look(b) }\n"
+        for (before, after) in [("", ""), ("buf<", ">"), ("(u64, ", ")"), ("[", "; 1]")] {
+            assert_deep("${before}S${after}", deep_chain(before, after, rest), "held.use_it", "ok")?
+        }
+    }
+}
+
+test "own: a linear value 200 deep is still found (#2264)" {
+    provide { std.os.Libc } {
+        let rest = "linear struct S200 { n: u64 }\nfn give(move a: S0) -> S0 { a }\nfn drop_it(move a: S0) { () }\n"
+        for (before, after) in [("", ""), ("buf<", ">")] {
+            let source = deep_chain(before, after, rest)
+            assert_deep("${before}S${after}", source, "held.give", "ok")?
+            assert_deep("${before}S${after}", source, "held.drop_it", "check_rej:linear_not_consumed")?
+        }
+    }
+}
+
+test "own: a type is taken up to the depth limit, and past it refused for that (#2264)" {
+    provide { std.os.Libc } {
+        let most = blood.own.MAX_TYPE_DEPTH.to_u64()
+        for (kind, before, after, levels) in [("struct", "x: ", "", 1u64), ("enum", "None, One(", ")", 1), ("struct", "x: (u64, ", ")", 2), ("struct", "x: W<", ">", 2)] {
+            let (under, over) = ((most - 10) / levels, (most + 10) / levels)
+            let fns = "fn give(move a: S0) -> S0 { a }\nfn drop_it(move a: S0) { () }\n"
+            let label = "$kind ${before}S${after}"
+            let plain = deep_decls(kind, before, after, under, "struct S$under { n: u64 }\n$fns")
+            assert_deep(label, plain, "held.give", "ok")?
+            assert_deep(label, plain, "held.drop_it", "ok")?
+            let linear_end = deep_decls(kind, before, after, under, "linear struct S$under { n: u64 }\n$fns")
+            assert_deep(label, linear_end, "held.give", "ok")?
+            assert_deep(label, linear_end, "held.drop_it", "check_rej:linear_not_consumed")?
+            for ending in ["", "linear "] {
+                let past = deep_decls(kind, before, after, over, "${ending}struct S$over { n: u64 }\n$fns")
+                assert_deep("$ending$label", past, "held.drop_it", "check_unsup:link: nominal_depth")?
+            }
+        }
+    }
+}
+
+test "own: two parts of a value with a deep type don't alias (#2264)" {
+    provide { std.os.Libc } {
+        let rest = "struct S200 { n: u64 }\nstruct Chair { top: S0, n: u64 }\nfn sit(mut c: Chair, mut k: u64) { k = c.n }\nstruct Room { all: Chair, plans: u64 }\nfn go(mut r: Room) { sit(mut r.all, mut r.plans) }\nfn bad(mut r: Room) { sit(mut r.all, mut r.all.n) }\n"
+        let source = deep_chain("buf<", ">", rest)
+        assert_deep("parts", source, "held.go", "ok")?
+        assert_deep("parts", source, "held.bad", "check_rej:aliased_call_arguments")?
+    }
+}
+
+test "check: a callback takes a value whose type is 200 deep (#2264)" {
+    provide { std.os.Libc } {
+        let rest = "struct S200 { b: buf<u64> }\nfn each<T>(xs: [T], f: |view T| -> u64) -> u64 { f(xs[0]) }\nfn one(x: view S0) -> u64 { 1 }\nfn go(xs: [S0]) -> u64 { each(xs, { x => one(x) }) }\n"
+        for (before, after) in [("", ""), ("buf<", ">")] {
+            assert_deep("${before}S${after}", deep_chain(before, after, rest), "held.go", "ok")?
+        }
+    }
+}
+
+test "own: a type that grows for ever is refused as that, not as linear (#2264)" {
+    provide { std.os.Libc } {
+        let source = "namespace held\nstruct P<T> { next: buf<P<buf<T>>>, v: T }\nfn drop_it(move p: P<u64>) { () }\n"
+        assert_deep("P", source, "held.drop_it", "check_unsup:link: nominal_depth")?
+    }
+}
+
+test "own: a struct of 66,000 fields (#7157)" {
+    provide { std.os.Libc } {
+        let source: str = "namespace held\nstruct W {\n"
+        for i in 0u64..66_000 { source.push("f$i: u64\n") }
+        source.push("}\nfn read(move w: W) -> u64 { w.f65999 }\n")
+        assert_deep("W", source, "held.read", "ok")?
+    }
+}
