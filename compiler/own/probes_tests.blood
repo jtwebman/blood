@@ -2422,9 +2422,11 @@ test "own P1-3: BorrowedFd forwards backing owner loan across in-place Option<Fd
     let v_move = probe_actual(compile_probe_closed_home(bad_move_param, ".bad")?)
     assert v_move == "view_escapes" || v_move == "live_view"
 
-    // 4. Returning a real stack pointer `Option<view Fd>` to the pattern-bound local `f` is still refused!
-    let bad_stack_ptr = "${hdr}fn bad(w: view Watcher) -> std.Option<view std.os.Fd> { match w.fd { std.Option.Some { value: f } => std.Option.Some { value: f }, std.Option.None => std.Option.None } }"
-    assert probe_actual(compile_probe_closed_home(bad_stack_ptr, ".bad")?) == "view_escapes"
+    // 4. `f` is the payload where it lies in `w`, so the caller may keep it as long as `w`.
+    let ok_payload = "${hdr}fn bad(w: view Watcher) -> std.Option<view std.os.Fd> { match w.fd { std.Option.Some { value: f } => std.Option.Some { value: f }, std.Option.None => std.Option.None } }"
+    assert probe_actual(compile_probe_closed_home(ok_payload, ".bad")?) == "accepted"
+    let bad_kept = "${hdr}fn show(w: view Watcher) -> std.Option<view std.os.Fd> from { w } { match w.fd { std.Option.Some { value: f } => std.Option.Some { value: f }, std.Option.None => std.Option.None } }\nfn bad(move w: Watcher) -> bool { let p = show(w); close_watcher(move w); p is std.Option.Some }"
+    assert probe_actual(compile_probe_closed_home(bad_kept, ".bad")?) == "live_view"
 }
 
 /// Audit #49 (P1): an open callback call may keep a copy of any argument in the callable's own

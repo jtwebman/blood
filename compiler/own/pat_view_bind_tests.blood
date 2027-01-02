@@ -1128,3 +1128,17 @@ fn f(r: Rec) -> u64 {
     assert grandchild.verdict == "accepted"
     assert !pv_has_variant_lend(grandchild.cfg)
 }
+
+test "pat view binds: a field behind a view is lent as one of an owned value is" {
+    let errs = 0u64
+    let pre = "struct HoldOpt { o: std.Option<Rec>, n: u64 }\nstruct Behind { h: view HoldOpt, cur: view Rec }\nstruct Rows { all: view std.Vec<HoldOpt>, cur: view Rec }\n"
+    pv_chk(mut errs, "owned", pv_or_reject("${pre}fn f(h: HoldOpt) -> std.Option<view Rec> from { h } { if h.o is std.Option.Some { value: x } { std.Option.Some { value: x } } else { std.Option.None } }", ".f"), "accepted")
+    pv_chk(mut errs, "view_param", pv_or_reject("${pre}fn f(h: view HoldOpt) -> std.Option<view Rec> from { h } { if h.o is std.Option.Some { value: x } { std.Option.Some { value: x } } else { std.Option.None } }", ".f"), "accepted")
+    pv_chk(mut errs, "view_param_match", pv_or_reject("${pre}fn f(h: view HoldOpt) -> std.Option<view Rec> from { h } { match h.o { std.Option.Some { value: x } => std.Option.Some { value: x }, std.Option.None => std.Option.None } }", ".f"), "accepted")
+    pv_chk(mut errs, "view_field", pv_or_reject("${pre}fn f(b: Behind) -> std.Option<view Rec> from { b } { if b.h.o is std.Option.Some { value: x } { std.Option.Some { value: x } } else { std.Option.None } }", ".f"), "accepted")
+    pv_chk(mut errs, "view_field_kept", pv_or_reject("${pre}fn f(mut b: Behind) { if b.h.o is std.Option.Some { value: x } { b.cur = x } }", ".f"), "accepted")
+    pv_chk(mut errs, "view_element_kept", pv_or_reject("${pre}fn f(mut b: Rows, i: u64) { if b.all.items[i].o is std.Option.Some { value: x } { b.cur = x } }", ".f"), "accepted")
+    pv_chk(mut errs, "local_escapes", pv_or_reject("${pre}fn f(mut b: Behind) { let own = HoldOpt { o: std.Option.Some { value: make_rec() }, n: 1u64 }; let v: view HoldOpt = own; if v.o is std.Option.Some { value: x } { b.cur = x } }", ".f"), "view_escapes")
+    pv_chk(mut errs, "behind_overwritten", pv_or_reject("${pre}fn f() -> u64 { let own = HoldOpt { o: std.Option.Some { value: make_rec() }, n: 1u64 }; let v: view HoldOpt = own; if v.o is std.Option.Some { value: x } { let k: view Rec = x; own.o = std.Option.None; use_view(k) } else { 0u64 } }", ".f"), "live_view")
+    if errs != 0u64 { fail PvMismatch { msg: "behind a view" } }
+}

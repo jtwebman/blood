@@ -56,6 +56,12 @@ priv fn pat_view_no_intervening_write(g: blood.cfg.Cfg, sc: PatViewScan, read_oi
     true
 }
 
+/// What a field behind a view is read through: the temp that holds a copy of the view.
+priv fn pat_view_temp_is_view(g: blood.cfg.Cfg, types: blood.Types, temp: blood.cfg.TempId) -> bool {
+    let i = blood.Ordinal.index(g.temp_ty(temp))
+    i < types.nodes.len() && types.nodes[i] is blood.TyNode.View
+}
+
 priv fn pat_view_root_cand(
     env: Env,
     types: blood.Types,
@@ -77,20 +83,29 @@ priv fn pat_view_root_cand(
     let u = g.uses.rows[blood.Ordinal.index(site)]
     if !pat_view_is_borrow_read(u.how) { return .None }
     let pl = g.places.rows[blood.Ordinal.index(u.place)]
-    let blood.cfg.Root.Local { local: sl } = pl.root else { return .None }
-    if blood.Ordinal.index(sl) == li || blood.Ordinal.index(pl.ty) != blood.Ordinal.index(g.locals.rows[li].ty) { return .None }
+    let src_loc: Option<u32> = match pl.root {
+        blood.cfg.Root.Local { local } => .Some(blood.Ordinal.index(local).to_u32())
+        blood.cfg.Root.Temp { temp } if pat_view_temp_is_view(g, types, temp) && pl.steps.len() != 0 => .None
+        _ => return .None
+    }
+    if src_loc == .Some(li.to_u32()) || blood.Ordinal.index(pl.ty) != blood.Ordinal.index(g.locals.rows[li].ty) { return .None }
     let has_elem = false
     for st in pl.steps {
         if st is blood.cfg.Step.UnionField { return .None }
         if st is blood.cfg.Step.Element { has_elem = true }
     }
     if !pat_view_no_intervening_write(g, sc, read_oi, fill_oi, has_elem) { return .None }
-    let sl_idx = blood.Ordinal.index(sl)
-    let src_owned = sl_idx >= root_param_count || g.locals.rows[sl_idx].binder is blood.Binder.Move
+    let owner: Option<u64> = if src_loc is .Some(sl) { .Some(sl.to_u64()) } else {
+        match pat_view_unwind(g, sc, u.place) {
+            .Some((blood.cfg.Root.Local { local }, _, _)) => .Some(blood.Ordinal.index(local))
+            _ => .None
+        }
+    }
+    let src_owned = if owner is .Some(at) { at >= root_param_count || g.locals.rows[at].binder is blood.Binder.Move } else { true }
     if pat_view_has_inline_cell_with(mut query, env, types, g.locals.rows[li].ty, src_owned) {
         return .None
     }
-    .Some(RootCand { read_oi, fill_oi, src_temp: src, site, src_place: u.place, src_loc: blood.Ordinal.index(sl).to_u32(), src_whole: pl.steps.len() == 0, src_has_elem: has_elem })
+    .Some(RootCand { read_oi, fill_oi, src_temp: src, site, src_place: u.place, src_loc, src_whole: pl.steps.len() == 0, src_has_elem: has_elem })
 }
 
 priv fn pat_view_unwind(g: blood.cfg.Cfg, sc: PatViewScan, start: blood.cfg.PlaceId) -> Option<(blood.cfg.Root, Vec<blood.cfg.Step>, Vec<blood.TyId>)> {
@@ -201,7 +216,6 @@ priv fn pat_view_can_direct_lend(g: blood.cfg.Cfg, sc: PatViewScan, rc: RootCand
     let rp = sc.op_pos[rc.read_oi.to_u64()].to_u64()
     let dp = sc.op_pos[d.read_oi.to_u64()].to_u64()
     if dp <= rp { return false }
-    let sl = rc.src_loc.to_u64()
     let ops = g.blocks.rows[rb.to_u64()].ops
     for k in (rp + 1)..dp {
         match g.ops.rows[blood.Ordinal.index(ops[k])] {
@@ -223,7 +237,7 @@ priv fn pat_view_can_direct_lend(g: blood.cfg.Cfg, sc: PatViewScan, rc: RootCand
                 if pl.steps.len() != 0 { return false }
                 let blood.cfg.Root.Local { local } = pl.root else { return false }
                 let fl = blood.Ordinal.index(local)
-                if fl == sl || sc.local_partial_or_mut[fl] || sc.local_defs[fl].len() != 1 { return false }
+                if rc.src_loc == .Some(fl.to_u32()) || sc.local_partial_or_mut[fl] || sc.local_defs[fl].len() != 1 { return false }
             }
             _ => return false
         }
@@ -295,10 +309,10 @@ priv fn pat_view_apply(env: Env, mut g: blood.cfg.Cfg, mut types: blood.Types, s
         if !promote[i] { continue }
         let lid: blood.LocalId = blood.Ordinal.of(i)
         if root_cand[i] is .Some(rc) {
-            let sl = rc.src_loc.to_u64()
             let read_id: blood.cfg.OpId = blood.Ordinal.of(rc.read_oi.to_u64())
             blood.cfg.cfg_set_row(mut g.temps, rc.src_temp, view_ty[i])
-            if promote[sl] && rc.src_whole && blood.Ordinal.index(view_ty[sl]) == blood.Ordinal.index(view_ty[i]) {
+            let whole: Option<u64> = if rc.src_whole && rc.src_loc is .Some(sl) && promote[sl.to_u64()] && blood.Ordinal.index(view_ty[sl.to_u64()]) == blood.Ordinal.index(view_ty[i]) { .Some(sl.to_u64()) } else { .None }
+            if whole is .Some(sl) {
                 let np = ix.root(mut g, blood.cfg.Root.Local { local: blood.Ordinal.of(sl) }, view_ty[sl])
                 blood.cfg.cfg_set_row(mut g.ops, read_id, blood.cfg.Op.Read { dst: rc.src_temp, site: rc.site })
                 blood.cfg.cfg_set_row(mut g.uses, rc.site, blood.cfg.UseSite { place: np, how: blood.cfg.Use.Value, op: read_id })
