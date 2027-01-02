@@ -4281,6 +4281,15 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
     return ok ? 1uLL : 0uLL;
 }
 
+// Ends this shell's current or next wait without queueing an event. Safe from any thread; wakes
+// that arrive before the wait returns count once.
+uint64_t blood_ui_wake(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || ui_shell_core_is_closing(&s->core)) return 0uLL;
+    signal_wake(s);
+    return 1uLL;
+}
+
 // 10. blood_ui_poll
 static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
     BORROW_SHELL(s, host);

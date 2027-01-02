@@ -2522,6 +2522,14 @@ uint64_t blood_ui_toggle_fullscreen(uint64_t host) { return blood_linux_toggle_f
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     return blood_linux_post_event(host, kind, mods, a, b);
 }
+// Ends this shell's current or next wait without queueing an event. Safe from any thread; wakes
+// that arrive before the wait returns count once.
+uint64_t blood_ui_wake(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || ui_shell_core_is_closing(&s->core)) return 0u;
+    signal_wake(s);
+    return 1u;
+}
 uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
     if (tl_linux_in_live_cb) return 0u;
     return blood_linux_poll(host, wait_ms, ev_buf, ev_cap);
@@ -3019,6 +3027,7 @@ uint64_t blood_ui_toggle_fullscreen(uint64_t host) { return blood_linux_toggle_f
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     return blood_linux_post_event(host, kind, mods, a, b);
 }
+uint64_t blood_ui_wake(uint64_t host) { (void)host; errno = ENOSYS; return 0u; }
 uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
     return blood_linux_poll(host, wait_ms, ev_buf, ev_cap);
 }

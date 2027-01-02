@@ -710,6 +710,16 @@ pub fn Runner.window_handle<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id
     }
 }
 
+/// A handle that background tasks can use to end `next`'s wait through window `id`; inert when that
+/// window isn't open. Drain what they sent after each `next` and deliver it with `send`.
+@budget(max_heap_allocs: 0)
+pub fn Runner.waker<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId) -> ui.Waker {
+    match find_live(r, id) {
+        .Some(ix) => r.live[ix].sh.waker()
+        .None => ui.Waker.none()
+    }
+}
+
 pub fn Runner.window<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId) -> Option<ui.WindowInfo> needs { ui.WindowHost } {
     match find_live(r, id) {
         .Some(ix) => .Some(slot_window_info(r, ix))

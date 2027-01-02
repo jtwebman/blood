@@ -1,0 +1,33 @@
+/// Waking a window from a background task.
+///
+/// `ui.WindowHost` stays on the thread that owns the windows. The one call that is safe from any
+/// thread has a service of its own, so a `fork` can hold it without reaching the rest.
+///
+/// A worker sends its result through a `std.sync.Channel`, then wakes the window. The window's
+/// thread drains the channel each time its wait ends. Wakes that arrive before the wait returns
+/// count once, so drain the channel until it's empty.
+namespace ui
+
+pub shareable extern service WakeHost {
+    priv fn wake(host: u64) -> u64 = "blood_ui_wake"
+}
+
+/// Ends the wait of the window it came from. Does nothing once that window has closed.
+@derive(Copy, Eq)
+pub struct Waker {
+    priv host: u64 = 0
+}
+
+/// A waker for no window. `wake` returns `false`.
+@budget(max_heap_allocs: 0)
+pub fn Waker.none() -> ui.Waker { ui.Waker {} }
+
+/// A handle that background tasks can use to end this window's current or next wait.
+@budget(max_heap_allocs: 0)
+pub fn Window.waker(sh: ui.Window) -> ui.Waker { ui.Waker { host: sh.core.host_handle() } }
+
+/// Returns `false` when the window has closed or the host can't be woken.
+@budget(max_heap_allocs: 0)
+pub fn Waker.wake(w: ui.Waker) -> bool needs { ui.WakeHost } {
+    w.host != 0 && ui.WakeHost.wake(w.host) == 1
+}

@@ -7,6 +7,8 @@
 #include "mac/ui_types.h"
 #include "ui_host_abi_gen.h"
 
+extern uint64_t blood_ui_wake(uint64_t host);
+
 // blood_ui_open's kind (pkg/ui/host_abi.blood's SurfaceMode.open_bits()): a titled, resizable
 // window, a borderless floating panel, or a transparent non-key overlay HUD; flag bits may be
 // OR-ed in (flags == 0 keeps legacy Standard/FloatingPanel defaults).
@@ -295,6 +297,9 @@ static inline uint64_t ui_clamp_scale_milli(uint64_t scale_milli, bool is_panel)
 //   on pre-22H2 and when activating glass on overlays (windowed or headless) or the opaque HWND
 //   fallback (turning glass off there is a no-op returning 1). Non-overlay headless shells record the
 //   state and return 1 when UI_CAP_GLASS is set, from any thread when externally serialized.
+// - blood_ui_wake: ends the host's current or next wait without queueing an event, from any thread;
+//   wakes before the wait returns count once. Returns 0 for a closed or unknown host and in stub
+//   builds. Bound by the shareable ui.WakeHost, not by WindowHost.
 // - blood_ui_present_frame: clips is FrameBuffers.clips (StrokeInst.meta[0] / TriInst.meta[0]
 //   index it; the host appends its own text and icon clips after it).
 // - blood_ui_font_metrics: out[0..4] = ascent, descent (positive), leading, cap height in points;

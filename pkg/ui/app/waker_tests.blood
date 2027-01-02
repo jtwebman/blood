@@ -1,0 +1,30 @@
+namespace ui.app
+
+@derive(Copy, Eq) priv enum WakeMsg { Add(u64) }
+@derive(Copy) priv struct WakeSum { total: u64 = 0 }
+
+test "what a background task sends reaches the state through Runner.waker" {
+    provide { ui.WindowHost, ui.WakeHost, std.tasks.PoolTasks } {
+        let r = ui.app.Runner.open_headless<ui.app.Main, WakeMsg>()
+        defer r.close()
+        let sum = WakeSum {}
+        let ch = std.sync.Channel.new<u64>(0)
+        defer std.sync.Channel.release(move ch)
+        assert !r.waker(ui.app.MAIN).wake()
+        let _ = r.next(mut sum, { _s, mut sh => sh.window(ui.app.MAIN, "wake", 64.0, 64.0) }, { _w, _s, mut _v => {} }, { mut s, move m, mut _c => { match m { .Add(n) => s.total += n } } })
+        let waker = r.waker(ui.app.MAIN)
+        scope {
+            let task = fork {
+                for i in 1..=3u64 {
+                    let _ = ch.send(i)
+                    let _ = waker.wake()
+                }
+            }
+            std.tasks.Task.join_ok(move task)
+        }
+        while ch.try_recv() is .Ok(n) {
+            assert r.send(mut sum, ui.app.MAIN, .Add(n), { mut s, move m, mut _c => { match m { .Add(k) => s.total += k } } })
+        }
+        assert sum.total == 6
+    }
+}

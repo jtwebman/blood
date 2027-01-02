@@ -1,0 +1,71 @@
+namespace ui
+
+priv fn wait_for_window(mut sh: ui.Window, wait_ms: u64) -> (u64, u64) needs { ui.WindowHost } {
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(4, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0 })
+    let w = ui.Scene.open<u64>(8, 64.0, 64.0)
+    let start = std.perf.now_ns()
+    let n = {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 4)
+        sh.poll_window(wait_ms, mut into, mut w, ui.OutlineText {})
+    }
+    (n, (std.perf.now_ns() - start) / 1_000_000)
+}
+
+priv fn test_window() -> ui.Window needs { ui.WindowHost } {
+    let sh = ui.Window.open(64.0, 64.0, "waker", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+    // A posted event takes the headless shell off its script, so that its polls wait.
+    let _ = sh.post_event(ui.engine.EV_KEY, 0u32, 13, 36)
+    let _ = wait_for_window(mut sh, 0)
+    sh
+}
+
+test "no wake from a background task is lost, in the wait or before it" {
+    provide { ui.WindowHost, ui.WakeHost, std.tasks.PoolTasks } {
+        let sh = test_window()
+        defer sh.close()
+        let waker = sh.waker()
+        let asked = std.sync.Channel.new<u64>(1)
+        defer std.sync.Channel.release(move asked)
+        let told = std.sync.Channel.new<u64>(1)
+        defer std.sync.Channel.release(move told)
+        scope {
+            let task = fork {
+                while (try asked.recv()) is .Ok(i) {
+                    let _ = told.send(i)
+                    let _ = waker.wake()
+                }
+            }
+            defer std.tasks.Task.join_ok(move task)
+            defer asked.close()
+            for i in 0..500u64 {
+                let _ = asked.send(i)
+                // A lost wake would sleep here for the whole two seconds.
+                let (n, ms) = wait_for_window(mut sh, 2000)
+                assert n == 0 && ms < 1000
+                assert told.recv()? == i
+            }
+        }
+    }
+}
+
+test "a wake before the wait ends the next one, and many count once" {
+    provide { ui.WindowHost, ui.WakeHost } {
+        let sh = test_window()
+        defer sh.close()
+        for _ in 0..1000 { assert sh.waker().wake() }
+        let (n, ms) = wait_for_window(mut sh, 2000)
+        assert n == 0 && ms < 1000
+        let (_, rest) = wait_for_window(mut sh, 60)
+        assert rest >= 40
+    }
+}
+
+test "waking a window that closed does nothing" {
+    provide { ui.WindowHost, ui.WakeHost } {
+        let sh = test_window()
+        let waker = sh.waker()
+        sh.close()
+        assert !waker.wake()
+        assert !ui.Waker.none().wake()
+    }
+}

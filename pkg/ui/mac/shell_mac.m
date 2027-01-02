@@ -3587,6 +3587,23 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
     return ok ? 1u : 0u;
 }
 
+// Ends this shell's current or next wait without queueing an event. Safe from any thread; wakes
+// that arrive before the wait returns count once. A window's wait is NSApp's, which the posted
+// sentinel ends; a headless shell waits on its own condition.
+uint64_t blood_ui_wake(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || ui_shell_core_is_closing(&s->core)) return 0u;
+    if (!s->headless) {
+        post_wakeup_event();
+        return 1u;
+    }
+    pthread_mutex_lock(&s->mu);
+    s->wake_pending = true;
+    (void)pthread_cond_signal(&s->cv);
+    pthread_mutex_unlock(&s->mu);
+    return 1u;
+}
+
 static void flush_fd_overflow(uint64_t host, MacShell *s);
 
 static uint64_t poll_headless_shell(
