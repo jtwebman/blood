@@ -218,15 +218,14 @@ priv fn sg_value_read(
         .Call { args, .. } => oracle_call_args(oracle, oi, args)
         _ => return false
     }
-    let generic: Option<u16> = match g.ops.rows[oi] {
+    let generic: Option<(u16, u64)> = match g.ops.rows[oi] {
         .Intrinsic { row, .. } => if flow_borrowing_intrinsic(row) { return false } else { .None }
         .Call { callee: .Slot { slot }, evidence, .. } => {
             if oi < oracle.call_captures.len() && oracle.call_captures[oi].len() > 0 {
                 return false
             }
             if !evidence.all({ e => sg_marker_evidence(g, env, e) }) { return false }
-            if !flow_fn_is_parametric(g, env, slot, evidence.len()) { return false }
-            .Some(slot)
+            .Some((slot, evidence.len()))
         }
         _ => return false
     }
@@ -243,7 +242,7 @@ priv fn sg_value_read(
                 // An error exit may carry a concrete read-only cut sharing the same seeded loan.
                 if ei != 0 { return false }
                 let whole = match generic {
-                    .Some(slot) => flow_ret_step_is_open(g, env, slot, row.out_steps)
+                    .Some((slot, _)) => flow_ret_step_is_open(g, env, slot, row.out_steps)
                     .None => source is .Held
                 }
                 if !whole { return false }
@@ -251,7 +250,11 @@ priv fn sg_value_read(
             }
         }
     }
-    found
+    if !found { return false }
+    match generic {
+        .Some((slot, bounds)) => flow_fn_is_parametric(g, env, slot, bounds)
+        .None => true
+    }
 }
 
 /// Whether `e` is a direct structural marker grant (`blood.structural_trait_sig`, such as
