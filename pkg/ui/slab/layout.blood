@@ -1038,7 +1038,10 @@ priv fn fit_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Sizi
             ink.w + px
         }
         ui.engine.Kind.Button => {
-            let ink = line_ink(decl, i, t, mut laid)
+            let ink = match editor_natural_ink(decl, mut laid, i) {
+                .Some(known) => known
+                .None => line_ink(decl, i, t, mut laid)
+            }
             laid.line[i] = ink.w
             let text_trim = decl.styles[decl.style[i].to_u64()].text_trim
             let (is_ml, is_field) = field_flags(decl, i)
@@ -2026,7 +2029,9 @@ priv fn place_axes_inner<T: TextSystem>(decl: Decl, widths: Vec<ui.Sizing>, heig
         laid.wrap_lines.active_pass = false
         if !laid.wrap_lines.active.is_empty() { laid.wrap_lines.applied = false }
     }
+    if retain_ed { measure_editor_naturals(decl, t, mut laid) }
     for k in 0..n { fit_w(decl, widths, heights, n - 1 - k, t, mut laid) }
+    laid.editor_lines.naturals_ready = false
     if retain_ed {
         editor_pass_begin(mut laid.editor_lines, decl, false, EditorLineCaps {})
     } else if decl.has_scene_editors {

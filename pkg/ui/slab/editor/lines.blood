@@ -199,6 +199,10 @@ priv struct EditorLineCache {
     priv pass_caps: EditorLineCaps = EditorLineCaps {}
     /// Cached wrapped lines for the single focused `View.editor`'s active IME preedit splice.
     priv preedit: Option<EditorLineEntry> = .None
+    /// Retained natural widths, in ascending `node` order while `naturals_ready`.
+    priv naturals: Vec<EditorNatural> = []
+    /// True only while `naturals` belongs to the layout pass in progress.
+    priv naturals_ready: bool = false
 }
 
 /// Tags the just-pushed `multiline_field` mark in `d` as a `Scene`-owned `View.editor`.
@@ -357,6 +361,7 @@ priv fn release_editor_prev_scratch(mut cache: EditorLineCache) {
 priv fn clear_editor_line_cache(mut cache: EditorLineCache) {
     if cache.entries.cap() > 0u64 { cache.entries = [] }
     cache.preedit = .None
+    if cache.naturals.cap() > 0u64 { cache.naturals = [] }
     release_editor_prev_scratch(mut cache)
 }
 
@@ -378,6 +383,11 @@ priv fn trim_editor_lines(mut laid: Laid, mut shown: Shown, mut prev: Shown) {
         shrink_copy_if_sparse(mut laid.editor_lines.entries[k].lines)
         shrink_copy_if_sparse(mut laid.editor_lines.entries[k].stop_spans)
         shrink_copy_if_sparse(mut laid.editor_lines.entries[k].stops)
+    }
+    for k in 0u64..laid.editor_lines.naturals.len() {
+        shrink_copy_if_sparse(mut laid.editor_lines.naturals[k].text)
+        shrink_copy_if_sparse(mut laid.editor_lines.naturals[k].paragraphs)
+        laid.editor_lines.naturals[k].spare = []
     }
     release_editor_prev_scratch(mut laid.editor_lines)
     let pre = move laid.editor_lines.preedit

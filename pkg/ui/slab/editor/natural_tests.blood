@@ -1,0 +1,150 @@
+/// Regression tests for the retained natural widths of `View.editor`: an edit measures the
+/// paragraphs it touched, and the result always equals measuring the whole text afresh.
+namespace ui.engine
+
+priv layer CountingNaturalText(ht: HostText, mode_box: u64, bytes_box: u64): HostTextOps {
+    fn line(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> Option<HostMeasure> {
+        if bytes_box != 0u64 { set_count(bytes_box, take_count(bytes_box) + len.to_u64()) }
+        .Some(provide { ScriptedEditorProbe(10.0, 0.0, mode_box) } {
+            host_line_measure(ht, font, bytes.view_of(), at, len)
+        })
+    }
+    fn wrap(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> Option<HostMeasure> {
+        if bytes_box != 0u64 { set_count(bytes_box, take_count(bytes_box) + len.to_u64()) }
+        .Some(provide { ScriptedEditorProbe(10.0, 0.0, mode_box) } {
+            host_wrap_measure(ht, font, bytes.view_of(), at, len, width)
+        })
+    }
+    fn empty(font: ui.Font) -> Option<HostMeasure> {
+        .Some(provide { ScriptedEditorProbe(10.0, 0.0, mode_box) } { host_empty_measure(ht, font) })
+    }
+}
+
+priv fn natural_host() -> HostText {
+    HostText { handle: 1, path_breaks: false, fallback_adv: 7.8, fontset_rev: 1 }
+}
+
+priv fn natural_decl(text: str) -> Decl {
+    let (decl, laid) = new_unpadded_pair(4)
+    push_editor_node(mut decl, mut laid, 1u64, text, 80.0)
+    decl
+}
+
+priv fn refresh_natural(mut n: EditorNatural, text: str) -> bool needs { HostTextOps } {
+    let decl = natural_decl(text)
+    refresh_editor_natural(
+        mut n, decl, 0u64, text.len(), editor_host_source(natural_host()), ui.Font.body(), NoText {},
+    )
+}
+
+priv fn new_natural() -> EditorNatural {
+    EditorNatural { id: ui.Id { bits: 1u64 }, source: editor_host_source(natural_host()), font: ui.Font.body() }
+}
+
+/// Asserts that `n` holds what measuring `text` from nothing gives.
+priv fn assert_fresh(n: EditorNatural, text: str) needs { HostTextOps, std.test.Asserts } {
+    let want = new_natural()
+    let _ = refresh_natural(mut want, text)
+    assert std.bytes.eq(n.text.view_of(), want.text.view_of())
+    assert n.ink.w == want.ink.w && n.ink.h == want.ink.h
+    assert n.paragraphs.len() == want.paragraphs.len()
+    for k in 0u64..want.paragraphs.len() {
+        assert n.paragraphs[k].end == want.paragraphs[k].end
+        assert n.paragraphs[k].width == want.paragraphs[k].width
+    }
+}
+
+test "editor_natural: a multiline editor is as wide as its longest line, not all of them together" {
+    provide { CountingNaturalText(natural_host(), 0u64, 0u64) } {
+        for (text, width, count) in [
+            ("", 0.0f32, 1u64), ("abc", 30.0, 1), ("abc\n", 30.0, 2), ("a\nabcd\r\nab\rabc", 40.0, 4),
+            ("\n\n", 0.0, 3), ("\r\r\n\n", 0.0, 4),
+        ] {
+            let n = new_natural()
+            let _ = refresh_natural(mut n, text)
+            assert n.ink.w == width
+            assert n.paragraphs.len() == count || text == ""
+        }
+    }
+}
+
+test "editor_natural: an edit measures only the paragraphs it touched, and an unchanged text measures none" {
+    let bytes_box = std.hot.box_new<u64>(0u64)
+    defer std.hot.box_drop<u64>(bytes_box)
+    let before = build_paragraph_doc(500u64, 250u64, "here")
+    let after = build_paragraph_doc(500u64, 250u64, "here!")
+    provide { CountingNaturalText(natural_host(), 0u64, bytes_box) } {
+        let n = new_natural()
+        assert refresh_natural(mut n, before)
+        assert take_count(bytes_box) == before.len() - 499u64
+        assert !refresh_natural(mut n, before)
+        assert take_count(bytes_box) == 0u64
+        assert refresh_natural(mut n, after)
+        assert take_count(bytes_box) == 5u64
+        assert_fresh(n, after)
+    }
+}
+
+test "editor_natural: every splice of line endings and letters equals measuring the whole text" {
+    let pieces: [str; 8] = ["", "x", "\n", "\r", "\r\n", "yy\nz", "\n\r", "é\r\nß"]
+    provide { CountingNaturalText(natural_host(), 0u64, 0u64) } {
+        for start in ["", "ab", "ab\ncd", "a\r\nb\r\n", "\r\r\n\nq", "one\ntwo\r\nthree\rfour\n"] {
+            for lo in 0u64..start.len() + 1u64 {
+                for hi in lo..start.len() + 1u64 {
+                    for piece in pieces {
+                        let n = new_natural()
+                        let _ = refresh_natural(mut n, start)
+                        let next = "${start[0u64..lo]}$piece${start[hi..start.len()]}"
+                        let _ = refresh_natural(mut n, next)
+                        assert_fresh(n, next)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "editor_natural: a failed measurement is tried again on the next frame" {
+    let mode_box = std.hot.box_new<u64>(1u64)
+    defer std.hot.box_drop<u64>(mode_box)
+    provide { CountingNaturalText(natural_host(), mode_box, 0u64) } {
+        let n = new_natural()
+        assert refresh_natural(mut n, "abc\nde")
+        assert !n.cacheable && n.status is .WidthFallback
+        set_count(mode_box, 0u64)
+        assert refresh_natural(mut n, "abc\nde")
+        assert n.cacheable && n.ink.w == 30.0
+        assert !refresh_natural(mut n, "abc\nde")
+    }
+}
+
+test "editor_natural: layout uses it for several editors, in any order, and drops the ones that left" {
+    let bytes_box = std.hot.box_new<u64>(0u64)
+    defer std.hot.box_drop<u64>(bytes_box)
+    let ht = natural_host()
+    let laid = Laid.new(8)
+    provide { CountingNaturalText(ht, 0u64, bytes_box), CountingEditorWrap(ht, 10.0, 0.0, 0u64, 0u64) } {
+        for (ids, measured) in [([1u64, 2u64, 3u64], 21u64), ([3u64, 1u64, 2u64], 0u64), ([2u64, 4u64, 4u64], 7u64)] {
+            let (decl, scratch) = new_unpadded_pair(8)
+            for id in ids {
+                if id == 4u64 && decl.len() == 2u64 { continue }
+                push_editor_node(mut decl, mut scratch, id, "ab\ncde${id}x", 80.0)
+            }
+            laid.probes.clear()
+            laid.probe_status.clear()
+            for _ in 0u64..decl.len() { laid.probes.push(0u8); laid.probe_status.push(.Cacheable) }
+            measure_editor_naturals(decl, NoText {}, mut laid)
+            assert take_count(bytes_box) == measured
+            assert laid.editor_lines.naturals.len() == decl.len()
+            laid.memo.next = 0u64
+            for i in 0u64..decl.len() {
+                assert editor_natural_ink(decl, mut laid, i) is .Some(ink) && ink.w == 50.0
+            }
+            assert laid.memo.next == decl.len()
+            assert editor_natural_ink(decl, mut laid, decl.len()) is .None
+        }
+        let none = Decl.new(1)
+        measure_editor_naturals(none, NoText {}, mut laid)
+        assert editor_natural_ink(none, mut laid, 0u64) is .None
+    }
+}

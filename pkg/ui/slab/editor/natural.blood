@@ -1,0 +1,172 @@
+/// Retained natural (unwrapped) widths of `Scene`-owned multiline editors, one per paragraph, so an
+/// edit measures the paragraphs it touched and a frame that changed no text measures nothing.
+namespace ui.engine
+
+/// One paragraph of an editor's text: everything up to and including its line ending.
+@derive(Copy)
+priv struct EditorParagraph {
+    /// Exclusive end byte offset, past the line ending. The next paragraph starts here.
+    priv end: u32 = 0u32
+    /// Width without the line ending, in unscaled logical points.
+    priv width: f32 = 0.0
+}
+
+/// An editor's natural size and the text and per-paragraph widths it came from.
+priv struct EditorNatural {
+    priv id: ui.Id
+    priv source: EditorLineSource
+    priv font: ui.Font
+    priv node: u32 = ui.NO_NODE
+    /// False when a host measurement fell back: the widths hold for this frame only.
+    priv cacheable: bool = false
+    priv status: ProbeStatus = .Cacheable
+    priv ink: GlyphMetrics = GlyphMetrics { w: 0.0, h: 0.0, base: 0.0 }
+    priv text: Vec<u8> = []
+    priv paragraphs: Vec<EditorParagraph> = []
+    priv spare: Vec<EditorParagraph> = []
+}
+
+/// Paragraphs an edit touched: `first..last` in the old text, `lo..hi` in the new one.
+@derive(Copy)
+priv struct DirtyParagraphs {
+    priv first: u64 = 0u64
+    priv last: u64 = 0u64
+    priv lo: u64 = 0u64
+    priv hi: u64 = 0u64
+}
+
+/// The fewest whole paragraphs that cover every byte `old` and `new` differ in. A line ending that
+/// the edit splits, joins or sits against counts as touched.
+@budget(max_heap_allocs: 0)
+priv fn dirty_paragraphs(old: [u8], new: [u8], paragraphs: [EditorParagraph]) -> DirtyParagraphs {
+    let count = paragraphs.len()
+    let pref = std.bytes.common_prefix_len(old, new)
+    let old_cut = old.len() - common_suffix_len_after(old, new, pref)
+    // A line feed typed after a lone carriage return joins it.
+    if pref > 0u64 && old[pref - 1u64] == '\r' { pref -= 1u64 }
+    // The last paragraph has no line ending, so text added after it is part of it.
+    let first = std.num.min<u64>(
+        std.slice.partition_point(paragraphs, { p => p.end.to_u64() <= pref }), count - 1u64,
+    )
+    // A kept paragraph starts after a kept line ending, so strictly past the last changed byte.
+    let past = std.slice.partition_point(paragraphs, { p => p.end.to_u64() <= old_cut })
+    let last = std.num.min<u64>(std.num.max<u64>(past, first) + 1u64, count)
+    DirtyParagraphs {
+        first, last,
+        lo: if first == 0u64 { 0u64 } else { paragraphs[first - 1u64].end.to_u64() },
+        hi: new.len() - (old.len() - paragraphs[last - 1u64].end.to_u64()),
+    }
+}
+
+/// Measures `buf[base + lo..base + hi]` a paragraph at a time onto `out`. `to_end` marks the span
+/// that reaches the end of the text, whose last paragraph has no line ending and may be empty.
+priv fn measure_paragraphs<T: TextSystem>(
+    ts: T, font: ui.Font, buf: Vec<u8>, base: u64, lo: u64, hi: u64, to_end: bool,
+    mut out: Vec<EditorParagraph>,
+) -> bool needs { HostTextOps } {
+    let bytes = buf.view_of()
+    let stop = base + hi
+    let at = base + lo
+    let cacheable = true
+    loop {
+        let cut = std.bytes.find_byte2(bytes, at, stop, '\n', '\r')
+        if cut == stop && !to_end { break }
+        let width: f32 = 0.0
+        if cut > at {
+            let m = text_line_measure(ts, font, buf, at.to_u32(), (cut - at).to_u32())
+            width = ui.nonneg_f32(m.ink.w)
+            if !m.width_cacheable { cacheable = false }
+        }
+        if cut == stop {
+            out.push(EditorParagraph { end: (stop - base).to_u32(), width })
+            break
+        }
+        let crlf = bytes[cut] == '\r' && cut + 1u64 < stop && bytes[cut + 1u64] == '\n'
+        at = cut + (if crlf { 2u64 } else { 1u64 })
+        out.push(EditorParagraph { end: (at - base).to_u32(), width })
+    }
+    cacheable
+}
+
+/// Brings `n` up to date with `decl.bytes[base..base + len]`. Returns true when it measured.
+priv fn refresh_editor_natural<T: TextSystem>(
+    mut n: EditorNatural, decl: Decl, base: u64, len: u64, source: EditorLineSource, font: ui.Font, ts: T,
+) -> bool needs { HostTextOps } {
+    let span = decl.bytes.view_of()[base..base + len]
+    let keep = n.cacheable && n.source == source && font_bits_eq(n.font, font) && !n.paragraphs.is_empty()
+    if keep && std.bytes.eq(n.text.view_of(), span) { return false }
+    let empty = text_empty_measure(ts, font)
+    let d = if keep {
+        dirty_paragraphs(n.text.view_of(), span, n.paragraphs.view_of())
+    } else {
+        DirtyParagraphs { first: 0u64, last: n.paragraphs.len(), lo: 0u64, hi: len }
+    }
+    let old_len = n.text.len()
+    let out = std.mem.replace(mut n.spare, [])
+    clear_or_shrink_copy(mut out, n.paragraphs.len())
+    for p in n.paragraphs.view_of()[0u64..d.first] { out.push(p) }
+    let ok = measure_paragraphs(ts, font, decl.bytes, base, d.lo, d.hi, d.last == n.paragraphs.len(), mut out)
+    for p in n.paragraphs.view_of()[d.last..n.paragraphs.len()] {
+        out.push(EditorParagraph { end: (p.end.to_u64() + len - old_len).to_u32(), width: p.width })
+    }
+    n.spare = std.mem.replace(mut n.paragraphs, move out)
+    let widest: f32 = 0.0
+    for p in n.paragraphs { if p.width > widest { widest = p.width } }
+    n.source = source
+    n.font = font
+    n.cacheable = ok && empty.metrics_cacheable
+    n.status = if !ok { .WidthFallback } else if !empty.metrics_cacheable { .MetricsFallback } else { .Cacheable }
+    n.ink = GlyphMetrics {
+        w: widest, h: ui.nonneg_f32(empty.ink.h), base: ui.nonneg_f32(empty.ink.base), cap: ui.nonneg_f32(empty.ink.cap),
+    }
+    set_editor_entry_text(mut n.text, span)
+    true
+}
+
+/// Measures every `Scene`-owned editor ahead of `fit_w`. Only host text has an identity that lasts
+/// from one frame to the next; any other text system is measured by `fit_w` as before.
+priv fn measure_editor_naturals<T: TextSystem>(decl: Decl, ts: T, mut laid: Laid) needs { HostTextOps, EditorWrapOps } {
+    laid.editor_lines.naturals_ready = false
+    if !decl.has_scene_editors { return }
+    let source = EditorWrapOps.source()
+    if source is .Pure { return }
+    let used: u64 = 0u64
+    let bytes: u64 = 0u64
+    let last_node: u32 = ui.NO_NODE
+    for mk in decl.marks {
+        if !is_scene_editor_mark(mk) || mk.node == last_node { continue }
+        last_node = mk.node
+        let i = mk.node.to_u64()
+        let .Some((base, len, font)) = editor_node_span(decl, i) else { continue }
+        if len == 0u64 || len > EDITOR_LINE_MAX_BYTES - bytes { continue }
+        // `HostMemo` already keeps one short line from frame to frame.
+        if len <= HOST_MEMO_MAX_BYTES && !span_has_newline(decl, i) { continue }
+        bytes += len
+        let at = used
+        while at < laid.editor_lines.naturals.len() && laid.editor_lines.naturals[at].id != decl.id[i] { at += 1u64 }
+        if at == laid.editor_lines.naturals.len() {
+            laid.editor_lines.naturals.push(EditorNatural { id: decl.id[i], source, font })
+        }
+        if at != used { laid.editor_lines.naturals.swap(at, used) }
+        if refresh_editor_natural(mut laid.editor_lines.naturals[used], decl, base, len, source, font, ts) {
+            laid.probes[i] += 1u8
+        }
+        laid.editor_lines.naturals[used].node = mk.node
+        used += 1u64
+    }
+    laid.editor_lines.naturals.truncate(used)
+    laid.editor_lines.naturals_ready = true
+}
+
+/// Node `i`'s natural size when `measure_editor_naturals` measured it for this frame. Short text still
+/// takes its `HostMemo` slot, which saved layouts count, so the texts after it keep theirs.
+priv fn editor_natural_ink(decl: Decl, mut laid: Laid, i: u64) -> Option<GlyphMetrics> {
+    if !laid.editor_lines.naturals_ready { return .None }
+    let naturals = laid.editor_lines.naturals.view_of()
+    let at = std.slice.partition_point(naturals, { n => n.node.to_u64() < i })
+    if at >= naturals.len() || naturals[at].node.to_u64() != i { return .None }
+    let (ink, status) = (naturals[at].ink, naturals[at].status)
+    merge_probe_status(mut laid, i, status)
+    if cacheable_probe(decl, i) && laid.memo.next < laid.memo.limit { laid.memo.next += 1u64 }
+    .Some(ink)
+}

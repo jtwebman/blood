@@ -297,6 +297,7 @@ priv fn place_spans_inner<Msg, T: TextSystem>(
         l.wrap_lines.active_pass = false
         if !l.wrap_lines.active.is_empty() { l.wrap_lines.applied = false }
     }
+    if retain_ed { measure_editor_naturals(d, text, mut l) }
     for off in 0..n {
         let i = n - 1 - off
         let span = m.spans[i]
@@ -305,6 +306,7 @@ priv fn place_spans_inner<Msg, T: TextSystem>(
             l.memo.next = std.num.min<u64>(l.memo.limit, l.memo.next + m.entries[k].layout.lines)
         } else { measure_span(d, span, text, mut l) }
     }
+    l.editor_lines.naturals_ready = false
     l.target[0] = ui.Rect.new(0.0, 0.0, ui.nonneg_f32(vw), ui.nonneg_f32(vh))
     if retain_ed {
         editor_pass_begin(mut l.editor_lines, d, false, EditorLineCaps {})
