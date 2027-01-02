@@ -64,7 +64,7 @@ test "flow copy taint matches scalar scan across words and keeps pre-expansion d
             let cur = StateCursor { discover, leaves: [], origins: origin_scratch_new(2, 3), vacancies: [] }
             flow_slot_add(mut cur.origins, blood.Ordinal.of(0), inherited)
             flow_slot_add(mut cur.origins, blood.Ordinal.of(1), direct)
-            let got = flow_copy_taint_bits(g, d, loans, mut cur, path, false)
+            let got = flow_copy_taint_bits(g, d, loans, mut cur, path, .All)
             assert got == expected
             let reads: Vec<blood.cfg.LoanId> = if discover { [blood.Ordinal.of(i) for i in own_bits(source, 142)] } else { [] }
             assert cur.parent_reads == reads
