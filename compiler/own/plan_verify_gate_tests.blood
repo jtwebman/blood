@@ -4585,3 +4585,80 @@ test "own plan gate: borrowed coalesce and conditional loop take isolate lender 
         assert out.status is .Code { code: 0 }
     }
 }
+
+test "own plan gate: a cell reached through a call's result or a view field is lent beside any later argument (#3566)" {
+    let decls = """
+namespace std.sync;
+@interior_mut
+struct Atom { v: u64 }
+struct Store { n: Atom, name: str }
+struct Db { store: Store, m: u64 }
+struct C { db: view Db, list: buf<u64>, paid: u64 }
+fn same(s: Store) -> view Store { s }
+fn add(a: Atom, n: u64) -> u64 { a.v + n }
+fn between(k: u64, a: Atom, n: u64) -> u64 { a.v + n + k }
+fn give(s: Store, n: u64) -> u64 { s.n.v + n }
+fn take(mut n: u64) -> u64 { let was = n; n = 0; was }
+"""
+    let wrong: Vec<str> = []
+    for body in [
+        "fn probe(s: Store) -> u64 { add(same(s).n, 2u64) }",
+        "fn probe(s: Store) -> u64 { between(1u64, same(s).n, 2u64) }",
+        "fn probe(c: C) -> u64 { give(c.db.store, c.paid) }",
+        "fn probe(mut c: C) -> u64 { add(c.db.store.n, take(mut c.paid)) }",
+        "fn probe(mut c: C, b: bool) -> u64 { if b { let _ = add(c.db.store.n, take(mut c.paid)) }; add(c.db.store.n, take(mut c.paid)) }",
+        "fn probe(mut c: C) -> u64 { let t = 0u64; for i in 0..3 { t += add(c.db.store.n, take(mut c.paid) + i) }; t }",
+    ] {
+        let said: str = try { gate_ok("${GATE_STD}${decls}", body, ".probe")?; "" } catch {
+            blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+            compiler.InvalidBir { rule, .. } => "invalid ${compiler.rule_code(rule)}"
+            blood.Unsupported { .. } => "unsupported"
+            _ => ?
+        }
+        if said != "" { wrong.push("$said: $body") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+    // A cell itself still can't be copied out of what a call returns.
+    let copied = compile_probe_closed("${GATE_STD}${decls}fn probe(s: Store) -> Atom { same(s).n }", ".probe")?
+    assert copied.verdict != "accepted"
+}
+
+test "own plan gate: a field of a list's item, or behind a view that a call returns, is lent beside a later `mut` argument of the same value" {
+    let decls = """
+struct Words { xs: buf<u64> }
+struct Page { words: Words, n: u64 }
+struct Rows { page: Page, all: buf<Page> }
+struct C { rows: view Rows, paid: u64, own: Rows }
+fn at(r: Rows, i: u64) -> view Page from { r } { r.page }
+fn first(p: Page) -> view Page from { p } { p }
+fn use(w: Words, n: u64, mut paid: u64) -> u64 { paid += n; std.buf_len<u64>(w.xs) }
+fn whole(p: Page, mut paid: u64) -> u64 { paid += 1u64; p.n }
+"""
+    let wrong: Vec<str> = []
+    for body in [
+        "fn probe(mut c: C) -> u64 { use(c.rows.all[0u64].words, 1u64, mut c.paid) }",
+        "fn probe(mut c: C, i: u64) -> u64 { use(c.rows.all[i].words, c.rows.all[0u64].n, mut c.paid) }",
+        "fn probe(mut c: C, i: u64) -> u64 { whole(c.rows.all[i], mut c.paid) }",
+        "fn probe(mut c: C, i: u64) -> u64 { use(c.own.all[i].words, 1u64, mut c.paid) }",
+        "fn probe(c: C, i: u64, mut paid: u64) -> u64 { use(c.rows.all[i].words, 1u64, mut paid) }",
+        "fn probe(rows: view Rows, mut c: C, i: u64) -> u64 { use(rows.all[i].words, 1u64, mut c.paid) }",
+        "fn probe(c: C, mut paid: u64) -> u64 { use(at(c.rows, 0u64).words, 1u64, mut paid) }",
+        "fn probe(mut c: C) -> u64 { whole(at(c.rows, 0u64), mut c.paid) }",
+        "fn probe(mut c: C) -> u64 { use(at(c.rows, 0u64).words, 1u64, mut c.paid) }",
+        "fn probe(mut c: C) -> u64 { use(at(c.rows, 0u64).words, at(c.rows, 1u64).n, mut c.paid) }",
+        "fn probe(mut c: C) -> u64 { use(first(at(c.rows, 0u64)).words, 1u64, mut c.paid) }",
+        "fn probe(mut c: C, b: bool) -> u64 { if b { let _ = use(at(c.rows, 0u64).words, 1u64, mut c.paid) }; use(at(c.rows, 0u64).words, 1u64, mut c.paid) }",
+        "fn probe(rows: view Rows, mut c: C) -> u64 { use(at(rows, 0u64).words, 1u64, mut c.paid) }",
+        "fn probe(mut c: C) -> u64 { let paid = 0u64; use(at(c.own, 0u64).words, 1u64, mut paid) }",
+        "fn probe(mut c: C) -> u64 { let paid = 0u64; use(at(c.rows, 0u64).words, 1u64, mut paid) }",
+    ] {
+        let said: str = try { gate_ok("${GATE_STD}${decls}", body, ".probe")?; "" } catch {
+            blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+            compiler.InvalidBir { rule, .. } => "invalid ${compiler.rule_code(rule)}"
+            blood.Unsupported { .. } => "unsupported"
+            _ => ?
+        }
+        if said != "" { wrong.push("$said: $body") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}
