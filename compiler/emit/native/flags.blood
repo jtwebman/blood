@@ -111,8 +111,8 @@ priv const REPRO_COMP_DIR_FLAGS: [str; 2] = [
 /// time).
 priv const COFF_ZERO_TIMESTAMP_FLAG: str = "-mno-incremental-linker-compatible"
 
-/// Dynamic UCRT flag pinned for Windows targets.
-priv const WINDOWS_UCRT_FLAG: str = "-fms-runtime-lib=dll"
+/// VC runtime flag pinned for Windows targets: `VCRUNTIME140.dll` does not come with Windows.
+priv const WINDOWS_UCRT_FLAG: str = "-fms-runtime-lib=static"
 
 /// WebAssembly-only loop-vectorization disable (llvm/llvm-project#236748).
 priv const WASM_NO_VECTORIZE_FLAG: str = "-fno-vectorize"

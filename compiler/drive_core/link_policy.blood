@@ -1963,21 +1963,23 @@ priv const WINDOWS_MAIN_CRT_ENTRY_FLAG: str = "-Wl,/ENTRY:mainCRTStartup"
 pub const WINDOWS_DELAYIMP_LIB_STEM: str = "delayimp"
 priv const WINDOWS_DELAYIMP_LIB_FLAG: str = "-ldelayimp"
 
-/// Required Windows system and dynamic UCRT libraries passed when linking via `clang.exe` + `lld-link`.
+/// Required Windows system libraries passed when linking via `clang.exe` + `lld-link`. The UCRT is
+/// part of Windows and stays dynamic, so one process has one heap. `VCRUNTIME140.dll` is not part of
+/// Windows, so the startup code and the VC runtime are linked in.
 priv const WINDOWS_SYSTEM_LIBS: [str; 8] = [
     "-lkernel32",
     "-lsynchronization",
     "-lbcrypt",
     "-lws2_32",
     "-llegacy_stdio_definitions",
-    "-lmsvcrt",
+    "-llibcmt",
     "-lucrt",
-    "-lvcruntime",
+    "-llibvcruntime",
 ]
 
 /// The linker's own arguments for `target`: MSVC's `lld-link` (driven directly via
 /// `link_win_lld_argv` when cached `/LIBPATH:` discovery succeeds, or through `clang.exe` with
-/// `-Wl,` prefixes and dynamic UCRT `-fms-runtime-lib=dll`) takes `/Brepro`, `/STACK:8388608`
+/// `-Wl,` prefixes and the built-in VC runtime `-fms-runtime-lib=static`) takes `/Brepro`, `/STACK:8388608`
 /// on executables/hosts, `/OPT:REF` + `/OPT:SAFEICF` on Release (`/OPT:NOREF` on `HostExport`/`Dylib`
 /// since omitting `/OPT:REF` leaves GC on by default), `/OPT:NOREF` + `/INCREMENTAL:NO` on Dev/Test,
 /// and `/DEBUG` + `/pdbaltpath:%_PDB%` when `keep_syms` (else `/DEBUG:NONE` on all profiles); ld64 takes
@@ -1993,14 +1995,16 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
     let skip_gc = kind is LinkKind.HostExport || kind is LinkKind.Dylib
     match target.obj_format() {
         compiler.ObjFormat.Coff => {
-            // Skips the entire Windows lld-link block (`-fms-runtime-lib=dll`, `-fuse-ld=lld`,
-            // `/Brepro`, `/NODEFAULTLIB:libcmt`, `/STACK:*`, `/OPT:*`, `/INCREMENTAL:NO`,
+            // Skips the entire Windows lld-link block (`-fms-runtime-lib=static`, `-fuse-ld=lld`,
+            // `/Brepro`, `/NODEFAULTLIB:*`, `/STACK:*`, `/OPT:*`, `/INCREMENTAL:NO`,
             // `/DEBUG*` and PDB flags), not just UCRT, stack reserve and PDB policy.
             if !target.is_windows() { return out }
-            out.push("-fms-runtime-lib=dll")
+            out.push("-fms-runtime-lib=static")
             out.push("-fuse-ld=lld")
             out.push("-Wl,/Brepro")
-            out.push("-Wl,/NODEFAULTLIB:libcmt")
+            // A C object may name the other runtime or the static UCRT; neither belongs beside ours.
+            out.push("-Wl,/NODEFAULTLIB:msvcrt")
+            out.push("-Wl,/NODEFAULTLIB:libucrt")
             if kind is LinkKind.Executable || kind is LinkKind.HostExport {
                 out.push(WINDOWS_STACK_RESERVE_FLAG.clone())
             }
