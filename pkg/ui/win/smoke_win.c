@@ -21,6 +21,7 @@
 #endif
 #include <windows.h>
 #include <objbase.h>
+#include <dxgi.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -1691,6 +1692,48 @@ static bool test_shader_reload(bool prefer_warp, bool check_lazy_dll) {
 #ifdef UI_WIN_TEST
 void ui_gpu_test_force_recover_fail(bool enable);
 void ui_gpu_test_force_signal_fail(bool enable);
+LUID ui_gpu_test_adapter(UiGpu *g);
+
+// A window's device must be the hardware adapter that drives the screen the window is on.
+static bool test_adapter_drives_screen(void) {
+    static const wchar_t k_cls[] = L"BloodSmokeAdapter";
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = k_cls;
+    (void)RegisterClassW(&wc);
+    HWND hw = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, k_cls, L"", WS_POPUP,
+                              0, 0, 64, 64, NULL, NULL, wc.hInstance, NULL);
+    IDXGIFactory1 *factory = NULL;
+    if (!hw || FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&factory))) return false;
+    HMONITOR monitor = MonitorFromWindow(hw, MONITOR_DEFAULTTOPRIMARY);
+    bool known = false;
+    LUID want = { 0 };
+    IDXGIAdapter1 *adapter = NULL;
+    for (UINT a = 0u; !known && SUCCEEDED(IDXGIFactory1_EnumAdapters1(factory, a, &adapter)); a++) {
+        DXGI_ADAPTER_DESC1 desc;
+        IDXGIOutput *output = NULL;
+        bool hard = SUCCEEDED(IDXGIAdapter1_GetDesc1(adapter, &desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0u
+                 && !(desc.VendorId == 0x1414u && desc.DeviceId == 0x008cu);
+        for (UINT o = 0u; hard && SUCCEEDED(IDXGIAdapter1_EnumOutputs(adapter, o, &output)); o++) {
+            DXGI_OUTPUT_DESC od;
+            if (SUCCEEDED(IDXGIOutput_GetDesc(output, &od)) && od.Monitor == monitor) { known = true; want = desc.AdapterLuid; }
+            IDXGIOutput_Release(output);
+        }
+        IDXGIAdapter1_Release(adapter);
+    }
+    IDXGIFactory1_Release(factory);
+    UiWinSurface surf = { .kind = UI_WIN_SURFACE_HWND, .hwnd = hw, .prefer_warp = false };
+    UiGpu *g = ui_gpu_create(&surf, 64u, 64u, 1.0f);
+    LUID got = ui_gpu_test_adapter(g);
+    bool ok = g && (!known || (got.LowPart == want.LowPart && got.HighPart == want.HighPart));
+    ui_gpu_destroy(g);
+    (void)DestroyWindow(hw);
+    printf("smoke_win[adapter]: screen_has_adapter=%d got=%lx want=%lx -> %s\n", known,
+           (unsigned long)got.LowPart, (unsigned long)want.LowPart, ok ? "ok" : "FAILED");
+    return ok;
+}
 
 static bool test_signal_fail_no_hang(void) {
     UiWinSurface surf = { .kind = UI_WIN_SURFACE_HEADLESS, .hwnd = NULL, .prefer_warp = true };
@@ -3087,6 +3130,9 @@ int main(int argc, char **argv) {
         all_ok = test_thin_tri_aa(true) && all_ok;
     }
     if (run_hw) {
+#ifdef UI_WIN_TEST
+        all_ok = test_adapter_drives_screen() && all_ok;
+#endif
         all_ok = test_odd_width_257x193(false) && all_ok;
         all_ok = test_text_shift_and_multiframe(false, run_warp ? NULL : png_path, frames) && all_ok;
         all_ok = test_unicode_png_path(false) && all_ok;

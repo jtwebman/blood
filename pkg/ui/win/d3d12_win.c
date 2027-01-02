@@ -1,6 +1,7 @@
 // Owned D3D12 renderer for ui on Windows (pkg/ui/win/d3d12_win.c):
 // - 1 shared ID3D12Device across windows, selected via IDXGIFactory6::EnumAdapterByGpuPreference
-//   (DXGI_GPU_PREFERENCE_MINIMUM_POWER) + IDXGIAdapter1::GetDesc1 before D3D12CreateDevice
+//   (DXGI_GPU_PREFERENCE_MINIMUM_POWER) + IDXGIAdapter1::GetDesc1 before D3D12CreateDevice,
+//   preferring the adapter that drives the window's monitor
 //   (zero Optimus dGPU wakes), with clean EnumWarpAdapter fallback for headless CI.
 // - Tightly bounded descriptor heaps: shader-visible SRV heap sized from MAX_IMAGES, 8-slot RTV heap,
 //   2 static root-signature samplers (0 sampler heap).
@@ -539,7 +540,49 @@ static bool env_is_one(const char *name) {
     return n == 1u && buf[0] == '1';
 }
 
-static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
+// True when one of 'adapter's outputs is 'monitor'.
+static bool adapter_drives_monitor(IDXGIAdapter1 *adapter, HMONITOR monitor) {
+    for (UINT idx = 0u;; idx++) {
+        IDXGIOutput *output = NULL;
+        if (FAILED(IDXGIAdapter1_EnumOutputs(adapter, idx, &output)) || !output) return false;
+        DXGI_OUTPUT_DESC desc;
+        memset(&desc, 0, sizeof(desc));
+        bool drives = SUCCEEDED(IDXGIOutput_GetDesc(output, &desc)) && desc.Monitor == monitor;
+        COM_RELEASE(output);
+        if (drives) return true;
+    }
+}
+
+// Opens the first hardware adapter, in minimum-power order, that drives 'monitor' (any, when NULL).
+// GetDesc1 and EnumOutputs run BEFORE D3D12CreateDevice, so Optimus dGPUs that drive no screen are
+// never woken by enumeration or device creation.
+static bool shared_open_adapter(UiWinShared *s, HMONITOR monitor) {
+    for (UINT idx = 0u; !s->device; idx++) {
+        IDXGIAdapter1 *adapter = NULL;
+        HRESULT hr = IDXGIFactory6_EnumAdapterByGpuPreference(
+            s->factory, idx, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+            &IID_IDXGIAdapter1, (void **)&adapter
+        );
+        if (FAILED(hr) || !adapter) break;
+        DXGI_ADAPTER_DESC1 desc;
+        memset(&desc, 0, sizeof(desc));
+        HRESULT hd = IDXGIAdapter1_GetDesc1(adapter, &desc);
+        // Skip Microsoft Basic Render Driver (0x1414:0x008c) even when Windows omits
+        // DXGI_ADAPTER_FLAG_SOFTWARE on a display-only primary proxy (whose ResizeBuffers
+        // leaks 6 Event handles per resize), falling through to EnumWarpAdapter.
+        bool is_basic_render = (desc.VendorId == 0x1414u && desc.DeviceId == 0x008cu);
+        bool skip = FAILED(hd) || ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) || is_basic_render;
+        if (!skip && (!monitor || adapter_drives_monitor(adapter, monitor))) {
+            hr = D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&s->device);
+            if (FAILED(hr)) COM_RELEASE(s->device);
+        }
+        COM_RELEASE(adapter);
+    }
+    return s->device != NULL;
+}
+
+static UiWinShared *shared_create_new(const UiWinSurface *surf, uint64_t generation) {
+    bool prefer_warp = surf->prefer_warp;
     UiWinShared *s = calloc(1u, sizeof(UiWinShared));
     if (!s) return NULL;
     s->generation = generation;
@@ -573,33 +616,10 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
 
     s->is_warp = false;
     if (!prefer_warp) {
-        // Select minimum-power adapter and inspect GetDesc1 BEFORE D3D12CreateDevice so Optimus
-        // dGPUs are never woken by enumeration or device creation.
-        for (UINT idx = 0u;; idx++) {
-            IDXGIAdapter1 *adapter = NULL;
-            hr = IDXGIFactory6_EnumAdapterByGpuPreference(
-                s->factory, idx, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
-                &IID_IDXGIAdapter1, (void **)&adapter
-            );
-            if (hr == DXGI_ERROR_NOT_FOUND || FAILED(hr) || !adapter) break;
-            DXGI_ADAPTER_DESC1 desc;
-            memset(&desc, 0, sizeof(desc));
-            HRESULT hd = IDXGIAdapter1_GetDesc1(adapter, &desc);
-            // Skip Microsoft Basic Render Driver (0x1414:0x008c) even when Windows omits
-            // DXGI_ADAPTER_FLAG_SOFTWARE on a display-only primary proxy (whose ResizeBuffers
-            // leaks 6 Event handles per resize), falling through to EnumWarpAdapter.
-            bool is_basic_render = (desc.VendorId == 0x1414u && desc.DeviceId == 0x008cu);
-            bool skip = FAILED(hd) || ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) || is_basic_render;
-            if (!skip) {
-                hr = D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&s->device);
-                if (SUCCEEDED(hr) && s->device) {
-                    COM_RELEASE(adapter);
-                    break;
-                }
-                COM_RELEASE(s->device);
-            }
-            COM_RELEASE(adapter);
-        }
+        // Draw on the adapter that drives the window's screen: any other one loads both drivers and
+        // copies every frame across.
+        HMONITOR monitor = surf->hwnd ? MonitorFromWindow((HWND)surf->hwnd, MONITOR_DEFAULTTOPRIMARY) : NULL;
+        if (!monitor || !shared_open_adapter(s, monitor)) (void)shared_open_adapter(s, NULL);
     }
 
     if (!s->device) {
@@ -631,13 +651,13 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
     return s;
 }
 
-static UiWinShared *shared_acquire(bool prefer_warp) {
-    uint32_t idx = prefer_warp ? 1u : 0u;
+static UiWinShared *shared_acquire(const UiWinSurface *surf) {
+    uint32_t idx = surf->prefer_warp ? 1u : 0u;
     AcquireSRWLockExclusive(&g_dev_lock);
     UiWinShared *s = g_current[idx];
     if (!s) {
         uint64_t gen = g_next_gen[idx]++;
-        s = shared_create_new(prefer_warp, gen);
+        s = shared_create_new(surf, gen);
         if (!s) {
             ReleaseSRWLockExclusive(&g_dev_lock);
             return NULL;
@@ -652,8 +672,8 @@ static UiWinShared *shared_acquire(bool prefer_warp) {
 
 // Atomically acquires a shared generation strictly newer than 'stale_gen' (reusing one another
 // window already created, or allocating a brand-new UiWinShared without mutating the old one).
-static UiWinShared *shared_acquire_next(uint64_t stale_gen, bool prefer_warp) {
-    uint32_t idx = prefer_warp ? 1u : 0u;
+static UiWinShared *shared_acquire_next(uint64_t stale_gen, const UiWinSurface *surf) {
+    uint32_t idx = surf->prefer_warp ? 1u : 0u;
     AcquireSRWLockExclusive(&g_dev_lock);
     UiWinShared *cur = g_current[idx];
     if (cur && cur->generation > stale_gen) {
@@ -662,7 +682,7 @@ static UiWinShared *shared_acquire_next(uint64_t stale_gen, bool prefer_warp) {
         return cur;
     }
     uint64_t gen = g_next_gen[idx]++;
-    UiWinShared *fresh = shared_create_new(prefer_warp, gen);
+    UiWinShared *fresh = shared_create_new(surf, gen);
     if (fresh) {
         g_current[idx] = fresh;
     } else if (cur && cur->generation == stale_gen) {
@@ -2246,7 +2266,7 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
     if (g->imgs) g->imgs_cap = INITIAL_IMAGE_INSTS;
     g->image_max_bytes = MAX_IMAGE_INST_BYTES;
     g->text     = ui_text_create(g->scale);
-    g->shared   = shared_acquire(g->surf.prefer_warp);
+    g->shared   = shared_acquire(&g->surf);
 
     if (!g->fence_ev || !g->quads || !g->tris || !g->glyphs || !g->clips || !g->imgs || !g->text || !g->shared) {
         ui_gpu_destroy(g);
@@ -2393,10 +2413,10 @@ bool ui_gpu_recover_device_removed(UiGpu *g) {
     UiWinShared *fresh = NULL;
 #ifdef UI_WIN_TEST
     if (!g_test_force_recover_fail) {
-        fresh = shared_acquire_next(stale_gen, g->surf.prefer_warp);
+        fresh = shared_acquire_next(stale_gen, &g->surf);
     }
 #else
-    fresh = shared_acquire_next(stale_gen, g->surf.prefer_warp);
+    fresh = shared_acquire_next(stale_gen, &g->surf);
 #endif
     ID3D12PipelineState *stale_ov[UI_PSO_COUNT] = { 0 };
     AcquireSRWLockExclusive(&g->pso_mu);
@@ -4686,6 +4706,12 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
 }
 
 #ifdef UI_WIN_TEST
+LUID ui_gpu_test_adapter(UiGpu *g) {
+    LUID id = { 0 };
+    if (g && g->shared && g->shared->device) (void)ID3D12Device_GetAdapterLuid(g->shared->device, &id);
+    return id;
+}
+
 uint64_t ui_gpu_test_read_backbuffer(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
     if (!g || !dst || !g->test_bb_valid || !g->test_bb_readback || g->test_bb_w == 0u || g->test_bb_h == 0u) {
         return 0uLL;
