@@ -1512,16 +1512,12 @@ test "BorrowedDirFd borrows DirFd without dismantling linearity and matches *at 
             bd1.link_at_bytes(b"alpha.txt", bmk, b"alpha_link.txt", 0)?
             let st_link: std.sys.CStat = bmk.fstatat("alpha_link.txt", 0)?
             assert std.sys.stat_ino(st_link) == std.sys.stat_ino(st_owned)
-            if std.os.target_os() < 2u8 {
-                bmk.rename_at_bytes(b"alpha_link.txt", bd1, b"alpha_moved.txt")?
-                let st_moved: std.sys.CStat = bd1.fstatat("alpha_moved.txt", 0)?
-                assert std.sys.stat_ino(st_moved) == std.sys.stat_ino(st_owned)
-                let src_gone: i32 = try { let _ = bmk.fstatat("alpha_link.txt", 0)?; 0 } catch { std.os.Errno { code } => code }
-                assert src_gone == std.os.ENOENT
-                bd1.unlink_at("alpha_moved.txt", 0)?
-            } else {
-                bmk.unlink_at("alpha_link.txt", 0)?
-            }
+            bmk.rename_at_bytes(b"alpha_link.txt", bd1, b"alpha_moved.txt")?
+            let st_moved: std.sys.CStat = bd1.fstatat("alpha_moved.txt", 0)?
+            assert std.sys.stat_ino(st_moved) == std.sys.stat_ino(st_owned)
+            let src_gone: i32 = try { let _ = bmk.fstatat("alpha_link.txt", 0)?; 0 } catch { std.os.Errno { code } => code }
+            assert src_gone == std.os.ENOENT
+            bd1.unlink_at("alpha_moved.txt", 0)?
         }
 
         if std.os.target_os() < 2u8 {

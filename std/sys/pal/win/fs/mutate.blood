@@ -750,6 +750,161 @@ pub fn std.rt.win_rename_at_noreplace(raw_dir: i32, old_rel: [u8], new_rel: [u8]
     }
 }
 
+/// Encodes `rel` for a handle-relative NT open, without a trailing NUL. Fails `EINVAL` for a name
+/// that is empty, absolute, holds `:` or NUL, or climbs with `..`.
+priv fn win_rename_at_units(rel: [u8]) -> Vec<u16> fails { std.os.Errno } {
+    let text: str = win_rel_bytes_to_str(rel)?
+    let .Some(units) = std.sys.win_nt_rel_wide(text) else {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    while units.len() > 0 && units[units.len() - 1] == 0 {
+        let _ = units.pop() catch { NotFound => 0 }
+    }
+    if units.len() == 0 { fail std.os.Errno { code: std.os.EINVAL } }
+    if units.len() * 2 > 65534 { fail std.os.Errno { code: std.os.ENAMETOOLONG } }
+    units
+}
+
+/// Whether an NTSTATUS from a rename is a transient access, sharing or lock refusal.
+priv fn win_rename_status_retryable(status: u32) -> bool {
+    status == 0xC000_0022 || status == 0xC000_0043 || status == 0xC000_0054
+}
+
+/// Whether an NTSTATUS says the file system lacks this rename class or one of its flags.
+priv fn win_rename_status_unsupported(status: u32) -> bool {
+    status == 0xC000_0002
+        || status == 0xC000_0003
+        || status == 0xC000_000D
+        || status == 0xC000_0010
+        || status == 0xC000_00BB
+}
+
+/// Renames open source `h` to `name` under `root_handle` and returns the final NTSTATUS. Asks for
+/// POSIX semantics first, then the same without `IGNORE_READONLY_ATTRIBUTE`, then the classic class.
+priv fn win_rename_at_once(set_info_fp: u64, h: u64, root_handle: u64, name: [u16], replace: WinRenameReplace) -> u32 {
+    if std.os.target() is .Windows {
+        let words = win_rename_info_words(name.len)
+        let posix = if replace is .Allow { WIN_RENAME_REPLACE | WIN_RENAME_POSIX } else { WIN_RENAME_POSIX }
+        let classic: u32 = if replace is .Allow { 1 } else { 0 }
+        let tries: [(u32, u32); 3] = [
+            (NT_FILE_RENAME_INFORMATION_EX, if replace is .Allow { posix | WIN_RENAME_IGNORE_RO } else { posix }),
+            (NT_FILE_RENAME_INFORMATION_EX, posix),
+            (NT_FILE_RENAME_INFORMATION, classic),
+        ]
+        let status: u32 = 0
+        for i in 0..3 {
+            let (class, flags) = tries[i]
+            status = provide { std.mem.Arena } {
+                let iosb: [u64] = std.slice.new<u64>(WIN_IOSB_SIZE >> 3, 0)
+                let buf: [u64] = std.slice.new<u64>(words, 0)
+                win_pack_rename_info_into(mut buf, root_handle, name, name.len)
+                buf[WIN_FRI_OFF_FLAGS >> 3] = flags.to_u64()
+                provide { WinNtSys } {
+                    WinNtSys.nt_set_information_file(
+                        set_info_fp, h, win_fs_u64_ptr(iosb), win_fs_u64_ptr(buf), (words * 8).to_u32(), class,
+                    )
+                }
+            }
+            if !win_rename_status_unsupported(status) { break }
+        }
+        status
+    } else {
+        0xC000_0002
+    }
+}
+
+/// Decides what renaming open source `h` onto `name` under `root_handle` must do, opening the
+/// destination relative to that handle and never following a link there.
+priv fn win_rename_at_decide(h: u64, old_units: [u16], root_handle: u64, name: [u16]) -> WinRenameDecision fails { std.os.Errno } {
+    let src = win_rename_query_meta(h)?
+    let opts = NT_OPT_OPEN_REPARSE_POINT | NT_OPT_OPEN_FOR_BACKUP_INTENT | NT_OPT_SYNCHRONOUS_IO_NONALERT
+    let h_to = match (try win_nt_open_relative(root_handle, name, WIN_FILE_READ_ATTRIBUTES | WIN_SYNCHRONIZE, NT_FILE_OPEN, opts)) {
+        .Ok(found) => found,
+        .Err(std.os.Errno { code }) => {
+            if code == std.os.ENOENT { return win_rename_decide(src, .Absent, .None, .Absent, .Distinct) }
+            fail std.os.Errno { code }
+        },
+    }
+    let dst = match (try win_rename_query_meta(h_to)) {
+        .Ok(m) => m,
+        .Err(e) => {
+            win_rename_close(h_to)
+            fail e
+        },
+    }
+    let same_link: WinSameFileLink = .Distinct
+    if (src.kind is .Dir) == (dst.kind is .Dir) {
+        src.id = win_query_file_id_info(h)
+        dst.id = win_query_file_id_info(h_to)
+        if win_rename_same_id(src.id, dst.id) {
+            same_link = win_rename_probe_same_link(h, h_to, src, dst, old_units, name)
+        }
+    }
+    win_rename_close(h_to)
+    win_rename_decide(src, .Absent, .Some(dst), .Absent, same_link)
+}
+
+/// Handle-relative, replacing rename on Windows: `old_rel` under `raw_old` becomes `new_rel` under
+/// `raw_new`, with `renameat(2)` semantics. Both names resolve from the pinned kernel directory
+/// handles, so renaming either directory or an ancestor meanwhile cannot redirect it, and a link at
+/// either end is renamed or replaced itself, never followed. Two names of one file are left alone,
+/// and a change of case goes through. Transient denials retry on the same open source across the
+/// shared `WIN_BACKOFF_MS` budget. Fails `EINVAL` for `AT_FDCWD`, an absolute name, `:`, or `..`.
+pub fn std.rt.win_rename_at(raw_old: i32, old_rel: [u8], raw_new: i32, new_rel: [u8]) fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        if raw_old == std.os.AT_FDCWD || raw_new == std.os.AT_FDCWD {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+        let old_units = win_rename_at_units(old_rel)?
+        let new_units = win_rename_at_units(new_rel)?
+        let pin_old: WinFdPin = win_fd_pin(raw_old)?
+        defer win_fd_unpin(move pin_old)
+        let pin_new: WinFdPin = win_fd_pin(raw_new)?
+        defer win_fd_unpin(move pin_new)
+        if !(pin_old.kind is std.os.WinFdKind.Dir) || !(pin_new.kind is std.os.WinFdKind.Dir) {
+            fail std.os.Errno { code: std.os.ENOTDIR }
+        }
+        let (set_info_fp, rtl_fp): (u64, u64) = std.rt.win_nt_set_info_resolve()
+        if set_info_fp == 0 { fail std.os.Errno { code: std.os.ENOSYS } }
+        let opts = NT_OPT_OPEN_REPARSE_POINT | NT_OPT_OPEN_FOR_BACKUP_INTENT | NT_OPT_SYNCHRONOUS_IO_NONALERT
+        let access = WIN_DELETE | WIN_FILE_READ_ATTRIBUTES | WIN_SYNCHRONIZE
+        let backoff: u64 = 0
+        let h: u64 = loop {
+            match (try win_nt_open_relative(pin_old.handle, old_units, access, NT_FILE_OPEN, opts)) {
+                .Ok(opened) => break opened,
+                .Err(std.os.Errno { code }) => {
+                    if (code != std.os.EACCES && code != std.os.EBUSY) || !win_rename_backoff_step(mut backoff) {
+                        fail std.os.Errno { code }
+                    }
+                },
+            }
+        }
+        let code: i32 = loop {
+            let decision: WinRenameDecision = match (try win_rename_at_decide(h, old_units, pin_new.handle, new_units)) {
+                .Ok(d) => d,
+                .Err(std.os.Errno { code }) => .Reject(code),
+            }
+            match decision {
+                .NoOp => break 0,
+                .Reject(why) => {
+                    if (why != std.os.EACCES && why != std.os.EBUSY) || !win_rename_backoff_step(mut backoff) { break why }
+                },
+                .Proceed(replace) => {
+                    let status = win_rename_at_once(set_info_fp, h, pin_new.handle, new_units, replace)
+                    if (status & 0x8000_0000) == 0 { break 0 }
+                    if !win_rename_status_retryable(status) || !win_rename_backoff_step(mut backoff) {
+                        break win_nt_err(status, rtl_fp)
+                    }
+                },
+            }
+        }
+        win_rename_close(h)
+        if code != 0 { fail std.os.Errno { code } }
+    } else {
+        fail std.os.Errno { code: std.os.ENOSYS }
+    }
+}
+
 /// Trims non-root trailing separators in place inside an encoded `WinWideScratch` / `Vec<u16>`.
 priv fn win_rename_trim_encoded(
     enc: std.sys.WinWideEncoded,

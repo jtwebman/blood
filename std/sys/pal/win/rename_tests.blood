@@ -333,8 +333,10 @@ test "Windows Fs.rename preserves same-file hardlinks and supports case-only ren
         assert nr is .Err(std.os.Errno { code }) && code == std.os.EEXIST
         assert std.sys.Fs.lstat(a_up)?.nlink == 2
         assert std.sys.Fs.lstat(b)?.nlink == 2
-        let ra = try dfd.rename_at_bytes(b"A.TXT", dfd, b"c.txt")
-        assert ra is .Err(std.os.Errno { code }) && code == std.os.ENOSYS
+        // rename_at_bytes onto another name of the same file leaves both, as renameat(2) does.
+        dfd.rename_at_bytes(b"A.TXT", dfd, b"b.txt")?
+        assert std.sys.Fs.lstat(a_up)?.nlink == 2
+        assert std.sys.Fs.lstat(b)?.nlink == 2
 
         // Single-link same-path and case-only renames (file and directory).
         let foo = std.path.join(base, "foo.txt")
@@ -1298,5 +1300,98 @@ test "failed replacing rename restores FILE_ATTRIBUTE_READONLY on destination" {
         win_restore_readonly_wide(win_fs_u16_ptr(src_w.view_of()), hold_id, .NonDirectoryOnly)
         assert src_w[src_w.len() - 1] == 0
         assert (std.sys.Fs.lstat(src)?.mode & 0o200) != 0
+    }
+}
+
+/// The errno of renaming `old` under `from` to `new` under `to`, or 0.
+priv fn ren_at_code(from: std.os.DirFd, old: [u8], to: std.os.DirFd, new: [u8]) -> i32 needs { std.os.Libc } {
+    try {
+        from.rename_at_bytes(old, to, new)?
+        0
+    } catch { std.os.Errno { code } => code }
+}
+
+test "rename_at_bytes replaces, moves between held folders and never follows a link" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("ren-at")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let base = t.path().clone()
+        let in_dir = std.path.join(base, "in")
+        let to_dir = std.path.join(base, "to")
+        let out_dir = std.path.join(base, "out")
+        for d in [in_dir.clone(), to_dir.clone(), out_dir.clone()] { std.sys.Fs.create_dir(d)? }
+        let a = std.os.DirFd.open_dir(in_dir)?
+        defer std.os.DirFd.close_quiet(move a)
+        let b = std.os.DirFd.open_dir(to_dir)?
+        defer std.os.DirFd.close_quiet(move b)
+
+        // Replaces a file, in one folder and across two.
+        std.sys.write_text(std.path.join(base, "in/new"), "new")?
+        std.sys.write_text(std.path.join(base, "in/keep"), "old")?
+        a.rename_at_bytes(b"new", a, b"keep")?
+        assert std.sys.Fs.read_text(std.path.join(base, "in/keep"))? == "new"
+        assert !std.sys.Fs.exists(std.path.join(base, "in/new"))?
+        std.sys.write_text(std.path.join(base, "to/keep"), "older")?
+        a.rename_at_bytes(b"keep", b, b"keep")?
+        assert std.sys.Fs.read_text(std.path.join(base, "to/keep"))? == "new"
+        assert !std.sys.Fs.exists(std.path.join(base, "in/keep"))?
+
+        // A file someone else has open can still be replaced, and they keep reading the old one.
+        std.sys.write_text(std.path.join(base, "in/live"), "before")?
+        std.sys.write_text(std.path.join(base, "in/next"), "after!")?
+        {
+            let reader = a.open_file_at("live")?
+            defer std.os.close_quiet(move reader)
+            a.rename_at_bytes(b"next", a, b"live")?
+            let buf: [u8; 6] = [0; 6]
+            assert reader.read(mut buf)? == 6
+            assert std.bytes.to_str(buf)? == "before"
+        }
+        assert std.sys.Fs.read_text(std.path.join(base, "in/live"))? == "after!"
+
+        // Case changes go through. Folders, files and missing names fail as on other systems.
+        a.rename_at_bytes(b"live", a, b"LIVE")?
+        assert ren_test_has_exact_name(in_dir, "LIVE")?
+        std.sys.Fs.create_dir(std.path.join(base, "in/dir"))?
+        std.sys.Fs.create_dir(std.path.join(base, "in/full"))?
+        std.sys.write_text(std.path.join(base, "in/full/x"), "x")?
+        assert ren_at_code(a, b"LIVE", a, b"dir") == std.os.EISDIR
+        assert ren_at_code(a, b"dir", a, b"LIVE") == std.os.ENOTDIR
+        assert ren_at_code(a, b"dir", a, b"full") == std.os.ENOTEMPTY
+        assert ren_at_code(a, b"none", a, b"LIVE") == std.os.ENOENT
+        for bad in ["..\\out\\x", "../out/x", "LIVE:s", "C:\\x", "\\x"] {
+            assert ren_at_code(a, b"LIVE", a, std.bytes.of_str(bad)) == std.os.EINVAL
+            assert ren_at_code(a, std.bytes.of_str(bad), a, b"x") == std.os.EINVAL
+        }
+        assert std.sys.Fs.read_text(std.path.join(base, "in/LIVE"))? == "after!"
+
+        // A read-only file can be replaced, as renameat(2) allows.
+        std.sys.write_text(std.path.join(base, "in/ro"), "ro")?
+        let ro_w = std.text.replace(std.path.join(base, "in/ro"), "/", "\\")
+        let locked = std.sys.Process.run_status(std.sys.shell_command_for(.Windows, "attrib +R \"$ro_w\""))?
+        assert locked.status is std.sys.Exit.Code { code: 0 }
+        a.rename_at_bytes(b"LIVE", a, b"ro")?
+        assert std.sys.Fs.read_text(std.path.join(base, "in/ro"))? == "after!"
+
+        // A junction at the destination is replaced itself. What it points at isn't touched.
+        std.sys.write_text(std.path.join(base, "out/safe"), "safe")?
+        let link_w = std.text.replace(std.path.join(base, "in/link"), "/", "\\")
+        let out_w = std.text.replace(out_dir, "/", "\\")
+        let made = std.sys.Process.run_status(std.sys.shell_command_for(.Windows, "mklink /J \"$link_w\" \"$out_w\""))?
+        assert made.status is std.sys.Exit.Code { code: 0 }
+        assert std.sys.Fs.read_text(std.path.join(base, "in/link/safe"))? == "safe"
+        a.rename_at_bytes(b"link", b, b"moved")?
+        assert std.sys.Fs.lstat(std.path.join(base, "to/moved"))?.kind is .Symlink
+        assert std.sys.Fs.read_text(std.path.join(base, "out/safe"))? == "safe"
+
+        // Moving the held folder away doesn't redirect it, even with a decoy left in its place.
+        std.sys.write_text(std.path.join(base, "in/p"), "mine")?
+        std.sys.Fs.rename(in_dir, std.path.join(base, "in2"))?
+        std.sys.Fs.create_dir(in_dir)?
+        std.sys.write_text(std.path.join(base, "in/p"), "decoy")?
+        a.rename_at_bytes(b"p", a, b"q")?
+        assert std.sys.Fs.read_text(std.path.join(base, "in2/q"))? == "mine"
+        assert std.sys.Fs.read_text(std.path.join(base, "in/p"))? == "decoy"
     }
 }
