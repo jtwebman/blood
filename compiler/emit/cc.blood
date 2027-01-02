@@ -100,8 +100,8 @@ priv fn cc_identity_flags_resolved(purpose: blood.drive_core.EmitPurpose, target
 /// `--target=<triple>` for every other non-empty target including ELF cross-targets and Windows).
 /// Derived from the normalized target, so a probe and the cached identity rebuild the same
 /// `CcIdentity`. Every resolved target takes checkout-independent compilation directories
-/// (`-ffile-compilation-dir=.`, `-fdebug-compilation-dir=.`); Windows targets also pin dynamic
-/// UCRT (`-fms-runtime-lib=dll`), and COFF targets zero COFF timestamps
+/// (`-ffile-compilation-dir=.`, `-fdebug-compilation-dir=.`); Windows targets also pin the
+/// built-in VC runtime (`-fms-runtime-lib=static`), and COFF targets zero COFF timestamps
 /// (`-mno-incremental-linker-compatible`).
 /// ELF targets keep `-fPIC` so `RtMode.Library`, `RtMode.Shared`, `RtMode.Resident`, and unflagged
 /// `GlueShard`/`ConstShard` objects remain non-PIE PIC and can enter a dylib; `RtMode.Program` and

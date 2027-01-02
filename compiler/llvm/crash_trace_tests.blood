@@ -881,7 +881,7 @@ attributes #0 = { nounwind uwtable }
             let run_cwd = std.r#test.TempDir.path(cwd_td)
             let b1 = win_crash_run_cmd([
                 cc.clone(), "-Wno-override-module", "--target=$win_triple", "-O0",
-                "-fms-runtime-lib=dll", "-fuse-ld=lld", "-Wl,/OPT:NOREF", "-Wl,/DEBUG",
+                "-fms-runtime-lib=static", "-fuse-ld=lld", "-Wl,/OPT:NOREF", "-Wl,/DEBUG",
                 "-Wl,/pdbaltpath:%_PDB%", "-Xlinker", "/PDB:$sym_pdb",
                 rt_path.clone(), drv_path.clone(), "-lkernel32", "-o", sym_exe.clone(),
             ], .None)?
@@ -898,7 +898,7 @@ attributes #0 = { nounwind uwtable }
             let uni_pdb = "$uni_dir\\win_uni.pdb"
             let bu = win_crash_run_cmd([
                 cc.clone(), "-Wno-override-module", "--target=$win_triple", "-O0",
-                "-fms-runtime-lib=dll", "-fuse-ld=lld", "-Wl,/OPT:NOREF", "-Wl,/DEBUG",
+                "-fms-runtime-lib=static", "-fuse-ld=lld", "-Wl,/OPT:NOREF", "-Wl,/DEBUG",
                 "-Wl,/pdbaltpath:%_PDB%", "-Xlinker", "/PDB:$uni_pdb",
                 rt_path.clone(), drv_path.clone(), "-lkernel32", "-o", uni_exe.clone(),
             ], .None)?
@@ -914,7 +914,7 @@ attributes #0 = { nounwind uwtable }
 
             let b2 = win_crash_run_cmd([
                 cc.clone(), "-Wno-override-module", "--target=$win_triple", "-O2",
-                "-fms-runtime-lib=dll", "-fuse-ld=lld", "-Wl,/DEBUG:NONE",
+                "-fms-runtime-lib=static", "-fuse-ld=lld", "-Wl,/DEBUG:NONE",
                 rt_path, drv_path, "-lkernel32", "-o", strip_exe.clone(),
             ], .None)?
             assert b2.status is .Code { code: 0 }
@@ -970,7 +970,7 @@ int main(void) {
             std.sys.write_text(probe_c_path, probe_c)?
             let b3 = win_crash_run_cmd([
                 cc, "-Wno-override-module", "--target=$win_triple", "-O2",
-                "-fms-runtime-lib=dll", "-fuse-ld=lld",
+                "-fms-runtime-lib=static", "-fuse-ld=lld",
                 rt_lib_path, probe_c_path, "-lkernel32", "-o", probe_exe.clone(),
             ], .None)?
             assert b3.status is .Code { code: 0 }

@@ -609,7 +609,7 @@ test "shared ThinLTO fails closed for COFF even with warm win_lld discovery and 
         let win_lib = "$win_dir/lib"
         std.os.mkdir_all(win_lib)?
         thinlto_test_isolate_env(root, win_dir)?
-        for lib_name in ["kernel32.lib", "ucrt.lib", "msvcrt.lib"] {
+        for lib_name in ["kernel32.lib", "ucrt.lib", "libcmt.lib"] {
             cc_test_write_script("$win_lib/$lib_name", "stub", false)?
         }
         let win_lld = "$win_dir/lld-link.exe"
