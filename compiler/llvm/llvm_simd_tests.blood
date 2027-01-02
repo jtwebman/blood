@@ -641,6 +641,19 @@ test "clang-23 lowers SIMD LaneOp and SHA-256 across x86-64-v3, v2, generic -O0,
         let asm_nib = simd_compile_asm(cc, "simd_nib", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], emit_fn_unit(u_nib)?)?
         assert asm_nib.contains("vpshufb")
         assert !asm_nib.contains("vpaddusb")
+        // The index is masked to 0..=15, so nothing may be added to it: not even the `or` that bias turns into.
+        assert !asm_nib.contains("vpor")
+        // Masked with 255, an index can be past the table, and the bias that makes it read 0 has to stay.
+        let wide = simd_probe_nibble_swizzle_wire()
+        for i in 0..wide.module.functions[0].function.blocks[0].insts.len() {
+            if wide.module.functions[0].function.blocks[0].insts[i].op is .Const { dst: 5, .. } {
+                wide.module.functions[0].function.blocks[0].insts[i] = ir_probe_const(5, BirLiteral.Scalar { scalar: BirScalar.U8, bits: 255 })
+            }
+        }
+        let u_wide = ir_probe_unit(wide, [])?
+        u_wide.simd_isa = SimdIsa.X86Avx2
+        let asm_wide = simd_compile_asm(cc, "simd_wide", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], emit_fn_unit(u_wide)?)?
+        assert asm_wide.contains("vpaddusb")
 
         // x86-64-v2 (SSSE3 pshufb chunked)
         let u_v2 = ir_probe_unit(simd_probe_swizzle_sha_wire("x86_64-unknown-linux-gnu"), [])?

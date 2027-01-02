@@ -1157,7 +1157,16 @@ priv fn emit_swizzle_chunk(mut out: str, mut fe: FnEmitter, isa: SimdIsa, chunk_
             let bias = lane_splat_const("i8", chunk_w, "112")
             let intr = if chunk_w == 64 { "llvm.x86.avx512.pshuf.b.512" } else if chunk_w == 32 { "llvm.x86.avx2.pshuf.b" } else { "llvm.x86.ssse3.pshuf.b.128" }
             emit_ir4(mut out, fe, "  %sw_b_~n = call ~0 @llvm.uadd.sat.v~1i8(~0 ~2, ~0 ~3)\n", n, vt, "$chunk_w", iv, bias)
-            emit_ir3(mut out, fe, "  %sw_r_~n = call ~0 @~1(~0 ~2, ~0 %sw_b_~n)\n", n, vt, intr, tv)
+            // `pshufb` ignores index bits 4..6, so an index that is never above 15 needs no bias. Only LLVM can
+            // see that through inlining and loops. If it can't prove it, the plain biased form is all that's left.
+            let low = lane_splat_const("i8", chunk_w, "15")
+            emit_ir3(mut out, fe, "  %sw_h_~n = icmp ugt ~0 ~1, ~2\n", n, vt, iv, low)
+            emit_ir1(mut out, fe, "  %sw_w_~n = bitcast <~0 x i1> %sw_h_~n to i~0\n", n, "$chunk_w")
+            emit_ir1(mut out, fe, "  %sw_z_~n = icmp eq i~0 %sw_w_~n, 0\n", n, "$chunk_w")
+            emit_ir0(mut out, fe, "  %sw_k_~n = call i1 @llvm.is.constant.i1(i1 %sw_z_~n)\n", n)
+            emit_ir0(mut out, fe, "  %sw_p_~n = and i1 %sw_k_~n, %sw_z_~n\n", n)
+            emit_ir2(mut out, fe, "  %sw_i_~n = select i1 %sw_p_~n, ~0 ~1, ~0 %sw_b_~n\n", n, vt, iv)
+            emit_ir3(mut out, fe, "  %sw_r_~n = call ~0 @~1(~0 ~2, ~0 %sw_i_~n)\n", n, vt, intr, tv)
             "%sw_r_$n"
         }
     }
@@ -1430,6 +1439,7 @@ priv fn push_lane_op_decls(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotpr
                 let (lanes, ps) = if isa is SimdIsa.X86Avx512Bw && w >= 64 { ("64", "avx512.pshuf.b.512") }
                     else if !(isa is SimdIsa.X86Ssse3) && w >= 32 { ("32", "avx2.pshuf.b") }
                     else { ("16", "ssse3.pshuf.b.128") }
+                set.push(c_decl("llvm.is.constant.i1", "declare i1 @llvm.is.constant.i1(i1) nounwind readnone willreturn"))
                 set.push(c_decl("llvm.uadd.sat.v${lanes}i8", "declare <$lanes x i8> @llvm.uadd.sat.v${lanes}i8(<$lanes x i8>, <$lanes x i8>) nounwind readnone"))
                 set.push(c_decl("llvm.x86.$ps", "declare <$lanes x i8> @llvm.x86.$ps(<$lanes x i8>, <$lanes x i8>) nounwind readnone"))
             }
