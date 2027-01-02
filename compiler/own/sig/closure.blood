@@ -92,11 +92,11 @@ priv enum ClosureWant { Changes, Keeps, Both }
 
 priv struct ClosureFlowFacts {
     priv changes: Vec<Vec<blood.ParamPath>>
-    priv keeps: Option<Vec<bool>>
+    priv keeps: Option<(Vec<bool>, Vec<bool>)>
 }
 
-/// A closure's projected `param_changes` rows for its captures and, when a caller's escape
-/// stores what it caught, whether each capture can leave it.
+/// A closure's projected `param_changes` rows for its captures and, when that's wanted, whether a
+/// borrow of each capture can leave it, and whether its text can.
 priv fn closure_flow_facts(
     cl_tbl: blood.cfg.Cfg, cl: blood.cfg.CfgClosure, owner: blood.cfg.Cfg, self_row: Option<u32>,
     env: blood.Sigs, slot_sigs: Vec<Option<blood.FactsSig>>, self_sig: Option<blood.FactsSig>,
@@ -115,8 +115,11 @@ priv fn closure_flow_facts(
     }
     let m = build_mode_with(body, env, d, co)?
     let f = solve_flow(body, env, d, m, co)?
-    let keeps: Option<Vec<bool>> = if want is .Keeps | .Both {
-        try { .Some(closure_keeps_of(summarize_body(body, env, d, m, f, co, [])?, cl.captures.len())) } catch { blood.Unsupported => .None }
+    let keeps: Option<(Vec<bool>, Vec<bool>)> = if want is .Keeps | .Both {
+        try {
+            let sig = summarize_body(body, env, d, m, f, co, [])?
+            .Some((closure_keeps_of(sig, cl.captures.len()), [!sig.lent_only.contains(k.to_u32()) for k: u64 in 0..cl.captures.len()]))
+        } catch { blood.Unsupported => .None }
     } else { .None }
     let changes: Vec<Vec<blood.ParamPath>> = []
     if want is .Changes | .Both {
@@ -165,6 +168,18 @@ priv fn closure_keeps_of(sig: blood.FactsSig, cap_n: u64) -> Vec<bool> {
     for exit in sig.result_origins { for row in exit { for s in row.sources { note_kept_capture(mut keeps, s) } } }
     for row in sig.escapes { for s in row.sources { note_kept_capture(mut keeps, s) } }
     keeps
+}
+
+/// What becomes of what closure `ci` caught, with its captures, when this body makes it in one place.
+priv fn oracle_closure_keeps(g: blood.cfg.Cfg, oracle: CalleeOracle, ci: blood.ClosureId) -> Option<(view ClosureKeeps, view Vec<blood.cfg.UseId>)> from { g, oracle } {
+    let at = blood.Ordinal.index(ci)
+    if at >= oracle.closure_keeps.len() { return .None }
+    let .Some(ck) = oracle.closure_keeps[at] else { return .None }
+    let si = blood.Ordinal.index(ck.site)
+    if si >= g.ops.rows.len() { return .None }
+    let .Closure { closure, captures, .. } = g.ops.rows[si] else { return .None }
+    if closure != ci || captures.len() != ck.keeps.len() || captures.len() != ck.copies.len() { return .None }
+    .Some((ck, captures))
 }
 
 priv fn note_kept_capture(mut keeps: Vec<bool>, s: blood.OriginSource) {

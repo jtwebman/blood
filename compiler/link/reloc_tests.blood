@@ -133,6 +133,8 @@ test "reloc_call_muts merges two callees that land on one module id" {
     let merged = reloc_call_muts([compiler.BirCallMut { callee: 0, args: [field] }, compiler.BirCallMut { callee: 1, args: [] }, compiler.BirCallMut { callee: 2, args: [] }], [.Some(5), .Some(5), .Some(7)])?
     assert merged.len() == 2 && merged[0].callee == 5 && merged[1].callee == 7
     assert merged[0].args.len() == 1 && merged[0].args[0].len() == 1 && merged[0].args[0][0].len() == 0
+    let kept = reloc_call_muts([compiler.BirCallMut { callee: 0, args: [], transient: [0, 1, 2] }, compiler.BirCallMut { callee: 1, args: [], transient: [1, 3] }, compiler.BirCallMut { callee: 2, args: [], transient: [0] }], [.Some(5), .Some(5), .Some(7)])?
+    assert kept.len() == 2 && kept[0].transient == [1u32] && kept[1].transient == [0u32]
 }
 
 /// A C call's callback is a unit def like any callee: its target id moves through the defs table,

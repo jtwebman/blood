@@ -357,3 +357,23 @@ test "own plan inout: s2_xfer_op zero-arg CallFn capture targets, keep_plain, an
     s2_xfer_op(ctx4, oz, mut rl4, mut sl4)
     assert s2_bit_has(sl4.bits, 1u64, mix_slot.to_u64(), 4u64) && !s2_bit_has(sl4.bits, 1u64, h_slot.to_u64(), 4u64)
 }
+
+/// #518: by its type alone a `mut` value that holds a slice may now hold any text the call was
+/// lent. What the callee keeps nothing of doesn't reach it, though the scoped text dies first.
+test "own plan inout: what a callee keeps nothing of doesn't reach a mut param" {
+    for (extra, call, want) in [
+        ("fn size(mut c: MiniCursor, s: str) -> u64 { c.at = 1; std.text.len(s) }\n", "size(mut c, { let f: str = s; f })", "ok"),
+        ("", "ignore_str_u64(mut h, { let v: view str = s; v })", "ok"),
+        ("", "{ store_str_unit(mut h, { let v: view str = s; v }); 1 }", "probe:view_escapes"),
+        ("fn maybe(mut h: StrHolder, s: view str, k: bool) -> u64 { if k { store_str_unit(mut h, s) }; 1 }\n", "maybe(mut h, { let v: view str = s; v }, true)", "probe:view_escapes"),
+    ] {
+        let (got, _, _, _, _, _) = gate_whole_drop_probe("${INOUT_EXTRA}${extra}", "fn t(mut c: MiniCursor, mut h: StrHolder) -> u64 { { let s = std.text.concat(\"ab\", \"cd\"); ${call} } }", 2u32)?
+        std.test.assert_eq(call, got, want)
+    }
+}
+
+test "own plan inout: what a call passes on is what every call to its callee says of it" {
+    let bad = "fn t(mut c: MiniCursor, f: |mut MiniCursor, str| -> u64) -> u64 { let s = std.text.concat(\"ab\", \"cd\"); f(mut c, { let g: str = s; g }) }"
+    let (got, _, _, _, _, _) = gate_whole_drop_probe(INOUT_EXTRA, bad, 2u32)?
+    assert got != "ok"
+}

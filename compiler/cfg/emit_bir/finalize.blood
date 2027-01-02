@@ -423,13 +423,15 @@ priv fn write_call_mut_op(env: WriteEnv, n_env_ops: u64, i: u64, key: u32, conve
         index.callees.lookup(key) ?? out.len()
     }
     if at == out.len() {
-        out.push(compiler.BirCallMut { callee: key, args: [] })
+        out.push(compiler.BirCallMut { callee: key, args: [], transient: if i < n_env_ops { env.ops[i].transient.clone() } else { [] } })
         if out.len() == CALL_MUT_INLINE_LIMIT + 1 {
             index.callees.reserve(16)
             for k in 0..out.len() { index.callees.insert(out[k].callee, k) }
         } else if out.len() > CALL_MUT_INLINE_LIMIT + 1 {
             index.callees.insert(key, at)
         }
+    } else {
+        out[at].transient.retain(|a| i < n_env_ops && env.ops[i].transient.contains(a))
     }
     let need = conventions.len()
     while need > 0 && !(conventions[need - 1] is blood.Binder.Mut) { need -= 1 }
@@ -454,7 +456,8 @@ priv fn write_call_mut_op(env: WriteEnv, n_env_ops: u64, i: u64, key: u32, conve
 }
 
 /// What each direct callee may change below its `mut` arguments, merged over every call to it: a
-/// call that does not know an argument's changes makes it whole (the empty path).
+/// call that does not know an argument's changes makes it whole (the empty path). What it keeps
+/// nothing of is what every call to it says so of.
 priv fn write_call_muts(env: WriteEnv, g: Cfg) -> Vec<compiler.BirCallMut> {
     let out: Vec<compiler.BirCallMut> = []
     let n_refs = env.call_refs.len()
