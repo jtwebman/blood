@@ -257,28 +257,25 @@ priv fn std.rt.win_overlapped_complete(
     aux_h: u64,
     ov_addr: u64,
     ok: i32,
-    dir: WinIoDir,
-) -> u64 fails { std.os.Errno } {
+) -> WinOverlappedOutcome {
     if std.os.target() is .Windows {
-        let outcome = if ok != 0 {
-            let sync_got: u32 = 0
-            let gor_ok = provide { std.rt.WinKernelSys } {
-                std.rt.WinKernelSys.get_overlapped_result(
-                    aux_h, std.rt.win_opt_ptr(ov_addr), mut sync_got, 0,
-                )
-            }
-            if gor_ok != 0 {
-                WinOverlappedOutcome.Done(sync_got)
-            } else {
-                let code = provide { std.rt.WinKernelSys } { std.rt.WinKernelSys.get_last_error() }
-                WinOverlappedOutcome.Failed { code, transferred: sync_got }
-            }
-        } else {
-            std.rt.win_overlapped_wait(aux_h, ov_addr)
+        if ok == 0 {
+            return std.rt.win_overlapped_wait(aux_h, ov_addr)
         }
-        std.rt.win_io_finish(dir, outcome)?
+        let sync_got: u32 = 0
+        let gor_ok = provide { std.rt.WinKernelSys } {
+            std.rt.WinKernelSys.get_overlapped_result(
+                aux_h, std.rt.win_opt_ptr(ov_addr), mut sync_got, 0,
+            )
+        }
+        if gor_ok != 0 {
+            .Done(sync_got)
+        } else {
+            let code = provide { std.rt.WinKernelSys } { std.rt.WinKernelSys.get_last_error() }
+            .Failed { code, transferred: sync_got }
+        }
     } else {
-        fail std.os.Errno { code: std.os.ENOSYS }
+        .Failed { code: WIN_ERR_CALL_NOT_IMPLEMENTED, transferred: 0 }
     }
 }
 
@@ -387,7 +384,7 @@ priv fn std.rt.win_overlapped_io(
     let ok = std.rt.win_file_io_raw(
         handle, dir, buf_addr, chunk, mut none_out, std.rt.win_opt_ptr(ov_addr),
     )
-    std.rt.win_overlapped_complete(handle, ov_addr, ok, dir)?
+    std.rt.win_io_finish(dir, std.rt.win_overlapped_complete(handle, ov_addr, ok))?
 }
 
 /// Runs an overlapped disk-file stdio cursor query, I/O, and advance under the pre-resolved
@@ -597,8 +594,8 @@ priv fn win_file_cursor_lock_addr(pin: WinFdPin) -> u64 {
 }
 
 /// Shared positional I/O fallback when `ReOpenFile` cannot provide an overlapped auxiliary handle
-/// (for example a POSIX-unlinked open file or an exclusive-share handle), or when `win_pread`
-/// cannot obtain an FLS event for the auxiliary handle.
+/// (for example a POSIX-unlinked open file or an exclusive-share handle), when `win_pread` cannot
+/// obtain an FLS event for the auxiliary handle, or when a byte-range lock refuses that handle.
 priv fn win_positional_io_fallback(
     pin: WinFdPin,
     dir: WinIoDir,
@@ -616,6 +613,27 @@ priv fn win_positional_io_fallback(
     }
     let lock_a = win_file_cursor_lock_addr(pin)
     std.rt.win_positional_io_locked(lock_a, pin.handle, mode, dir, buf_addr, chunk, offset)?
+}
+
+/// Finishes one positional transfer issued on the auxiliary handle `aux_h`. Windows enforces byte-range
+/// locks per file object, and `win_flock` takes them on `pin.handle`, so `aux_h` is refused
+/// (`ERROR_LOCK_VIOLATION`) inside a range this descriptor locked itself. Such a transfer moves no
+/// bytes and runs again on `pin.handle`, which still refuses a range that somebody else holds.
+priv fn win_aux_io_finish(
+    pin: WinFdPin,
+    aux_h: u64,
+    ov_addr: u64,
+    ok: i32,
+    dir: WinIoDir,
+    buf_addr: u64,
+    chunk: u32,
+    offset: u64,
+) -> u64 fails { std.os.Errno } {
+    let outcome = std.rt.win_overlapped_complete(aux_h, ov_addr, ok)
+    if outcome is .Failed { code, .. } && code == WIN_ERR_LOCK_VIOLATION {
+        return win_positional_io_fallback(pin, dir, buf_addr, chunk, offset)?
+    }
+    std.rt.win_io_finish(dir, outcome)?
 }
 
 /// Random-access `pread` on Windows (lock-free on the `ReOpenFile` fast path; the fallback
@@ -667,7 +685,7 @@ pub fn std.rt.win_pread(raw: i32, mut buf: [u8], offset: u64) -> u64 fails { std
                     std.rt.win_opt_ptr(ov_addr),
                 )
             }
-            return std.rt.win_overlapped_complete(aux_h, ov_addr, ok, .Read)?
+            return win_aux_io_finish(pin, aux_h, ov_addr, ok, .Read, win_fs_u8_ptr(buf), chunk, offset)?
         }
         win_positional_io_fallback(pin, .Read, win_fs_u8_ptr(buf), chunk, offset)?
     } else {
@@ -735,7 +753,7 @@ pub fn std.rt.win_pwrite(raw: i32, bytes: [u8], offset: u64) -> u64 fails { std.
                 std.rt.win_opt_ptr(ov_addr),
             )
         }
-        std.rt.win_overlapped_complete(aux_h, ov_addr, ok, .Write)?
+        win_aux_io_finish(pin, aux_h, ov_addr, ok, .Write, win_fs_u8_ptr(bytes), chunk, offset)?
     } else {
         fail std.os.Errno { code: std.os.ENOSYS }
     }
