@@ -13,6 +13,8 @@ priv fn wait_for_window(mut sh: ui.Window, wait_ms: u64) -> (u64, u64) needs { u
 
 priv fn test_window() -> ui.Window needs { ui.WindowHost } {
     let sh = ui.Window.open(64.0, 64.0, "waker", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+    // Without a window every wait ends at once, and these tests would prove nothing.
+    assert sh.is_open()
     // A posted event takes the headless shell off its script, so that its polls wait.
     let _ = sh.post_event(ui.engine.EV_KEY, 0u32, 13, 36)
     let _ = wait_for_window(mut sh, 0)
