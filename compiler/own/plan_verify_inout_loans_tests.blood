@@ -377,3 +377,86 @@ test "own plan inout: what a call passes on is what every call to its callee say
     let (got, _, _, _, _, _) = gate_whole_drop_probe(INOUT_EXTRA, bad, 2u32)?
     assert got != "ok"
 }
+
+priv const APART: str = """
+struct House { a: u64, name: str }
+struct Guest { house: view House, seen: u64, said: std.Vec<str> }
+fn mk() -> str { std.text.concat("ab", "cd") }
+fn close(move h: House) -> u64 { h.a + h.name.len }
+fn look(mut a: Guest, mut b: Guest) { a.seen = a.seen + 1; b.seen = b.seen + a.seen }
+fn asked(mut a: Guest, mut b: Guest) -> u64 { look(mut b, mut a); a.house.a + b.seen }
+fn tried(mut a: Guest, mut b: Guest) -> u64 fails { Bad } { if a.seen > 9 { fail Bad { c: 1 } }; b.seen = 2; 1 }
+fn give(mut a: Guest, mut b: Guest) { a.house = b.house }
+fn trade(mut a: Guest, mut b: Guest) { let h: view House = a.house; a.house = b.house; b.house = h }
+fn deep(mut a: Guest, mut b: Guest, k: bool) { if k { give(mut a, mut b) } }
+fn ran(mut a: Guest, mut b: Guest, f: |mut Guest, mut Guest| -> ()) { f(mut a, mut b) }
+fn keep(mut v: std.Vec<str>, s: str, g: str -> str) { std.Vec.push(mut v, g(s)) }
+fn last(mut v: std.Vec<str>) -> str { std.buf_pop<str>(mut v.items) }
+fn hand(mut a: std.Vec<str>, mut b: std.Vec<str>) { std.Vec.push(mut b, last(mut a)) }
+"""
+
+priv fn apart_run(body: str) -> Result<GateRun, str> fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported, blood.cfg.WriteGap, compiler.InvalidBir } {
+    try {
+        let probe = compile_probe_closed("${GATE_STD}${GATE_LINEAR}${GATE_S2_STD}${APART}${body}", ".probe")?
+        if probe.verdict == "accepted" { .Ok(gate_run_body(move probe)?) } else { .Err(probe.verdict.clone()) }
+    } catch {
+        blood.prove.OwnInvalid { rule, .. } => .Err(blood.Name.name(rule))
+        blood.Unsupported { feature, rule, .. } => .Err("unsupported ${blood.Name.name(feature)} ${std.text.show(rule)}")
+        _ => ?
+    }
+}
+
+priv const COPIED: str = "fn copied(mut a: Guest, mut b: Guest) { let s = a.house.name.clone(); std.Vec.push(mut b.said, s.clone()); std.Vec.push(mut a.said, s.clone()); if std.Vec.len(b.said) > 5 { std.Vec.push(mut a.said, last(mut b.said)) } } "
+priv const INSIDE: str = "fn inside(mut a: Guest, mut b: Guest) { ran(mut a, mut b, |mut x, mut y| { give(mut x, mut y) }) } "
+
+priv fn two_guests(call: str) -> str {
+    "fn probe(f: |mut Guest, mut Guest| -> ()) -> u64 fails { Bad } { let one = House { a: 1, name: mk() }; let x = Guest { house: one, seen: 0, said: std.Vec.new<str>() }; let two = House { a: 2, name: mk() }; let y = Guest { house: two, seen: 0, said: std.Vec.new<str>() }; $call; let n = close(move two); n + x.house.a }"
+}
+
+test "own plan inout: a mut param keeps its loans unless its callee hands them to another" {
+    let wrong: Vec<str> = []
+    for (more, call, want) in [
+        ("", "look(mut x, mut y)", ""),
+        ("", "look(mut y, mut x)", ""),
+        ("", "let _ = asked(mut x, mut y)", ""),
+        ("", "let _ = tried(mut x, mut y)?", ""),
+        ("", "give(mut y, mut x)", ""),
+        (COPIED, "copied(mut x, mut y)", ""),
+        (COPIED, "copied(mut y, mut x)", ""),
+        ("", "give(mut x, mut y)", "live_view"),
+        ("", "trade(mut x, mut y)", "live_view"),
+        ("", "deep(mut x, mut y, false)", "live_view"),
+        ("", "ran(mut x, mut y, f)", "live_view"),
+        (INSIDE, "inside(mut x, mut y)", "live_view"),
+        ("", "f(mut x, mut y)", "live_view"),
+    ] {
+        let got: str = match apart_run("$more${two_guests(call)}")? { .Ok(_) => "", .Err(why) => why.clone() }
+        if got != want { wrong.push("'$got' for $call") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}
+
+test "own verify: without the claim, one mut param's loans reach the others" {
+    let .Ok(run) = apart_run(two_guests("look(mut x, mut y)"))? else { fail std.Malformed { at: 0 } }
+    let silent = run.f.clone()
+    let said = 0u64
+    for i in 0..silent.call_muts.len() { said += silent.call_muts[i].apart.len(); silent.call_muts[i].apart = [] }
+    std.test.assert_eq("claims", said, 2u64)
+    let got: str = try { blood.prove.verify_bir_own(run.module, silent)?; "accepted" } catch { blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule) }
+    std.test.assert_eq_str("rule", got, "lender_killed")
+}
+
+/// `hand` moves on whatever text was stored in its first argument, so that one is only apart while
+/// nothing that's borrowed was.
+test "own plan inout: a mut param that holds stored text isn't apart from where it may go" {
+    let wrong: Vec<str> = []
+    for (fill, want) in [("", "[] [] [] [0, 1] [0]"), ("keep(mut v, t, g); ", "[] [] [] [] [] []")] {
+        let body = "fn probe(t: str, g: str -> str) -> u64 { let v = std.Vec.new<str>(); let w = std.Vec.new<str>(); std.Vec.push(mut v, mk()); ${fill}hand(mut v, mut w); last(mut w).len }"
+        let got: str = match apart_run(body)? {
+            .Ok(run) => std.text.join([std.text.show(m.apart) for m in run.f.call_muts], " ")
+            .Err(why) => why.clone()
+        }
+        if got != want { wrong.push("$got after $fill") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}

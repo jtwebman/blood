@@ -2849,19 +2849,19 @@ priv fn gate_fallible_probe_status(src: str, want: str) -> (str, u64, u64, u64, 
 test "own plan gate: fallible BlockEntry drops run after lower_payload unwrap on unsplit scratch structs" {
     let pre = "namespace p;\nstruct Err { c: u64 }\nstruct Bytes { data: buf<u8>, len: u64 }\nfn mk_bytes() -> Bytes { Bytes { data: std.Vec.new<u8>().items, len: 0u64 } }\nfn view_bytes(b: Bytes) -> [u8] from { b } { std.buf_slice<u8>(b.data, 0u64, b.len) }\nstruct Decode { a: std.Vec<u64>, b: Bytes }\nstruct Scratch { vals: std.Vec<u64>, decode: Decode, row: Bytes, res: Bytes }\nstruct Spec { kind: u64, order: std.Vec<u64> }\nenum Key { Rowid(i64), Record([u8], u64) }\nfn mk_scratch() -> Scratch { Scratch { vals: std.Vec.new<u64>(), decode: Decode { a: std.Vec.new<u64>(), b: mk_bytes() }, row: mk_bytes(), res: mk_bytes() } }\nfn prime(mut e: Scratch) fails { Err } { std.Vec.push<u64>(mut e.vals, 1u64) }\nfn next_row(mut row: Bytes) -> bool fails { Err } { row.len = 0u64; true }\nfn make_key(spec: Spec, bytes: [u8]) -> Key from { bytes } fails { Err } { if bytes.len == 0 { fail Err { c: 1 } }; Key.Record(bytes, spec.kind) }\nfn find_it(key: Key, mut d: Decode) -> bool fails { Err } { let n: u64 = match key { Key.Rowid(x) => if x < 0 { 0u64 } else { 1u64 }, Key.Record(_, _) => 2u64 }; std.Vec.push<u64>(mut d.a, n); true }\nfn decode_it(id: i64, mut d: Decode) -> u64 fails { Err } { std.Vec.len<u64>(d.a) + if id < 0 { 0u64 } else { 1u64 } }\nfn put_res(mut res: Bytes) fails { Err } { res.len = 1u64 }\nfn use_two(key: Key, out: [u8]) fails { Err } { if out.len == 99 && (key is Key.Rowid) { fail Err { c: 2 } } }\n"
     let pre_copy = "namespace p;\n@derive(Copy) struct Err { c: u64 }\nstruct Bytes { data: buf<u8>, len: u64 }\nfn mk_bytes() -> Bytes { Bytes { data: std.Vec.new<u8>().items, len: 0u64 } }\nfn view_bytes(b: Bytes) -> [u8] from { b } { std.buf_slice<u8>(b.data, 0u64, b.len) }\nstruct Decode { a: std.Vec<u64>, b: Bytes }\nstruct Scratch { vals: std.Vec<u64>, decode: Decode, row: Bytes, res: Bytes }\nstruct Spec { kind: u64, order: std.Vec<u64> }\nenum Key { Rowid(i64), Record([u8], u64) }\nfn mk_scratch() -> Scratch { Scratch { vals: std.Vec.new<u64>(), decode: Decode { a: std.Vec.new<u64>(), b: mk_bytes() }, row: mk_bytes(), res: mk_bytes() } }\nfn prime(mut e: Scratch) fails { Err } { std.Vec.push<u64>(mut e.vals, 1u64) }\nfn next_row(mut row: Bytes) -> bool fails { Err } { row.len = 0u64; true }\nfn make_key(spec: Spec, bytes: [u8]) -> Key from { bytes } fails { Err } { if bytes.len == 0 { fail Err { c: 1 } }; Key.Record(bytes, spec.kind) }\nfn find_it(key: Key, mut d: Decode) -> bool fails { Err } { let n: u64 = match key { Key.Rowid(x) => if x < 0 { 0u64 } else { 1u64 }, Key.Record(_, _) => 2u64 }; std.Vec.push<u64>(mut d.a, n); true }\nfn decode_it(id: i64, mut d: Decode) -> u64 fails { Err } { std.Vec.len<u64>(d.a) + if id < 0 { 0u64 } else { 1u64 } }\nfn put_res(mut res: Bytes) fails { Err } { res.len = 1u64 }\nfn use_two(key: Key, out: [u8]) fails { Err } { if out.len == 99 && (key is Key.Rowid) { fail Err { c: 2 } } }\n"
+    let pre_text = "namespace p;\nstruct Err { c: u64, s: str }\nstruct Bytes { data: buf<u8>, len: u64 }\nfn mk_bytes() -> Bytes { Bytes { data: std.Vec.new<u8>().items, len: 0u64 } }\nfn view_bytes(b: Bytes) -> [u8] from { b } { std.buf_slice<u8>(b.data, 0u64, b.len) }\nstruct Decode { a: std.Vec<u64>, b: Bytes }\nstruct Scratch { vals: std.Vec<u64>, decode: Decode, row: Bytes, res: Bytes }\nstruct Spec { kind: u64, order: std.Vec<u64> }\nenum Key { Rowid(i64), Record([u8], u64) }\nfn mk_scratch() -> Scratch { Scratch { vals: std.Vec.new<u64>(), decode: Decode { a: std.Vec.new<u64>(), b: mk_bytes() }, row: mk_bytes(), res: mk_bytes() } }\nfn prime(mut e: Scratch) fails { Err } { std.Vec.push<u64>(mut e.vals, 1u64) }\nfn next_row(mut row: Bytes) -> bool fails { Err } { row.len = 0u64; true }\nfn make_key(spec: Spec, bytes: [u8]) -> Key from { bytes } fails { Err } { if bytes.len == 0 { fail Err { c: 1, s: std.text.concat(\"a\", \"b\") } }; Key.Record(bytes, spec.kind) }\nfn find_it(key: Key, mut d: Decode) -> bool fails { Err } { let n: u64 = match key { Key.Rowid(x) => if x < 0 { 0u64 } else { 1u64 }, Key.Record(_, _) => 2u64 }; std.Vec.push<u64>(mut d.a, n); true }\nfn decode_it(id: i64, mut d: Decode) -> u64 fails { Err } { std.Vec.len<u64>(d.a) + if id < 0 { 0u64 } else { 1u64 } }\nfn put_res(mut res: Bytes) fails { Err } { res.len = 1u64 }\nfn use_two(key: Key, out: [u8]) fails { Err } { if out.len == 99 && (key is Key.Rowid) { fail Err { c: 2, s: std.text.concat(\"a\", \"b\") } } }\n"
     let drop_body = "fn f() fails { Err } { let e = mk_scratch(); prime(mut e)?; let spec = Spec { kind: 0, order: std.Vec.new<u64>() }; while next_row(mut e.row)? { let key = make_key(spec, view_bytes(e.row))?; if !find_it(key, mut e.decode)? { continue }; let id = match key { Key.Rowid(n) => n, Key.Record(_, _) => 0i64 }; let _ = decode_it(id, mut e.decode)? } }\n"
     let alter_body = "fn f() fails { Err } { let e = mk_scratch(); prime(mut e)?; let spec = Spec { kind: 0, order: std.Vec.new<u64>() }; while next_row(mut e.row)? { let key = make_key(spec, view_bytes(e.row))?; let _ = find_it(key, mut e.decode)?; put_res(mut e.res)?; use_two(key, view_bytes(e.res))? } }\n"
     let unused_body = "fn f() fails { Err } { let e = mk_scratch(); let spec = Spec { kind: 0, order: std.Vec.new<u64>() }; let _ = make_key(spec, view_bytes(e.row))? }\n"
     let bare_body = "fn f() fails { Err } { let row = mk_bytes(); let spec = Spec { kind: 0, order: std.Vec.new<u64>() }; let key = make_key(spec, view_bytes(row))?; if key is Key.Rowid { let _ = row.len } }\n"
     // 1. drop_effects shape: unsplit `e` (local 0) stays 1 leaf, loops with `mut e.row`, borrows
     //    `e.row` into fallible `make_key(...)`, and passes `key` alongside `mut e.decode`.
-    //    With non-Copy `Err`, `make_key`'s fail edge defers `DropSlot(0)` to return cleanup because
-    //    `s2_temp_carries` treats non-`Copy` nominal error payloads as carrying the lowered
-    //    `Result`'s loan; the other 4 fail edges emit `DropSlot(0)` strictly after
-    //    `ExtractEnumField`. With `@derive(Copy) struct Err`, all 5 fail edges emit `DropSlot(0)`
-    //    strictly after `ExtractEnumField` (proving `plan_entry_after_unwrap` reorders rather than omits).
+    //    All 5 fail edges emit `DropSlot(0)` strictly after `ExtractEnumField`, whatever the error is
+    //    made of (proving `plan_entry_after_unwrap` reorders rather than omits).
     let (st_drop, lf_drop, _, fa_drop, be_drop) = gate_fallible_probe_status("${pre}${drop_body}", ".f")?
-    assert st_drop == "ok" && lf_drop == 1 && !be_drop && fa_drop == 4
+    assert st_drop == "ok" && lf_drop == 1 && !be_drop && fa_drop == 5
+    let (st_drop_t, lf_drop_t, _, fa_drop_t, be_drop_t) = gate_fallible_probe_status("${pre_text}${drop_body}", ".f")?
+    std.test.assert_eq("an error that holds text", "$st_drop_t $lf_drop_t $fa_drop_t $be_drop_t", "ok 1 5 false")
     let (st_drop_c, lf_drop_c, _, fa_drop_c, be_drop_c) = gate_fallible_probe_status("${pre_copy}${drop_body}", ".f")?
     assert st_drop_c == "ok" && lf_drop_c == 1 && !be_drop_c && fa_drop_c == 5
     // 2. alter_rows shape: also mutates `mut e.res` while `key` (borrowing `e.row`) stays live.
@@ -2988,7 +2988,8 @@ test "own plan gate: OwnedTag + call_dead_view defers conflicting whole drops to
     let (n3, _, _, _, _, _) = gate_whole_drop_probe(extra, "fn t(outer: view u64) -> u64 { let h: view u64 = { let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; pick_outer_both(outer, vn) }; h.to_owned() }", 1u32)?
     assert n3 == "probe:view_escapes"
     let (n4, _, _, _, _, _) = gate_whole_drop_probe(extra, "fn t(outer: view u64) -> u64 { let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; let h = pick_outer_view(outer, vn); bump_mut(mut o.n); h.to_owned() }", 1u32)?
-    assert n4 == "verify:lender_killed"
+    // The callee only gives back `outer`, so `o.n` isn't lent any more.
+    assert n4 == "ok"
     // 7. 3-level disjoint partial move passes; same-parent `Mut`/`View`/`Copy` borrows and scalar
     //    writes inside a moved subtree (including 3-level and affine `MoveBits`) keep
     //    `probe:use_after_move` because `collect_split_demanded` does not split through moved paths.
@@ -4756,5 +4757,53 @@ test "own verify: a slice copied out through a view still keeps what it points i
     }
     std.test.assert_eq("slices made", found, 1u64)
     let said: str = try { blood.prove.verify_bir_own(run.module, crossed)?; "accepted" } catch { blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule) }
+    std.test.assert_eq_str("rule", said, "lender_killed")
+}
+
+priv const GATE_FLOW: str = """
+namespace p;
+struct Flow { phase: u8, left: u64 }
+struct Bad { m: str }
+struct Step { data: [u8] }
+enum Got { Fine([u8]), Bad(u64) }
+trait Source { fn take(mut f: Self, input: [u8]) -> [u8] }
+fn read(mut f: Flow, input: [u8]) -> Step from { input } fails { Bad } { f.left += 1u64; if input.len < 2u64 { fail Bad { m: "a" } }; Step { data: input[1u64..] } }
+fn attempt(mut f: Flow, input: [u8]) -> Got from { input } { f.left += 1u64; if input.len < 2u64 { Got.Bad(3u64) } else { Got.Fine(input[1u64..]) } }
+fn seen(f: Flow, input: [u8]) -> Step from { input } { Step { data: input[f.left..] } }
+fn own(f: Flow, input: [u8], bytes: [u8; 4]) -> [u8] from { input, bytes } { if f.left == 0u64 { input } else { bytes[0u64..4u64] } }
+fn constant(f: Flow) -> view str from {} { if f.left == 0u64 { "none" } else { "some" } }
+fn wrote(mut f: Flow) -> u64 { f.left = 1u64; f.left }
+"""
+
+/// The type alone says that a `[u8]` may point into a `Flow`, which has a `u8`. Its callee says it doesn't.
+test "own plan gate: a call's result borrows only from what its callee says" {
+    let wrong: Vec<str> = []
+    for (body, want) in [
+        ("fn probe(input: [u8]) -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let step = seen(flow, input); let n = wrote(mut flow); n + step.data.len }", ""),
+        ("fn probe(input: [u8]) -> u64 fails { Bad } { let flow = Flow { phase: 1, left: 0u64 }; let step = read(mut flow, input)?; let n = wrote(mut flow); n + step.data.len }", ""),
+        ("fn probe(input: [u8]) -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let got = attempt(mut flow, input); match got { Got.Fine(x) => wrote(mut flow) + x.len, Got.Bad(x) => wrote(mut flow) + x } }", ""),
+        ("fn probe(input: [u8]) -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let bytes: [u8; 4] = [1, 2, 3, 4]; let got = own(flow, input, bytes); let n = wrote(mut flow); n + got.len }", ""),
+        ("fn probe(input: [u8]) -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let bytes: [u8; 4] = [1, 2, 3, 4]; let got = own(flow, input, bytes); bytes = [5, 6, 7, 8]; got.len }", "live_view"),
+        ("fn probe() -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let got = constant(flow); let n = wrote(mut flow); n + got.len }", ""),
+        ("fn probe<S: Source>(mut s: S, input: [u8]) -> u64 { let got = Source.take(mut s, input); let next = Source.take(mut s, input); got.len + next.len }", "live_view"),
+    ] {
+        let probe = compile_probe("${GATE_STD}${GATE_FLOW}${body}", ".probe")?
+        let said: str = if probe.verdict != "accepted" { probe.verdict.clone() } else {
+            try { let _ = gate_run_body(move probe)?; "" } catch {
+                blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+                _ => ?
+            }
+        }
+        if said != want { wrong.push("$said: $body") }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}
+
+test "own verify: without what a callee says of its result, its type decides" {
+    let run = gate_run("${GATE_FLOW}fn probe(input: [u8]) -> u64 { let flow = Flow { phase: 1, left: 0u64 }; let step = seen(flow, input); let n = wrote(mut flow); n + step.data.len }", ".probe")?
+    blood.prove.verify_bir_own(run.module, run.f)?
+    let silent = run.f.clone()
+    for i in 0..silent.call_muts.len() { silent.call_muts[i].unlent = []; silent.call_muts[i].transient = [] }
+    let said = try { blood.prove.verify_bir_own(run.module, silent)?; "accepted" } catch { blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule) }
     std.test.assert_eq_str("rule", said, "lender_killed")
 }

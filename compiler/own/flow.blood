@@ -340,6 +340,9 @@ pub struct FlowResult {
     param_changes: Vec<Vec<blood.ParamPath>>
     /// Each parameter whose `CopiedStrParam` taint was stored where no slot tracks it: kept.
     copy_lost: Vec<bool> = []
+    /// `mut` arguments of calls that may put text elsewhere which was only lent to this body and is in
+    /// them, or that run a callable, which may.
+    handed_text: Vec<blood.cfg.ArgAt> = []
     /// Whether handle copies can share an allocation id (`flow_opaque_loan`).
     has_opaque: bool = false
     /// Whether any loan in this body was minted by `slice_split_at_mut` (`LoanSource.SplitHalf`).
@@ -359,6 +362,8 @@ priv struct StateCursor {
     priv parent_edge_words: Vec<u64> = []
     priv parent_reads: Vec<blood.cfg.LoanId> = []
     priv collect_behind: bool = false
+    /// See `FlowResult.handed_text`.
+    priv handed_text: Vec<blood.cfg.ArgAt> = []
 }
 @derive(Copy)
 priv enum ParentEdge {
@@ -676,7 +681,7 @@ priv fn solve_flow_spliced(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomai
         }
     }
     let rec = flow_collect_effects(ctx, loans, slabs, w, spliced_caps, move cur)?
-    let FlowCollected { store_actions, maybe_stores, refill_ops, take_elem_ops, param_reads, param_changes, lost, behind_slots } = move rec
+    let FlowCollected { store_actions, maybe_stores, refill_ops, take_elem_ops, param_reads, param_changes, lost, behind_slots, handed_text } = move rec
     let param_ref_written = Vec.filled(g.header.param_count.to_u64(), false)
     let copy_lost = Vec.filled(g.header.param_count.to_u64(), false)
     for li in 0..loans.metas.len() {
@@ -698,7 +703,7 @@ priv fn solve_flow_spliced(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomai
     }
     let has_opaque = for li in 0..loans.metas.len() { if flow_opaque_loan(domains, loans, li) { break true } } else { false }
     let has_split_half = for li in 0..loans.metas.len() { if loans.metas[li].source is LoanSource.SplitHalf { break true } } else { false }
-    FlowResult { loans, slabs, store_actions, maybe_stores, refill_ops, take_elem_ops, param_ref_written, param_reads, param_changes, copy_lost, has_opaque, has_split_half, behind_slots }
+    FlowResult { loans, slabs, store_actions, maybe_stores, refill_ops, take_elem_ops, param_ref_written, param_reads, param_changes, copy_lost, handed_text, has_opaque, has_split_half, behind_slots }
 }
 
 /// Read-only inputs shared across `solve_flow` phase helpers.
@@ -721,6 +726,7 @@ priv struct FlowCollected {
     priv param_changes: Vec<Vec<blood.ParamPath>>
     priv lost: Vec<u64>
     priv behind_slots: Vec<bool>
+    priv handed_text: Vec<blood.cfg.ArgAt>
 }
 
 /// Sweep-local deduplication key for repeated exact, non-moving, direct-parameter call writes.
@@ -874,7 +880,7 @@ priv fn flow_collect_effects(ctx: FlowSolveCtx, loans: LoanTable, slabs: FlowSla
         }
         for k in 0..cur.origins.lost.len() { if k < w { lost[k] = lost[k] | cur.origins.lost[k] } }
     }
-    FlowCollected { store_actions, maybe_stores, refill_ops, take_elem_ops, param_reads: move param_reads.rows, param_changes: move param_changes.rows, lost, behind_slots: move cur.origins.behind_slots }
+    FlowCollected { store_actions, maybe_stores, refill_ops, take_elem_ops, param_reads: move param_reads.rows, param_changes: move param_changes.rows, lost, behind_slots: move cur.origins.behind_slots, handed_text: move cur.handed_text }
 }
 
 /// Whether `path`'s live origins (walking `parents` and parentless non-entry lenders) can reach a

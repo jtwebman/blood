@@ -435,9 +435,13 @@ priv fn flow_call(g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult, loans: Loa
         let opaque = flow_call_reaches_callable(g, id, args)
         for ai in 0..args.len() {
             if sig.transient.contains(ai.to_u32()) || loans.quiet_args.contains((oi.to_u32(), ai.to_u32())) { continue }
-            let Option.Some(path) = flow_arg_path(g, d, args[ai]) else { continue }
             // Of a `mut` argument it copies nothing, only what's stored in it may leave.
-            let movable_only = sig.lent_only.contains(ai.to_u32()) && check_arg_binder(g, oracle, id, ai, args.len()) == blood.Binder.Mut
+            let is_mut = check_arg_binder(g, oracle, id, ai, args.len()) == blood.Binder.Mut
+            let movable_only = is_mut && sig.lent_only.contains(ai.to_u32())
+            let Option.Some(path) = flow_arg_path(g, d, args[ai]) else {
+                if is_mut && cur.collect_behind { cur.handed_text.push(blood.cfg.ArgAt { op: id, arg: ai.to_u32() }) }
+                continue
+            }
             let landings: Vec<OwnPathId> = []
             if result is Option.Some(root) && flow_holds_text(g, d, root) { landings.push(root) }
             for eroot in errors { if flow_holds_text(g, d, eroot) { landings.push(eroot) } }
@@ -450,6 +454,7 @@ priv fn flow_call(g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult, loans: Loa
             let is_lost = landings.is_empty() && (!sig.deterministic || opaque)
             if landings.is_empty() && !is_lost { continue }
             let bits = flow_copy_taint_bits(g, d, loans, mut cur, path, if movable_only { .StoredHere } else { .All })
+            if is_mut && cur.collect_behind && (opaque || bits.any(|x| x != 0)) { cur.handed_text.push(blood.cfg.ArgAt { op: id, arg: ai.to_u32() }) }
             for into in landings { flow_path_add_tree(d, mut cur.origins, into, bits) }
             if is_lost { flow_lose(mut cur.origins, bits) }
         }

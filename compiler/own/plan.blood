@@ -18,6 +18,18 @@ priv fn plan_call_changes(g: blood.cfg.Cfg, facts: blood.Facts, mut env: blood.c
         oe.transient.push(row.arg)
         env.set_op(row.op, oe)
     }
+    for row in facts.unlent_args {
+        if blood.Ordinal.index(row.op) >= g.ops.rows.len() || !(g.op_view(row.op) is blood.cfg.Op.Call) { continue }
+        let oe = env.op_at(row.op)
+        oe.unlent.push(row.arg)
+        env.set_op(row.op, oe)
+    }
+    for row in facts.apart_args {
+        if blood.Ordinal.index(row.op) >= g.ops.rows.len() || !(g.op_view(row.op) is blood.cfg.Op.Call) { continue }
+        let oe = env.op_at(row.op)
+        oe.apart.push(row.arg)
+        env.set_op(row.op, oe)
+    }
 }
 
 /// A demanded sibling need not have a syntactic place. Allocate deterministic trailing
@@ -446,14 +458,37 @@ priv fn plan_facts_owned(g: blood.cfg.Cfg, domains: BodyDomains, mode: ModeResul
             }
             for ai in callee.transient { if ai >= cap_n { facts.transient_args.push(blood.cfg.ArgAt { op: blood.Ordinal.of(oi), arg: ai - cap_n }) } }
             for ai in callee.lent_only {
-                if ai < cap_n || callee.transient.contains(ai) { continue }
-                let escapes = for r in callee.escapes { if r.sources.any(|s| s.input() is .Some(input) && input == ai) { break true } } else { false }
-                if escapes { continue }
+                if ai < cap_n { continue }
+                if !plan_result_borrows(callee, ai) { facts.unlent_args.push(blood.cfg.ArgAt { op: blood.Ordinal.of(oi), arg: ai - cap_n }) }
+                if callee.transient.contains(ai) { continue }
+                if plan_escapes(callee, ai) { continue }
                 facts.lent_args.push(blood.cfg.ArgAt { op: blood.Ordinal.of(oi), arg: ai - cap_n })
+            }
+            // What a local closure caught may be changed too, and it's no argument that the call names.
+            if cap_n > 0 { continue }
+            for ai in 0..callee.reads.len() {
+                let at = blood.cfg.ArgAt { op: blood.Ordinal.of(oi), arg: ai.to_u32() }
+                if callee.transient.contains(at.arg) || check_arg_binder(g, oracle, at.op, ai, callee.reads.len()) != blood.Binder.Mut { continue }
+                if !plan_escapes(callee, at.arg) && !flow.handed_text.contains(at) { facts.apart_args.push(at) }
             }
         }
     }
     facts
+}
+
+/// Whether another formal may borrow from formal `ai` afterwards.
+priv fn plan_escapes(callee: blood.FactsSig, ai: u32) -> bool {
+    callee.escapes.any(|r| r.sources.any(|s| s.input() is .Some(input) && input == ai))
+}
+
+/// Whether the result or a failure may borrow from formal `ai`: its own place or what it holds.
+priv fn plan_result_borrows(callee: blood.FactsSig, ai: u32) -> bool {
+    for rows in callee.result_origins {
+        for row in rows {
+            if row.sources.any(|s| s is blood.OriginSource.Storage { input, .. } | blood.OriginSource.Held { input, .. } | blood.OriginSource.CallableEnv { input, .. } && input == ai) { return true }
+        }
+    }
+    false
 }
 
 /// Each op's block and position, for scans that stay inside one block.
