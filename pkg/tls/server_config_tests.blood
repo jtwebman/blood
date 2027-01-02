@@ -118,7 +118,7 @@ test "chain validation caps encoded size and checks issuer links" {
     } catch {
         err => Result.Err(err)
     }
-    assert linked == Result.Err(ServerConfigError.BadChain { fault: CertError.CaAsLeaf, depth: 0 })
+    assert linked == Result.Err(ServerConfigError.BadChain { fault: CertError.KeyUsage, depth: 0 })
 }
 
 priv fn sct_config() -> ServerConfig {
@@ -799,4 +799,200 @@ test "srv_read_server_name validates SNI in place and ServerSchemes preserves fi
     srv_record_scheme(mut sc, SigScheme.RsaPssRsaeSha384)
     srv_record_scheme(mut sc, SigScheme.RsaPssRsaeSha256)
     assert srv_pick_scheme(ServerKeyKind.Rsa, sc) == .Some(SigScheme.RsaPssRsaeSha384)
+}
+
+/// OpenSSL's own files: `openssl ecparam -name .. -genkey`, `openssl req -new -x509 -text` (which
+/// marks the certificate as a CA), the same allowed only to sign certificates, and the key as
+/// `openssl pkcs12 -nodes` prints it.
+priv const SCT_ECPARAM_KEY: str = "-----BEGIN EC PARAMETERS-----
+BggqhkjOPQMBBw==
+-----END EC PARAMETERS-----
+-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIOKbXYyk0jwFwdHpcGPtfF+0U0dX1cPM6P72GnAV1KmqoAoGCCqGSM49
+AwEHoUQDQgAErU3KuqrVD5IRyNAnTTUY4ZC1+WVz/qWW5JR55pJGxEMao/7ifoLa
+G/7HGF1Mm2g9Geyqfjwzb29vqT2fYLgjLg==
+-----END EC PRIVATE KEY-----
+"
+priv const SCT_ECPARAM_P384: str = "-----BEGIN EC PARAMETERS-----
+BgUrgQQAIg==
+-----END EC PARAMETERS-----
+-----BEGIN EC PRIVATE KEY-----
+MIGkAgEBBDANBY9dWFg3+HTNrrfHHwPfV/bpV1bTcqQZio2XnTMSLIxLTioesOem
+LoTIJSzhoKOgBwYFK4EEACKhZANiAATqKKMPCChJQGk8r9cR0Q7YCQJTDPc28V89
+9D7zWK0Uw1tVVzKKQHUNSBn0bn5XMEHhURj1WRA7gs5l+AVAUexwR/BMRKIP34oD
++j0/NeI0BhfH78gI6PLW+KVkAE5+Ej4=
+-----END EC PRIVATE KEY-----
+"
+priv const SCT_ECPARAM_EXPLICIT: str = "-----BEGIN EC PARAMETERS-----
+MIH3AgEBMCwGByqGSM49AQECIQD/////AAAAAQAAAAAAAAAAAAAAAP//////////
+/////zBbBCD/////AAAAAQAAAAAAAAAAAAAAAP///////////////AQgWsY12Ko6
+k+ez671VdpiGvGUdBrDMU7D2O848PifSYEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+
+kARBBGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tK
+fA+eFivOM1drMV7Oy7ZAaDe/UfUCIQD/////AAAAAP//////////vOb6racXnoTz
+ucrC/GMlUQIBAQ==
+-----END EC PARAMETERS-----
+-----BEGIN EC PRIVATE KEY-----
+MIIBaAIBAQQg+pMNO9UYJsSc/Dxw+tSvY0ZiNLgR8D4s/M6+OZKV1MaggfowgfcC
+AQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////////////////
+MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBaxjXYqjqT57Pr
+vVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSdNgiG5wSTamZ44ROdJreBn36QBEEE
+axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54W
+K84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqtpxeehPO5ysL8
+YyVRAgEBoUQDQgAEI9QFFs01ZmBBv9rN3qDL9HnENdsoL3LBeZL56E2SXdyk61hC
+VxU5FCIZ3v5wtFadx+H2T20EFl6Skn10njtgDA==
+-----END EC PRIVATE KEY-----
+"
+priv const SCT_SELF_SIGNED: str = "Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number:
+            6a:98:f9:21:96:b3:8e:28:09:30:12:e8:2e:3b:d0:e6:eb:f4:55:56
+        Signature Algorithm: ecdsa-with-SHA256
+        Issuer: CN=example.test
+        Validity
+            Not Before: Dec 30 19:25:59 2026 GMT
+            Not After : Dec 27 19:25:59 2036 GMT
+        Subject: CN=example.test
+        Subject Public Key Info:
+            Public Key Algorithm: id-ecPublicKey
+                Public-Key: (256 bit)
+                pub:
+                    04:ad:4d:ca:ba:aa:d5:0f:92:11:c8:d0:27:4d:35:
+                    18:e1:90:b5:f9:65:73:fe:a5:96:e4:94:79:e6:92:
+                    46:c4:43:1a:a3:fe:e2:7e:82:da:1b:fe:c7:18:5d:
+                    4c:9b:68:3d:19:ec:aa:7e:3c:33:6f:6f:6f:a9:3d:
+                    9f:60:b8:23:2e
+                ASN1 OID: prime256v1
+                NIST CURVE: P-256
+        X509v3 extensions:
+            X509v3 Subject Key Identifier:
+                7B:03:CC:44:32:BD:72:8F:3C:FA:75:6E:74:EC:C5:6C:CE:22:AC:AC
+            X509v3 Authority Key Identifier:
+                7B:03:CC:44:32:BD:72:8F:3C:FA:75:6E:74:EC:C5:6C:CE:22:AC:AC
+            X509v3 Basic Constraints: critical
+                CA:TRUE
+            X509v3 Subject Alternative Name:
+                DNS:example.test
+    Signature Algorithm: ecdsa-with-SHA256
+    Signature Value:
+        30:45:02:21:00:d5:68:d9:1e:32:f7:4e:0d:18:9e:86:00:51:
+        98:a7:aa:6f:cd:8d:d5:c0:17:cd:19:97:31:2f:4a:a3:ab:ec:
+        0f:02:20:6f:5b:ce:24:1f:f3:7f:47:1b:b5:7f:64:0a:27:b8:
+        de:dd:36:7a:cb:3a:ba:a4:75:be:fa:56:e4:c5:d3:26:51
+-----BEGIN CERTIFICATE-----
+MIIBnDCCAUKgAwIBAgIUapj5IZazjigJMBLoLjvQ5uv0VVYwCgYIKoZIzj0EAwIw
+FzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MB4XDTI2MTIzMDE5MjU1OVoXDTM2MTIy
+NzE5MjU1OVowFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MFkwEwYHKoZIzj0CAQYI
+KoZIzj0DAQcDQgAErU3KuqrVD5IRyNAnTTUY4ZC1+WVz/qWW5JR55pJGxEMao/7i
+foLaG/7HGF1Mm2g9Geyqfjwzb29vqT2fYLgjLqNsMGowHQYDVR0OBBYEFHsDzEQy
+vXKPPPp1bnTsxWzOIqysMB8GA1UdIwQYMBaAFHsDzEQyvXKPPPp1bnTsxWzOIqys
+MA8GA1UdEwEB/wQFMAMBAf8wFwYDVR0RBBAwDoIMZXhhbXBsZS50ZXN0MAoGCCqG
+SM49BAMCA0gAMEUCIQDVaNkeMvdODRiehgBRmKeqb82N1cAXzRmXMS9Ko6vsDwIg
+b1vOJB/zf0cbtX9kCie43t02ess6uqR1vvpW5MXTJlE=
+-----END CERTIFICATE-----
+"
+priv const SCT_SIGN_ONLY: str = "-----BEGIN CERTIFICATE-----
+MIIBkzCCATmgAwIBAgIUDSzjQlHTMEKcJAGoo9icXGxH0SQwCgYIKoZIzj0EAwIw
+FzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MB4XDTI2MTIzMDE5MjU1OVoXDTM2MTIy
+NzE5MjU1OVowFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MFkwEwYHKoZIzj0CAQYI
+KoZIzj0DAQcDQgAErU3KuqrVD5IRyNAnTTUY4ZC1+WVz/qWW5JR55pJGxEMao/7i
+foLaG/7HGF1Mm2g9Geyqfjwzb29vqT2fYLgjLqNjMGEwHQYDVR0OBBYEFHsDzEQy
+vXKPPPp1bnTsxWzOIqysMB8GA1UdIwQYMBaAFHsDzEQyvXKPPPp1bnTsxWzOIqys
+MA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMAoGCCqGSM49BAMCA0gA
+MEUCIBLN8vjs2/wHEFaAMBWA0ayKp6tnKIDE7vc8BHK2uvVTAiEA5wUSWYLhvi3+
+AQ3sj5DVEhrYfnVqMByZFpa+Dhr+uSk=
+-----END CERTIFICATE-----
+"
+priv const SCT_PKCS12_KEY: str = "Bag Attributes
+    friendlyName: db server
+    localKeyID: BF 1E 24 9D EF 25 3A 93 1C 8F FE D5 AC 6B 8F 29 7D 83 8B AD
+Key Attributes: <No Attributes>
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg4ptdjKTSPAXB0elw
+Y+18X7RTR1fVw8zo/vYacBXUqaqhRANCAAStTcq6qtUPkhHI0CdNNRjhkLX5ZXP+
+pZbklHnmkkbEQxqj/uJ+gtob/scYXUybaD0Z7Kp+PDNvb2+pPZ9guCMu
+-----END PRIVATE KEY-----
+"
+
+test "OpenSSL's self-signed certificate and key files load as they are" {
+    let identity: ServerIdentity = ServerIdentity.from_pem(SCT_SELF_SIGNED, SCT_ECPARAM_KEY, ["example.test"])?
+    assert identity.chain.len() == 1
+    let scheme = identity.key.scheme()
+    identity.wipe()
+    assert scheme == SigScheme.EcdsaP256Sha256
+    let bag: ServerIdentity = ServerIdentity.from_pem(SCT_SELF_SIGNED, SCT_PKCS12_KEY, ["example.test"])?
+    bag.wipe()
+    let p384: ServerKey = ServerKey.from_pem(SCT_ECPARAM_P384)?
+    let scheme = p384.scheme()
+    p384.wipe()
+    assert scheme == SigScheme.EcdsaP384Sha384
+}
+
+test "an EC PARAMETERS block neither stands in for a key nor hides a second one" {
+    let at: u64 = std.text.find(SCT_ECPARAM_KEY, "-----BEGIN EC PRIVATE KEY-----") ?? 0
+    assert at > 0
+    let params: str = SCT_ECPARAM_KEY[0..at].clone()
+    assert sct_check_key(sct_key_result(params), ServerConfigError.BadPem)
+    let two: str = SCT_ECPARAM_KEY.clone()
+    two.push(SCT_ECPARAM_KEY)
+    assert sct_check_key(sct_key_result(two), ServerConfigError.BadPem)
+    let open: str = std.text.replace(SCT_ECPARAM_KEY, "-----END EC PARAMETERS-----\n", "")
+    assert sct_check_key(sct_key_result(open), ServerConfigError.BadPem)
+    assert sct_check_key(sct_key_result(SCT_ECPARAM_EXPLICIT), ServerConfigError.BadPem)
+}
+
+test "a server's own CA certificate must still be allowed to sign handshakes" {
+    assert sct_check_identity(sct_identity_result(SCT_SIGN_ONLY, SCT_ECPARAM_KEY), ServerConfigError.BadChain { fault: CertError.KeyUsage, depth: 0 })
+    assert sct_check_identity(sct_identity_result(SCT_SELF_SIGNED, SCT_KEY), ServerConfigError.KeyMismatch)
+    let sent: Cert = Cert.parse(cfg_chain_pem(SCT_SELF_SIGNED)?[0].view_of())?
+    assert x509_leaf_policy(sent) is .Some(CertError.CaAsLeaf)
+}
+
+test "one damaged byte in a boundary never drops a certificate" {
+    let plain: [u8] = SCT_CHAIN
+    let whole: Vec<Vec<u8>> = cfg_chain_pem(plain)?
+    let at: u64 = 0
+    let tried: u64 = 0
+    while at < plain.len {
+        let line: PemLine = pem_line(plain, at)
+        at = line.next
+        if !(pem_label(plain, line, PEM_BEGIN) is .Some(_) || pem_label(plain, line, PEM_END) is .Some(_)) { continue }
+        for i in line.from..line.to {
+            for byte in b"-X \n\x00" {
+                if plain[i] == byte { continue }
+                let pem: Vec<u8> = std.slice.to_vec(plain)
+                pem[i] = byte
+                tried += 1
+                if (try cfg_chain_pem(pem)) is .Ok(chain) {
+                    if chain != whole { std.test.fail_msg("byte $i as $byte leaves ${chain.len()} certificates") }
+                }
+            }
+        }
+    }
+    assert tried > 400
+}
+
+/// Lines that aren't boundaries, blank ones and ones that nearly are among them.
+priv fn sct_text(mut r: std.Tape) -> str {
+    let lines: [str] = ["", " \t", "Certificate:", "    Issuer: CN=example.test", "subject=CN=x", "-----", "BEGIN here", "MIIB", "\u{e9}t\u{e9}", "-- mine --"]
+    let text: str = ""
+    for _ in 0..r.pick(6) {
+        text.push(lines[r.pick(lines.len)])
+        text.push(if r.pick(2) == 0 { "\n" } else { "\r\n" })
+    }
+    text
+}
+
+test "text around the blocks changes nothing" {
+    let whole: Vec<Vec<u8>> = cfg_chain_pem(SCT_CHAIN)?
+    let split: u64 = std.text.find(SCT_CHAIN, "-----BEGIN CERTIFICATE-----\nMIIBPz") ?? 0
+    assert split > 0
+    verify.property(name: "text around PEM blocks", seed: 7, trials: 300) { mut r =>
+        let pem: str = sct_text(mut r)
+        pem.push(SCT_CHAIN[0..split])
+        pem.push(sct_text(mut r))
+        pem.push(SCT_CHAIN[split..SCT_CHAIN.len])
+        pem.push(sct_text(mut r))
+        (try cfg_chain_pem(pem)) is .Ok(chain) && chain == whole
+    }
 }

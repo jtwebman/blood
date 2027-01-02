@@ -15,9 +15,11 @@ priv fn cfg_contains(hay: [u8], needle: [u8]) -> bool {
     false
 }
 
-priv fn cfg_blank(pem: [u8], line: PemLine) -> bool {
-    for i in line.from..line.to { if pem[i] != 0x20 && pem[i] != 0x09 { return false } }
-    true
+/// Whether a line outside a block is explanatory text, which RFC 7468 §2 allows. A line that only
+/// looks like a boundary is damaged armor: passing over it would drop its block without a word.
+priv fn cfg_is_text(pem: [u8], line: PemLine) -> bool {
+    let row = pem[line.from..line.to]
+    !(cfg_contains(row, "--") && (cfg_contains(row, "BEGIN ") || cfg_contains(row, "END ")))
 }
 
 /// Give the decoded allocation to the caller on success, wipe any partial output on failure.
@@ -41,8 +43,8 @@ priv fn cfg_depth(count: u64) fails { ServerConfigError } {
     }
 }
 
-/// Every nonblank line outside a block belongs to its boundary; unlike trust-store loading, an
-/// unknown label or broken certificate is never skipped.
+/// Text outside the blocks is passed over; unlike trust-store loading, an unknown label or a
+/// broken certificate is never skipped.
 pub fn cfg_chain_pem(pem: [u8]) -> Vec<Vec<u8>> fails { ServerConfigError } {
     let chain: Vec<Vec<u8>> = []
     let text = std.bytes.Bytes.new()
@@ -51,8 +53,10 @@ pub fn cfg_chain_pem(pem: [u8]) -> Vec<Vec<u8>> fails { ServerConfigError } {
     while at < pem.len {
         let line: PemLine = pem_line(pem, at)
         at = line.next
-        if cfg_blank(pem, line) { continue }
-        let .Some(label) = pem_label(pem, line, PEM_BEGIN) else { fail cfg_bad_pem() }
+        let .Some(label) = pem_label(pem, line, PEM_BEGIN) else {
+            if cfg_is_text(pem, line) { continue }
+            fail cfg_bad_pem()
+        }
         if !std.bytes.eq(pem[label.from..label.to], PEM_CERTIFICATE) { fail cfg_bad_pem() }
         cfg_depth(chain.len() + 1)?
         text.clear()
@@ -77,10 +81,17 @@ priv fn cfg_key_pem(pem: [u8]) -> (Vec<u8>, CfgKeyFormat) fails { ServerConfigEr
     while at < pem.len {
         let line = pem_line(pem, at)
         at = line.next
-        if cfg_blank(pem, line) { continue }
-        if kind is .Some(_) { fail cfg_bad_pem() }
-        let .Some(label) = pem_label(pem, line, PEM_BEGIN) else { fail cfg_bad_pem() }
+        let .Some(label) = pem_label(pem, line, PEM_BEGIN) else {
+            if cfg_is_text(pem, line) { continue }
+            fail cfg_bad_pem()
+        }
         let name = pem[label.from..label.to]
+        // `openssl ecparam -genkey` writes the curve in a block of its own; the key repeats it.
+        if name.eq("EC PARAMETERS") {
+            at = try { pem_block(pem, at, label, false, mut text)? } catch { _ => fail cfg_bad_pem() }
+            continue
+        }
+        if kind is .Some(_) { fail cfg_bad_pem() }
         kind = if name.eq("PRIVATE KEY") {
             .Some(.Pkcs8)
         } else if name.eq("EC PRIVATE KEY") {
@@ -400,7 +411,8 @@ priv fn cfg_cert(der: [u8], depth: u8) -> Cert fails { ServerConfigError } {
 }
 
 /// Validate a leaf-first flight and keep the public key for the identity check. Static server
-/// configuration has no clock or trust store. A peer still checks time, trust and names.
+/// configuration has no clock or trust store. A peer still checks time, trust and names, and
+/// decides whether it takes a leaf that says cA, as `openssl req -x509` makes them.
 priv fn cfg_chain_key(chain: Vec<Vec<u8>>) -> PublicKey fails { ServerConfigError } {
     if chain.len() == 0 { fail ServerConfigError.EmptyChain }
     cfg_depth(chain.len())?
@@ -413,7 +425,7 @@ priv fn cfg_chain_key(chain: Vec<Vec<u8>>) -> PublicKey fails { ServerConfigErro
     }
 
     let child = cfg_cert(chain[0].view_of(), 0)?
-    if x509_leaf_policy(child) is .Some(fault) { fail ServerConfigError.BadChain { fault, depth: 0 } }
+    if x509_server_usage(child) is .Some(fault) { fail ServerConfigError.BadChain { fault, depth: 0 } }
     let key = child.key
     let counted: u8 = 0
     for i in 1..chain.len() {
