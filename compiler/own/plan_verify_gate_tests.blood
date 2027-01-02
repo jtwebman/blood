@@ -4662,3 +4662,37 @@ fn whole(p: Page, mut paid: u64) -> u64 { paid += 1u64; p.n }
     }
     std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
 }
+
+test "own plan gate: numbers copied out of what a view shows don't keep its lender" {
+    let decls = """
+namespace p;
+struct Buf { items: buf<u64> }
+@derive(Copy) enum May { None, Some { n: u64 } }
+@derive(Copy) struct Span { lo: u64, hi: u64 }
+struct Loose { lo: u64, on: bool }
+
+enum Rows { Query { query: Buf, over: May }, Range { query: Buf, at: Span }, Odd { query: Buf, at: Loose }, Pair { query: Buf, at: (u64, May) }, Lists { lists: Buf } }
+fn len(b: Buf) -> u64 { std.buf_len<u64>(b.items) }
+fn over(m: May) -> u64 { match m { May.Some { n } => n, May.None => 0u64 } }
+"""
+    let wrong: Vec<str> = []
+    for arm in [
+        "Rows.Query { query, over } => 1u64",
+        "Rows.Query { query, over: o } => over(o)",
+        "Rows.Range { query, at } => at.hi",
+        "Rows.Odd { query, at } => at.lo",
+        "Rows.Pair { query, at } => at.0",
+    ] {
+        for (head, lent) in [("move rows: Rows", ""), ("move given: Rows", "let rows = given; "), ("rows: Rows", "")] {
+            let body = "fn probe(${head}) -> u64 { ${lent}match rows { ${arm}, Rows.Lists { lists } => { let k: view Buf = lists; len(k) }, _ => 0u64 } }"
+            let said: str = try { gate_ok("${GATE_STD}${decls}", body, ".probe")?; "" } catch {
+                blood.prove.OwnInvalid { rule, .. } => blood.Name.name(rule)
+                compiler.InvalidBir { rule, .. } => "invalid ${compiler.rule_code(rule)}"
+                blood.Unsupported { .. } => "unsupported"
+                _ => ?
+            }
+            if said != "" { wrong.push("$said: $body") }
+        }
+    }
+    std.test.assert_eq_str("judged wrongly", std.text.join(wrong, "; "), "")
+}

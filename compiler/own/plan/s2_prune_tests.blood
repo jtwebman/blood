@@ -275,7 +275,7 @@ test "own plan s2_prune: s2_xfer_op preserves or clears active dst loans across 
     let p = planned.plan
     let memo = compiler.abi_memo(env.module)
     let tb = blood.prove.own_borrow_types(env.module, memo)
-    let vn = blood.prove.own_value_nominal_types(env.module, memo)
+    let nums = blood.prove.own_plain_types(env.module, memo)
     let nt = if p.temps.flags.len() > g.temps.rows.len() { p.temps.flags.len() } else { g.temps.rows.len() }
     let ns = env.header.slots.len()
     let s2b = Vec.filled(ns, std.u32.MAX)
@@ -290,7 +290,7 @@ test "own plan s2_prune: s2_xfer_op preserves or clears active dst loans across 
                 tv_opt = .Some(dst)
             }
         } else if g.ops.rows[i] is blood.cfg.Op.Pure { dst, .. } {
-            if blood.cfg.cfg_defines(env, dst) && !s2_temp_carries(g, env, p, tb, vn, dst) && tu_opt is .None {
+            if blood.cfg.cfg_defines(env, dst) && !s2_temp_carries(g, env, p, tb, nums, dst) && tu_opt is .None {
                 tu_opt = .Some(dst)
             }
         }
@@ -321,7 +321,7 @@ test "own plan s2_prune: s2_xfer_op preserves or clears active dst loans across 
     let empty_c: Vec<S2CapTouch> = []
     let rl = s2_tab_new(nt, 1u64)
     let sl = s2_tab_new(ns, 1u64)
-    let ctx1 = S2XferCtx { g: g2, env, p: p2, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
+    let ctx1 = S2XferCtx { g: g2, env, p: p2, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
     s2_tab_set_bit(mut rl, tu32, 0u32)
     s2_xfer_op(ctx1, or_whole, mut rl, mut sl)
     assert s2_bit_has(rl.bits, 1u64, tu32.to_u64(), 0u64)
@@ -334,7 +334,7 @@ test "own plan s2_prune: s2_xfer_op preserves or clears active dst loans across 
     env.set_op(om_self, base_emit.clone())
     env.set_op(om_rep, base_emit.clone())
     env.set_op(om_other, base_emit.clone())
-    let ctx2 = S2XferCtx { g: g2, env, p: p2, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
+    let ctx2 = S2XferCtx { g: g2, env, p: p2, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
     s2_tab_set_bit(mut rl, tv32, 1u32)
     s2_xfer_op(ctx2, om_self, mut rl, mut sl)
     assert s2_bit_has(rl.bits, 1u64, tv32.to_u64(), 1u64)
@@ -362,7 +362,7 @@ test "own plan s2_prune: s2_xfer_op preserves or clears active dst loans across 
     env.set_op(oi_push, base_emit.clone())
     env.set_op(oi_lend_site, base_emit.clone())
     env.set_op(oi_relend, base_emit.clone())
-    let ctx3 = S2XferCtx { g: g2, env, p: p2, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
+    let ctx3 = S2XferCtx { g: g2, env, p: p2, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
     s2_tab_set_bit(mut rl, tv32, 2u32)
     s2_xfer_op(ctx3, oi_bb_self, mut rl, mut sl)
     assert s2_bit_has(rl.bits, 1u64, tv32.to_u64(), 2u64)
@@ -383,7 +383,7 @@ test "own plan s2_prune: s2_xfer_op preserves or clears active dst loans across 
     let oc_other = blood.push_id(mut g2.ops, blood.cfg.Op.Call { dst: tv, callee, args: cargs_owned, type_args: [], evidence: [], conventions: [blood.Binder.View] })
     env.set_op(oc_self, base_emit.clone())
     env.set_op(oc_other, base_emit)
-    let ctx4 = S2XferCtx { g: g2, env, p: p2, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
+    let ctx4 = S2XferCtx { g: g2, env, p: p2, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
     s2_tab_set_bit(mut rl, tv32, 5u32)
     s2_xfer_op(ctx4, oc_self, mut rl, mut sl)
     assert s2_bit_has(rl.bits, 1u64, tv32.to_u64(), 5u64)
@@ -697,12 +697,12 @@ test "own plan s2_analysis: stack-closure call touches match across shared block
 test "own plan s2_prune: BufCopyBytes preserves element loans including a shared backing lender" {
     let extra = "namespace std; trait Copy {}\nfn std.buf.copy_from_slice<T: std.Copy>(mut b: buf<T>, at: u64, xs: [T], from: u64, count: u64) = @intrinsic(\"buf_copy_bytes\")\n"
     let fx = s2p_fixture(extra, "fn t(mut dst: buf<[u64]>, scratch: buf<[u64]>) { std.buf.copy_from_slice<[u64]>(mut dst, 0u64, std.buf_slice<[u64]>(scratch, 0u64, 1u64), 0u64, 1u64) }")?
-    let vn = blood.prove.own_value_nominal_types(fx.env.module, fx.memo)
+    let nums = blood.prove.own_plain_types(fx.env.module, fx.memo)
     let slot_to_bit: Vec<u32> = [0, 1]
     let empty_b: Vec<bool> = []
     let empty_u: Vec<u32> = []
     let empty_c: Vec<S2CapTouch> = []
-    let ctx = S2XferCtx { g: fx.g, env: fx.env, p: fx.p, memo: fx.memo, tb: fx.tb, has_handle: empty_b, vn, slot_to_bit, cap_off: empty_u, cap_touches: empty_c, copy_sources: .Some(empty_b) }
+    let ctx = S2XferCtx { g: fx.g, env: fx.env, p: fx.p, memo: fx.memo, tb: fx.tb, has_handle: empty_b, nums, slot_to_bit, cap_off: empty_u, cap_touches: empty_c, copy_sources: .Some(empty_b) }
     let nt = if fx.p.temps.flags.len() > fx.g.temps.rows.len() { fx.p.temps.flags.len() } else { fx.g.temps.rows.len() }
     let rl = s2_tab_new(nt, 1)
     let sl = s2_tab_new(fx.env.header.slots.len(), 1)
@@ -753,7 +753,7 @@ test "own plan s2_prune: s2_xfer_intrinsic propagates loans for lending/copying 
     let env = fx.env
     let p = fx.p
     let tb = fx.tb
-    let vn = blood.prove.own_value_nominal_types(env.module, fx.memo)
+    let nums = blood.prove.own_plain_types(env.module, fx.memo)
     let nt = if p.temps.flags.len() > g.temps.rows.len() { p.temps.flags.len() } else { g.temps.rows.len() }
     let tv_str_opt: Option<blood.cfg.TempId> = .None
     let tv_box_opt: Option<blood.cfg.TempId> = .None
@@ -772,7 +772,7 @@ test "own plan s2_prune: s2_xfer_intrinsic propagates loans for lending/copying 
             }
             blood.cfg.Op.Pure { dst, .. } => {
                 let bty = s2_temp_bir_ty(g, env, p, dst)
-                if blood.cfg.cfg_defines(env, dst) && !s2_temp_carries(g, env, p, tb, vn, dst)
+                if blood.cfg.cfg_defines(env, dst) && !s2_temp_carries(g, env, p, tb, nums, dst)
                     && !s2_temp_borrowed(p, dst) && !blood.prove.own_ty_borrows(tb, bty) {
                     if tu0_opt is .None {
                         tu0_opt = .Some(dst)
@@ -804,7 +804,7 @@ test "own plan s2_prune: s2_xfer_intrinsic propagates loans for lending/copying 
     let empty_b: Vec<bool> = []
     let empty_u: Vec<u32> = []
     let empty_c: Vec<S2CapTouch> = []
-    let ctx = S2XferCtx { g: g2, env, p, memo: fx.memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
+    let ctx = S2XferCtx { g: g2, env, p, memo: fx.memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
     let rl = s2_tab_new(nt, 1u64)
     let sl = s2_tab_new(2u64, 1u64)
     s2_tab_set_bit(mut sl, 0u32, 10u32)

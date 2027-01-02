@@ -68,7 +68,7 @@ pub struct OwnMemo {
     view_only: buf<u8> = std.buf.new<u8>()
     view_seen: Vec<u64> = []
     view_kids: Vec<u32> = []
-    value_nominals: Vec<bool> = []
+    plain_types: Vec<bool> = []
     bad_simd: Option<u64> = Option<u64>.None
     leaf_types: OwnLeafTypes = OwnLeafTypes {}
     can_lend: OwnCanLendMemo = OwnCanLendMemo {}
@@ -822,13 +822,18 @@ priv fn own_runs_own_capture(m: compiler.BirModule, f: compiler.BirFunction, u: 
     ty < m.types.len() && m.types[ty] is compiler.BirTypeNode.Closure
 }
 @inline priv fn own_is_tracked(tracked: Vec<bool>, i: u64) -> bool { i < tracked.len() && tracked[i] }
-priv fn own_reg_carries(m: compiler.BirModule, f: compiler.BirFunction, own: compiler.FnOwnership, tb: Vec<bool>, vn: Vec<bool>, tracked: Vec<bool>, r: u32) -> bool {
+priv fn own_reg_carries(m: compiler.BirModule, f: compiler.BirFunction, own: compiler.FnOwnership, tb: Vec<bool>, nums: Vec<bool>, tracked: Vec<bool>, r: u32) -> bool {
     let i = r.to_u64(); if i >= f.reg_types.len() { return false }
     if own_borrowing_reg(f, own, tb, r) { return true }
     let ty = f.reg_types[i]
     let tu = ty.to_u64()
     (tracked.len() == 0 || (i < tracked.len() && !tracked[i])) && tu < m.types.len()
-        && !(compiler.reads_by_value_immediate(m, ty) ?? own_ty_value_nominal(vn, ty))
+        && !(compiler.reads_by_value_immediate(m, ty) is .Some(true) || own_ty_plain(nums, ty))
+}
+/// Whether a register is of a type that holds only numbers but is passed by its address.
+priv fn own_parks_address(m: compiler.BirModule, f: compiler.BirFunction, nums: Vec<bool>, tracked: Vec<bool>, r: u32) -> bool {
+    let i = r.to_u64()
+    i < f.reg_types.len() && !own_is_tracked(tracked, i) && own_ty_plain(nums, f.reg_types[i]) && !(compiler.reads_by_value_immediate(m, f.reg_types[i]) is .Some(true))
 }
 priv fn own_cap0_str_regs(m: compiler.BirModule, f: compiler.BirFunction, cfg: BirCfg, own: compiler.FnOwnership) -> Vec<bool> {
     let nr = f.reg_types.len(); let cap0 = Vec.filled(nr, false); let any_c0 = false
@@ -938,8 +943,8 @@ fn own_unloaned(m: compiler.BirModule, f: compiler.BirFunction, own: compiler.Fn
     if !own_ty_borrows(tb, f.reg_types[i]) { return !cap0[i] }
     !own_lends_nothing(m, f, cap0, inst.op)
 }
-priv fn own_copy_reg_loans(mut rloans: LoanTable, lay: OwnLeafLayout, m: compiler.BirModule, f: compiler.BirFunction, own: compiler.FnOwnership, tb: Vec<bool>, vn: Vec<bool>, tracked: Vec<bool>, dst: u32, dlo: u64, dhi: u64, dst_bor: bool, r: u32) {
-    if (dst_bor || own_reg_carries(m, f, own, tb, vn, tracked, r)) && r != dst {
+priv fn own_copy_reg_loans(mut rloans: LoanTable, lay: OwnLeafLayout, m: compiler.BirModule, f: compiler.BirFunction, own: compiler.FnOwnership, tb: Vec<bool>, nums: Vec<bool>, tracked: Vec<bool>, dst: u32, dlo: u64, dhi: u64, dst_bor: bool, r: u32) {
+    if (dst_bor || own_reg_carries(m, f, own, tb, nums, tracked, r)) && r != dst {
         let (slo, shi) = own_reg_range(lay, r)
         for s: u64 in slo..shi {
             let su = s.to_u32()
@@ -948,11 +953,11 @@ priv fn own_copy_reg_loans(mut rloans: LoanTable, lay: OwnLeafLayout, m: compile
         }
     }
 }
-priv fn own_copy_multi(mut rloans: LoanTable, lay: OwnLeafLayout, m: compiler.BirModule, f: compiler.BirFunction, own: compiler.FnOwnership, tb: Vec<bool>, vn: Vec<bool>, tracked: Vec<bool>, dst: u32, srcs: Vec<u32>) {
+priv fn own_copy_multi(mut rloans: LoanTable, lay: OwnLeafLayout, m: compiler.BirModule, f: compiler.BirFunction, own: compiler.FnOwnership, tb: Vec<bool>, nums: Vec<bool>, tracked: Vec<bool>, dst: u32, srcs: Vec<u32>) {
     let dst_bor = dst.to_u64() < f.reg_types.len() && own.regs[dst.to_u64()].borrowed
     let (dlo, dhi) = own_reg_range(lay, dst)
     for r in srcs {
-        own_copy_reg_loans(mut rloans, lay, m, f, own, tb, vn, tracked, dst, dlo, dhi, dst_bor, r)
+        own_copy_reg_loans(mut rloans, lay, m, f, own, tb, nums, tracked, dst, dlo, dhi, dst_bor, r)
     }
 }
 priv fn own_reg_ty_at(f: compiler.BirFunction, r: u32) -> u32 {
@@ -998,7 +1003,7 @@ priv fn own_lt_copy_part_range(mut dst_t: LoanTable, src_t: LoanTable, arena: Lo
     dst.to_u64() < nr && (own.regs[dst.to_u64()].borrowed || own_ty_borrows(tb, f.reg_types[dst.to_u64()]))
 }
 
-priv fn own_apply_derived(m: compiler.BirModule, inst: compiler.BirInst, f: compiler.BirFunction, own: compiler.FnOwnership, tb: Vec<bool>, vn: Vec<bool>, tracked: Vec<bool>, arena: LoanArena, lay: OwnLeafLayout, lt: OwnLeafTypes, mut rloans: LoanTable) {
+priv fn own_apply_derived(m: compiler.BirModule, inst: compiler.BirInst, f: compiler.BirFunction, own: compiler.FnOwnership, tb: Vec<bool>, nums: Vec<bool>, tracked: Vec<bool>, arena: LoanArena, lay: OwnLeafLayout, lt: OwnLeafTypes, mut rloans: LoanTable) {
     if rloans.active.len() == 0 { return () }
     let nr = f.reg_types.len()
     if inst.ownership is Option.Some { value: compiler.OwnershipOp.CopyReg { dst, src: compiler.BirValueUse.Inspect { reg } } } {
@@ -1010,14 +1015,14 @@ priv fn own_apply_derived(m: compiler.BirModule, inst: compiler.BirInst, f: comp
         compiler.BirOp.StrSlice { dst, src, .. } if own_borrowing_reg(f, own, tb, dst) =>
             own_reg_copy_if_diff(m, f, lay, mut rloans, dst, src)
         compiler.BirOp.ExtractField { dst, base, field_idx, .. }
-            if own_reg_has(rloans, lay, base) && own_reg_carries(m, f, own, tb, vn, tracked, dst) => {
+            if own_reg_has(rloans, lay, base) && own_reg_carries(m, f, own, tb, nums, tracked, dst) => {
             let (slo, shi, exact, fty) = own_reg_field_range(lay, lt, f, base, field_idx)
             let (dlo, dhi) = own_reg_range(lay, dst)
             let align_ty = exact && (dhi - dlo) == (shi - slo) && compiler.same_bir_ty(m, own_reg_ty_at(f, dst), fty)
             own_lt_copy_part_self_range(mut rloans, arena, dlo, dhi, slo, shi, base == dst, exact, align_ty, own_dst_all_loans(f, own, tb, nr, dst))
         }
         compiler.BirOp.ExtractEnumField { dst, src: base, .. }
-            if own_reg_has(rloans, lay, base) && own_reg_carries(m, f, own, tb, vn, tracked, dst) => {
+            if own_reg_has(rloans, lay, base) && own_reg_carries(m, f, own, tb, nums, tracked, dst) => {
             let (slo, shi) = own_reg_range(lay, base); let (dlo, dhi) = own_reg_range(lay, dst)
             own_lt_copy_part_self_range(mut rloans, arena, dlo, dhi, slo, shi, base == dst, false, false, own_dst_all_loans(f, own, tb, nr, dst))
         }
@@ -1028,18 +1033,18 @@ priv fn own_apply_derived(m: compiler.BirModule, inst: compiler.BirInst, f: comp
                 let (dlo, _) = own_reg_range(lay, dst)
                 for fi: u64 in 0..fields.len() {
                     let src = fields[fi]
-                    if (dst_bor || own_reg_carries(m, f, own, tb, vn, tracked, src)) && src != dst {
+                    if (dst_bor || own_reg_carries(m, f, own, tb, nums, tracked, src)) && src != dst {
                         let (flo, fhi, fty) = own_ty_field_sub(lt, dty, dlo, fi)
                         let (slo, shi) = own_reg_range(lay, src)
                         own_lt_copy_self_range(m, mut rloans, flo, fhi, fty, slo, shi, own_reg_ty_at(f, src), true)
                     }
                 }
             } else {
-                own_copy_multi(mut rloans, lay, m, f, own, tb, vn, tracked, dst, fields)
+                own_copy_multi(mut rloans, lay, m, f, own, tb, nums, tracked, dst, fields)
             }
         }
         compiler.BirOp.MakeEnum { dst, fields, .. } | compiler.BirOp.ConstructRec { dst, fields, .. } =>
-            own_copy_multi(mut rloans, lay, m, f, own, tb, vn, tracked, dst, fields)
+            own_copy_multi(mut rloans, lay, m, f, own, tb, nums, tracked, dst, fields)
         compiler.BirOp.MakeArrayRepeat { dst, elem, .. } | compiler.BirOp.ArenaAllocSlice { dst, init: elem, .. } | compiler.BirOp.BufFilled { dst, elem, .. } => {
             if (dst.to_u64() < nr && own.regs[dst.to_u64()].borrowed) || (elem.to_u64() < nr && own_ty_borrows(tb, f.reg_types[elem.to_u64()])) {
                 let (dlo, dhi) = own_reg_range(lay, dst); let (slo, shi) = own_reg_range(lay, elem)
@@ -1049,7 +1054,7 @@ priv fn own_apply_derived(m: compiler.BirModule, inst: compiler.BirInst, f: comp
         compiler.BirOp.BufPushWithinCap { dst, elem, .. } => {
             let dst_bor = dst.to_u64() < nr && own.regs[dst.to_u64()].borrowed
             let (dlo, dhi) = own_reg_range(lay, dst)
-            own_copy_reg_loans(mut rloans, lay, m, f, own, tb, vn, tracked, dst, dlo, dhi, dst_bor, elem)
+            own_copy_reg_loans(mut rloans, lay, m, f, own, tb, nums, tracked, dst, dlo, dhi, dst_bor, elem)
         }
         _ => ()
     }
@@ -1821,8 +1826,8 @@ priv fn own_check_leaving(
 
 priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, cfg: BirCfg, own: compiler.FnOwnership, tracked: Vec<bool>, pl: OwnPlaces, slot_flags: buf<u8>, move live_in: Vec<u64>, reg_words: u64, move die_vals: Vec<u32>, move die_start: Vec<u64>, move die_end: Vec<u64>, mut om: OwnMemo) fails { OwnInvalid } {
     let nr = f.reg_types.len(); let ns = f.slots.len(); let nb = f.blocks.len()
-    if om.value_nominals.len() == 0 && m.types.len() > 0 { om.value_nominals = own_value_nominal_types(m, om.abi) }
-    let tb = om.borrow_types; let vn = om.value_nominals; let cap0_regs = if pl.has_str_const { own_cap0_str_regs(m, f, cfg, own) } else { Vec.filled(nr, false) }; let cap0 = own_cap0_str_slots_with(m, f, pl, cap0_regs)
+    if om.plain_types.len() == 0 && m.types.len() > 0 { om.plain_types = own_plain_types(m, om.abi) }
+    let tb = om.borrow_types; let nums = om.plain_types; let cap0_regs = if pl.has_str_const { own_cap0_str_regs(m, f, cfg, own) } else { Vec.filled(nr, false) }; let cap0 = own_cap0_str_slots_with(m, f, pl, cap0_regs)
     let rt_roots: Vec<u32> = []
     if cfg.flags.has_loans {
         for blk in f.blocks {
@@ -2056,25 +2061,32 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                         own_root_sync(lay, mut root_loans, sloans, place.root, dlo, dhi)
                     }
                     compiler.BirOp.BufGet { dst, source: compiler.BirBufRead.Place { place }, .. } | compiler.BirOp.BufPop { dst, place, .. }
-                        if sloans.active.len() > 0 && own_reg_carries(m, f, own, bt, vn, tracked, dst) => {
+                        if sloans.active.len() > 0 && own_reg_carries(m, f, own, bt, nums, tracked, dst) => {
                         let (slo, shi, _, _) = own_place_leaves_ty(lay, om.leaf_types, f, place)
                         let (dlo, dhi) = own_reg_range(lay, dst)
                         own_lt_copy_part_range(mut rloans, sloans, arena, dlo, dhi, slo, shi, false, own_dst_all_loans(f, own, bt, nr, dst))
                     }
-                    compiler.BirOp.LoadPlace { dst, place } if sloans.active.len() > 0 && !(inst_cur.ownership is Option.Some { value: compiler.OwnershipOp.Read }) && own_reg_carries(m, f, own, bt, vn, tracked, dst) => {
+                    compiler.BirOp.LoadPlace { dst, place } if sloans.active.len() > 0 && !(inst_cur.ownership is Option.Some { value: compiler.OwnershipOp.Read }) && own_reg_carries(m, f, own, bt, nums, tracked, dst) => {
                         let (slo, shi, exact, pty) = own_place_leaves_ty(lay, om.leaf_types, f, place)
                         let (dlo, dhi) = own_reg_range(lay, dst)
                         let all = place.projections.len() == 0 || own_dst_all_loans(f, own, bt, nr, dst)
                         let align = exact && (dhi - dlo) == (shi - slo) && ((dhi - dlo == 1u64) || compiler.same_bir_ty(m, own_reg_ty_at(f, dst), pty))
                         own_lt_copy_part_range(mut rloans, sloans, arena, dlo, dhi, slo, shi, align, all)
                     }
-                    compiler.BirOp.TakeSlot { dst, slot } if sloans.active.len() > 0 && own_reg_carries(m, f, own, bt, vn, tracked, dst) => {
+                    // A value of only numbers carries nothing, but the address of a frame slot can be parked in
+                    // a slot of its type too: read back whole and not copied, it's still that address.
+                    compiler.BirOp.LoadPlace { dst, place } if sloans.active.len() > 0 && inst_cur.ownership is Option.None && place.projections.len() == 0 && place.root.to_u64() < ns && own_parks_address(m, f, nums, tracked, dst) => {
+                        let (slo, shi) = own_slot_range(lay, place.root)
+                        let (dlo, dhi) = own_reg_range(lay, dst)
+                        own_lt_copy_part_range(mut rloans, sloans, arena, dlo, dhi, slo, shi, false, false)
+                    }
+                    compiler.BirOp.TakeSlot { dst, slot } if sloans.active.len() > 0 && own_reg_carries(m, f, own, bt, nums, tracked, dst) => {
                         let (slo, shi) = own_slot_range(lay, slot)
                         let (dlo, dhi) = own_reg_range(lay, dst)
                         let sty = if slot.to_u64() < ns { f.slots[slot.to_u64()].ty } else { std.u32.MAX }
                         own_lt_copy_range(m, mut rloans, sloans, dlo, dhi, own_reg_ty_at(f, dst), slo, shi, sty, true)
                     }
-                    compiler.BirOp.TakeRec { dst, owner: slot, .. } if sloans.active.len() > 0 && own_reg_carries(m, f, own, bt, vn, tracked, dst) => {
+                    compiler.BirOp.TakeRec { dst, owner: slot, .. } if sloans.active.len() > 0 && own_reg_carries(m, f, own, bt, nums, tracked, dst) => {
                         let (slo, shi) = own_slot_range(lay, slot)
                         let (dlo, dhi) = own_reg_range(lay, dst)
                         let all = dst.to_u64() < nr && (own.regs[dst.to_u64()].borrowed || own_ty_borrows(bt, f.reg_types[dst.to_u64()]))
@@ -2163,7 +2175,7 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                     }
                     _ => ()
                 }
-                own_apply_derived(m, inst_cur, f, own, bt, vn, tracked, arena, lay, om.leaf_types, mut rloans)
+                own_apply_derived(m, inst_cur, f, own, bt, nums, tracked, arena, lay, om.leaf_types, mut rloans)
                 let (d0, d1) = own_cfg_defs(cfg, inst_cur, k)
                 if own_unloaned(m, f, own, tb, tracked, rloans, lay, cap0_regs, inst_cur, d0)
                     || own_unloaned(m, f, own, tb, tracked, rloans, lay, cap0_regs, inst_cur, d1) {

@@ -43,9 +43,9 @@ test "own plan inout: unit and scalar calls propagate arg loans to borrow-bearin
     let (s2, _, d2, _, _, r2) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; let s = std.text.concat(\"ab\", \"cd\"); let vs: view str = s; ignore_str_unit(mut h, vs); std.text.len(s) + h.v.len }", 2u32)?
     assert s2 == "ok" && d2 == 0 && r2
     // 2. Unsplit owning struct (`OwnedTag`, 1 leaf) with `-> ()` and `-> u64` calls.
-    let (u1, lu1, du1, fu1, _, ru1) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; ignore_u64_unit(mut h, vn); std.text.len(o.s) + h.v.to_owned() }", 2u32)?
+    let (u1, lu1, du1, fu1, _, ru1) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let nums: view u64 = o.n; ignore_u64_unit(mut h, nums); std.text.len(o.s) + h.v.to_owned() }", 2u32)?
     assert u1 == "ok" && lu1 == 1 && du1 == 0 && fu1 == 0 && ru1
-    let (u2, lu2, du2, _, _, ru2) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; let k = ignore_u64_u64(mut h, vn); k + std.text.len(o.s) + h.v.to_owned() }", 2u32)?
+    let (u2, lu2, du2, _, _, ru2) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let nums: view u64 = o.n; let k = ignore_u64_u64(mut h, nums); k + std.text.len(o.s) + h.v.to_owned() }", 2u32)?
     assert u2 == "ok" && lu2 == 1 && du2 == 0 && ru2
     let (u3, _, du3, _, _, ru3) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; { let s = std.text.concat(\"ab\", \"cd\"); let vs: view str = s; let _ = ignore_str_u64(mut h, vs) }; h.v.len }", 2u32)?
     assert u3 == "ok" && du3 == 0 && ru3
@@ -55,7 +55,7 @@ test "own plan inout: unit and scalar calls propagate arg loans to borrow-bearin
     let (st_esc, _, _, _, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; { let s = std.text.concat(\"ab\", \"cd\"); let vs: view str = s; store_str_unit(mut h, vs) }; h.v.len }", 2u32)?
     assert st_esc == "probe:view_escapes"
     // 4. Borrow-returning call that also has a borrow-bearing `mut` param keeps `o` alive past `h`.
-    let (br, lbr, dbr, _, _, rbr) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(ou: view u64, os: view str) -> u64 { let h = U64Holder { v: ou }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; let r = ignore_u64_ret_str(mut h, os, vn); let n = r.len; n + std.text.len(o.s) + h.v.to_owned() }", 3u32)?
+    let (br, lbr, dbr, _, _, rbr) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(ou: view u64, os: view str) -> u64 { let h = U64Holder { v: ou }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let nums: view u64 = o.n; let r = ignore_u64_ret_str(mut h, os, nums); let n = r.len; n + std.text.len(o.s) + h.v.to_owned() }", 3u32)?
     assert br == "ok" && lbr == 1 && dbr == 0 && rbr
     // 5. Stored view in a local slot passed `ByPlace` alongside `mut dst`.
     let (bp, _, dbp, _, _, rbp) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view str) -> u64 { let dst = StrHolder { v: outer }; { let s = std.text.concat(\"ab\", \"cd\"); let src = StrHolder { v: s }; ignore_holder_unit(mut dst, src) }; dst.v.len }", 2u32)?
@@ -77,14 +77,14 @@ test "own plan inout: fallible scalar calls, try-catch return, multiple mut para
     // 1. Fallible `-> u64 fails { Bad }` inside `try { ...? } catch { => return }` (including Cursor-like struct).
     let (f1, _, _, _, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; let k = try { let s = std.text.concat(\"ab\", \"cd\"); let vs: view str = s; ignore_str_fallible(mut h, vs)? } catch { Bad { .. } => return 0u64 }; k + h.v.len }", 2u32)?
     assert f1 == "ok"
-    let (f2, lf2, df2, _, _, rf2) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 fails { Bad } { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; let k = ignore_u64_fallible(mut h, vn)?; k + std.text.len(o.s) + h.v.to_owned() }", 2u32)?
+    let (f2, lf2, df2, _, _, rf2) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 fails { Bad } { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let nums: view u64 = o.n; let k = ignore_u64_fallible(mut h, nums)?; k + std.text.len(o.s) + h.v.to_owned() }", 2u32)?
     assert f2 == "ok" && lf2 == 1 && df2 == 0 && rf2
     let (c1, _, _, _, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: [u8]) -> u64 { let c = MiniCursor { src: outer, at: 0u64 }; let k = try { let s = std.text.concat(\"ab\", \"cd\"); let vs: view str = s; step_cursor_view(mut c, vs)? } catch { Bad { .. } => return 0u64 }; k + c.src.len + c.at }", 2u32)?
     assert c1 == "ok"
     let (c2, _, _, _, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: [u8]) -> u64 { let c = MiniCursor { src: outer, at: 0u64 }; let k = try { let b = mk_bytes(); let sh = SliceHolder { v: bytes_slice(b) }; step_cursor_holder(mut c, sh)? } catch { Bad { .. } => return 0u64 }; k + c.src.len + c.at }", 2u32)?
     assert c2 == "ok"
     // 2. Multiple `mut` params (`mut a, mut b, x`), cross-copy (`mut a, mut b`), and self-root pair (`mut m.u, m.s`).
-    let (m1, _, _, _, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 { let a = U64Holder { v: outer }; let b = U64Holder { v: outer }; { let o = OwnedTag { s: std.text.concat(\"a\", \"b\"), n: 1u64 }; let vn: view u64 = o.n; touch_two_u64(mut a, mut b, vn) }; a.v.to_owned() + b.v.to_owned() }", 3u32)?
+    let (m1, _, _, _, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 { let a = U64Holder { v: outer }; let b = U64Holder { v: outer }; { let o = OwnedTag { s: std.text.concat(\"a\", \"b\"), n: 1u64 }; let nums: view u64 = o.n; touch_two_u64(mut a, mut b, nums) }; a.v.to_owned() + b.v.to_owned() }", 3u32)?
     assert m1 == "ok"
     let (m2, _, _, _, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 { let a = U64Holder { v: outer }; let b = U64Holder { v: outer }; { let o1 = OwnedTag { s: std.text.concat(\"a\", \"b\"), n: 1u64 }; let o2 = OwnedTag { s: std.text.concat(\"c\", \"d\"), n: 2u64 }; let a2 = U64Holder { v: o1.n }; let b2 = U64Holder { v: o2.n }; swap_check_u64(mut a, mut a2); swap_check_u64(mut b, mut b2) }; a.v.to_owned() + b.v.to_owned() }", 3u32)?
     assert m2 == "ok"
@@ -129,7 +129,7 @@ test "own plan inout: s2_xfer_op unit-returning CallFn callee capture, CCall unt
     let p = planned.plan
     let memo = compiler.abi_memo(env.module)
     let tb = blood.prove.own_borrow_types(env.module, memo)
-    let vn = blood.prove.own_value_nominal_types(env.module, memo)
+    let nums = blood.prove.own_plain_types(env.module, memo)
     let nt = if p.temps.flags.len() > g.temps.rows.len() { p.temps.flags.len() } else { g.temps.rows.len() }
     let ns = env.header.slots.len()
     let s2b = Vec.filled(ns, std.u32.MAX)
@@ -152,7 +152,7 @@ test "own plan inout: s2_xfer_op unit-returning CallFn callee capture, CCall unt
     let empty_b: Vec<bool> = []
     let empty_u: Vec<u32> = []
     let empty_c: Vec<S2CapTouch> = []
-    let ctx = S2XferCtx { g, env, p, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
+    let ctx = S2XferCtx { g, env, p, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
     // 1. Typed `-> ()` call filters disjoint `view u64` out of `mut StrHolder`.
     let rl1 = s2_tab_new(nt, 1u64)
     let sl1 = s2_tab_new(ns, 1u64)
@@ -163,7 +163,7 @@ test "own plan inout: s2_xfer_op unit-returning CallFn callee capture, CCall unt
     let env_c = env.clone()
     let csig = compiler.CSignature { symbol: "c_inout_probe", kind: compiler.FfiKind.Plain, params: [], ret: compiler.CRet.Void, errno: false, variadic_from: .None, callbacks: [] }
     env_c.set_op(od, blood.cfg.OpEmit { extern_call: .Some(blood.cfg.ExternCall { sig: csig, errno_reg: .None }), ..env_c.op_at(od) })
-    let ctx_c = S2XferCtx { g, env: env_c, p, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
+    let ctx_c = S2XferCtx { g, env: env_c, p, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
     let rl2 = s2_tab_new(nt, 1u64)
     let sl2 = s2_tab_new(ns, 1u64)
     inout_set_arg_bit(g, env_c, a_dir[1], 0u32, mut rl2, mut sl2)
@@ -183,7 +183,7 @@ test "own plan inout: s2_xfer_op unit-returning CallFn callee capture, CCall unt
     let blood.cfg.Op.Call { dst: d4, callee: c4, args: a4, .. } = g.op_view(od) else { assert false; return }
     let od4 = blood.push_id(mut g4.ops, blood.cfg.Op.Call { dst: d4, callee: c4, args: [a4[0], blood.cfg.Arg.Temp { temp: d4 }], type_args: [], evidence: [], conventions: [blood.Binder.Mut, blood.Binder.View] })
     env_c.set_op(od4, env_c.op_at(od))
-    let ctx4 = S2XferCtx { g: g4, env: env_c, p, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
+    let ctx4 = S2XferCtx { g: g4, env: env_c, p, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: empty_u, cap_touches: empty_c }
     let rl4 = s2_tab_new(nt, 1u64)
     let sl4 = s2_tab_new(ns, 1u64)
     s2_tab_set_bit(mut rl4, d32, 3u32)
@@ -196,7 +196,7 @@ test "own plan inout: negative and precision controls keep dead lender drops" {
     let (p1, _, d1, f1, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t() -> u64 { let n: u64 = 1u64; { let s = std.text.concat(\"ab\", \"cd\"); let vs: view str = s; bump_mut_str(mut n, vs) }; n }", 1u32)?
     assert p1 == "ok" && d1 == 1 && f1 == 1
     // 2. Disjoint `mut StrHolder` vs `view u64` does not prevent early drop.
-    let (p2, _, d2, f2, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; ignore_u64_into_str(mut h, vn); std.text.len(o.s) + h.v.len }", 2u32)?
+    let (p2, _, d2, f2, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let nums: view u64 = o.n; ignore_u64_into_str(mut h, nums); std.text.len(o.s) + h.v.len }", 2u32)?
     assert p2 == "ok" && d2 == 1 && f2 == 1
     // 3. Direct `ByPlace` `str` (no `Lend` / stored loan) does not prevent early drop.
     let (p3, _, d3, f3, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; { let s = std.text.concat(\"ab\", \"cd\"); ignore_owned_str(mut h, s) }; h.v.len }", 2u32)?
@@ -205,7 +205,7 @@ test "own plan inout: negative and precision controls keep dead lender drops" {
     let (p4, _, d4, f4, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(mut ob: buf<u8>) -> u64 { let dst = std.buf_slice_mut<u8>(mut ob, 0u64, 1u64); { let b = mk_bytes(); let sl = bytes_slice(b); touch_proj_slice(mut dst, sl) }; dst.len }", 2u32)?
     assert p4 == "ok" && d4 == 1 && f4 == 1
     // 5. Holder dead before lender's last use keeps early drop.
-    let (p5, _, d5, f5, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; ignore_u64_unit(mut h, vn); let k = h.v.to_owned(); k + std.text.len(o.s) }", 2u32)?
+    let (p5, _, d5, f5, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let nums: view u64 = o.n; ignore_u64_unit(mut h, nums); let k = h.v.to_owned(); k + std.text.len(o.s) }", 2u32)?
     assert p5 == "ok" && d5 == 1 && f5 == 1
     // 6. Snapshot prevents transitive chaining `u -> mix -> s` within one call.
     let (p6, _, d6, f6, _, _) = gate_whole_drop_probe(INOUT_EXTRA, "fn t(ou: view u64, os: view str) -> u64 { let sh = StrHolder { v: os }; { let mix = MixHolder { u: ou, s: os }; let o = OwnedTag { s: std.text.concat(\"a\", \"b\"), n: 7u64 }; let uh = U64Holder { v: o.n }; touch_three_mix(mut mix, mut uh, mut sh); let _ = mix.u.to_owned() + uh.v.to_owned() }; sh.v.len }", 4u32)?
@@ -235,7 +235,7 @@ test "own plan inout: mutated stack-closure captures propagate loans as targets 
     let (z2, _, dz2, fz2, _, rz2) = gate_whole_drop_probe(ex, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; { let s = std.text.concat(\"ab\", \"cd\"); let vs: view str = s; run_zero(|| -> () { ignore_str_unit(mut h, vs) }) }; h.v.len }", 2u32)?
     assert z2 == "ok" && dz2 == 0 && fz2 == 0 && rz2
     // 3. Unsplit owning struct (`OwnedTag`, 1 leaf) and non-owning S2 lender (`PairBits`).
-    let (u1, lu1, du1, fu1, _, ru1) = gate_whole_drop_probe(ex, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; run_with_u64(vn, |x: view u64| -> () { ignore_u64_unit(mut h, x) }); std.text.len(o.s) + h.v.to_owned() }", 2u32)?
+    let (u1, lu1, du1, fu1, _, ru1) = gate_whole_drop_probe(ex, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let nums: view u64 = o.n; run_with_u64(nums, |x: view u64| -> () { ignore_u64_unit(mut h, x) }); std.text.len(o.s) + h.v.to_owned() }", 2u32)?
     assert u1 == "ok" && lu1 == 1 && du1 == 0 && fu1 == 0 && ru1
     let (np, _, dnp, _, _, _) = gate_whole_drop_probe(ex, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; { let p = PairBits { a: 3u64, b: 4u64 }; let va: view u64 = p.a; run_with_u64(va, |x: view u64| -> () { ignore_u64_unit(mut h, x) }) }; h.v.to_owned() }", 2u32)?
     assert np == "ok" && dnp == 0
@@ -263,11 +263,11 @@ test "own plan inout: mutated stack-closure captures propagate loans as targets 
     //    and a `mut` capture created only after the opaque call all keep the early drop.
     let (c1, _, dc1, fc1, _, _) = gate_whole_drop_probe(ex, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; { let s = std.text.concat(\"ab\", \"cd\"); let vs: view str = s; run_with_str(vs, |x: view str| -> () { let _ = h.v.len + x.len }) }; h.v.len }", 2u32)?
     assert c1 == "ok" && dc1 == 1 && fc1 == 1
-    let (c2, _, dc2, fc2, _, _) = gate_whole_drop_probe(ex, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; run_with_u64(vn, |x: view u64| -> () { ignore_u64_unit(mut h, x) }); let k = h.v.to_owned(); k + std.text.len(o.s) }", 2u32)?
+    let (c2, _, dc2, fc2, _, _) = gate_whole_drop_probe(ex, "fn t(outer: view u64) -> u64 { let h = U64Holder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let nums: view u64 = o.n; run_with_u64(nums, |x: view u64| -> () { ignore_u64_unit(mut h, x) }); let k = h.v.to_owned(); k + std.text.len(o.s) }", 2u32)?
     assert c2 == "ok" && dc2 == 1 && fc2 == 1
     let (c3, _, dc3, fc3, _, _) = gate_whole_drop_probe(ex, "fn t() -> u64 { let n: u64 = 1u64; { let s = std.text.concat(\"ab\", \"cd\"); let vs: view str = s; run_with_str(vs, |x: view str| -> () { bump_mut_str(mut n, x) }) }; n }", 1u32)?
     assert c3 == "ok" && dc3 == 1 && fc3 == 1
-    let (c4, _, dc4, fc4, _, _) = gate_whole_drop_probe(ex, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let vn: view u64 = o.n; run_with_u64(vn, |x: view u64| -> () { ignore_u64_into_str(mut h, x) }); std.text.len(o.s) + h.v.len }", 2u32)?
+    let (c4, _, dc4, fc4, _, _) = gate_whole_drop_probe(ex, "fn t(outer: view str) -> u64 { let h = StrHolder { v: outer }; let o = OwnedTag { s: std.text.concat(\"ab\", \"cd\"), n: 7u64 }; let nums: view u64 = o.n; run_with_u64(nums, |x: view u64| -> () { ignore_u64_into_str(mut h, x) }); std.text.len(o.s) + h.v.len }", 2u32)?
     assert c4 == "ok" && dc4 == 1 && fc4 == 1
     let (c5, _, dc5, fc5, _, _) = gate_whole_drop_probe(ex, "fn t(mut ob: buf<u8>) -> u64 { let dst = std.buf_slice_mut<u8>(mut ob, 0u64, 1u64); { let b = mk_bytes(); let sl = bytes_slice(b); run_with_slice(sl, |x: [u8]| -> () { touch_proj_slice(mut dst, x) }) }; dst.len }", 2u32)?
     assert c5 == "ok" && dc5 == 1 && fc5 == 1
@@ -287,7 +287,7 @@ test "own plan inout: s2_xfer_op zero-arg CallFn capture targets, keep_plain, an
     let p = planned.plan
     let memo = compiler.abi_memo(env.module)
     let tb = blood.prove.own_borrow_types(env.module, memo)
-    let vn = blood.prove.own_value_nominal_types(env.module, memo)
+    let nums = blood.prove.own_plain_types(env.module, memo)
     let nt = if p.temps.flags.len() > g.temps.rows.len() { p.temps.flags.len() } else { g.temps.rows.len() }
     let ns = env.header.slots.len()
     let s2b = Vec.filled(ns, std.u32.MAX)
@@ -314,7 +314,7 @@ test "own plan inout: s2_xfer_op zero-arg CallFn capture targets, keep_plain, an
         S2CapTouch { slot: r_slot, is_target: false, keep_plain: false },
     ]
     let off1 = [if i <= oidx { 0u32 } else { 2u32 } for i in 0..(no + 1)]
-    let ctx1 = S2XferCtx { g, env, p, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: off1, cap_touches: touches1 }
+    let ctx1 = S2XferCtx { g, env, p, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: off1, cap_touches: touches1 }
     let rl1 = s2_tab_new(nt, 1u64)
     let sl1 = s2_tab_new(ns, 1u64)
     s2_tab_set_bit(mut sl1, flocal, 1u32)
@@ -327,7 +327,7 @@ test "own plan inout: s2_xfer_op zero-arg CallFn capture targets, keep_plain, an
         S2CapTouch { slot: sh_slot, is_target: true, keep_plain: false },
         S2CapTouch { slot: sl_slot, is_target: false, keep_plain: false },
     ]
-    let ctx2 = S2XferCtx { g, env, p, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: off1, cap_touches: touches2 }
+    let ctx2 = S2XferCtx { g, env, p, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: off1, cap_touches: touches2 }
     let rl2 = s2_tab_new(nt, 1u64)
     let sl2 = s2_tab_new(ns, 1u64)
     s2_tab_set_bit(mut sl2, sl_slot, 3u32)
@@ -337,7 +337,7 @@ test "own plan inout: s2_xfer_op zero-arg CallFn capture targets, keep_plain, an
         S2CapTouch { slot: sh_slot, is_target: true, keep_plain: true },
         S2CapTouch { slot: sl_slot, is_target: false, keep_plain: false },
     ]
-    let ctx3 = S2XferCtx { g, env, p, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: off1, cap_touches: touches3 }
+    let ctx3 = S2XferCtx { g, env, p, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: off1, cap_touches: touches3 }
     let rl3 = s2_tab_new(nt, 1u64)
     let sl3 = s2_tab_new(ns, 1u64)
     s2_tab_set_bit(mut sl3, sl_slot, 3u32)
@@ -350,7 +350,7 @@ test "own plan inout: s2_xfer_op zero-arg CallFn capture targets, keep_plain, an
         S2CapTouch { slot: h_slot, is_target: true, keep_plain: false },
     ]
     let off4 = [if i <= oidx { 0u32 } else { 3u32 } for i in 0..(no + 1)]
-    let ctx4 = S2XferCtx { g, env, p, memo, tb, has_handle: empty_b, vn, slot_to_bit: s2b, cap_off: off4, cap_touches: touches4 }
+    let ctx4 = S2XferCtx { g, env, p, memo, tb, has_handle: empty_b, nums, slot_to_bit: s2b, cap_off: off4, cap_touches: touches4 }
     let rl4 = s2_tab_new(nt, 1u64)
     let sl4 = s2_tab_new(ns, 1u64)
     s2_tab_set_bit(mut sl4, uh_slot, 4u32)
